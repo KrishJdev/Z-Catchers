@@ -8,7 +8,7 @@
 
 ## 1. Golden Operating Rules
 
-1. **Active Branch:** Work on and commit to **`krish`** by default. Follow the [moderation rollout workflow](MODERATION_PLAN.md#feature-branch-workflow) for its phase branches. Never commit directly to `dev` or `main`.
+1. **Active Branch:** Work on and commit to **`krish`** by default. Start each Punishments implementation phase on its own feature branch from the latest `origin/dev` and open a separate PR into `dev`. Follow the [Punishments feature branch workflow](PUNISHMENTS_IMPLEMENTATION_PLAN.md#feature-branch-workflow) and the [moderation rollout workflow](MODERATION_PLAN.md#feature-branch-workflow) for their respective phases. Never commit directly to `dev` or `main`.
 2. **Timezone Math:** Always use `luxon`. Never use native JavaScript `new Date().getTimezoneOffset()` or manual offset math.
 3. **48-Hour Cooldown:** Self-service schedule changes for every role enter a 48-hour pending state once role-only moderation ships. Early approval and immediate edits use explicit, server-authorized staff actions in `/api/mod` with target role checks. The current release uses the legacy passcode for schedule overrides until the [moderation cutover](MODERATION_ROLLOUT_CHECKLIST.md#application-and-database-cutover-order).
 4. **Sleep Shield:** Members who have not checked in may receive personal notifications and nags after bedtime. Suppress pushes for open check-ins and for members who have slept during the eight-hour sleep window. The 15-minute pre-bedtime community quiet period still applies.
@@ -27,7 +27,7 @@
 ### What Must Be Updated in `HANDOFF.md`:
 1. **Header Metadata:**
    * Update the `Last Updated` ISO timestamp.
-   * Verify and record the active working branch (`krish` or the current moderation phase branch).
+   * Verify and record the active working branch (`krish` or the current feature branch).
    * Record the latest commit hash and verification check results (`npx tsc --noEmit` and `npm run test:unit`).
 2. **Task Changelog:**
    * Summarize what was accomplished during the current task.

@@ -1,5 +1,7 @@
 # Punishments production recovery plan
 
+Follow the [phased implementation plan](PUNISHMENTS_IMPLEMENTATION_PLAN.md) for branch names, dependencies, and acceptance checks. This document records the incident findings and feature requirements.
+
 ## Why the punishment queue is unavailable
 
 The production cutover stopped before activation. On November 23, 2026 IST, the public site's deployed bundle matched the Supabase project checked below. GitHub `main` was at `3c0d55a`, and production Supabase contained the member and live-role moderator punishment RPCs, the November seed, and the checked visibility function.

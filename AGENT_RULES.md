@@ -123,6 +123,7 @@ Whenever you complete a milestone from `PROJECT_SPEC.md`:
 ## 7. Git & Branching Protocol
 
 * **Active Working Branch:** Use `krish` for regular work and the moderation Phase 0 inventory. For Moderation Phases 1–4, use the plan’s per-phase branch from the latest `krish` and open a pull request back into `krish`.
+* **Punishments Implementation Phases:** Start a separate feature branch for each numbered phase from the latest `origin/dev` after the preceding phase merges. Open one PR per phase into `dev`. Use the branch names and completion checks in the [Punishments implementation plan](PUNISHMENTS_IMPLEMENTATION_PLAN.md#feature-branch-workflow), and release through `dev` → `main`.
 * **Target Integration Branch:** `dev` is the repository's default branch on GitHub. Pull Requests opened from `krish` target `dev`.
 * **Production Branch:** `main` is reserved for tagged releases and production-ready deployments merged from `dev`.
 
