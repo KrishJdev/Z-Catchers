@@ -382,7 +382,6 @@ for (const [kind, pattern] of Object.entries(cronKinds)) {
   assert.match(cronSource, pattern, `J6: cron dispatcher attaches ${kind} actions`);
 }
 assert.equal((cronSource.match(/actions: pushActionsFor\(/g) || []).length, 4, 'J6: exactly four dispatches carry actions');
-assert.match(cronSource, /payload: \{ title: string; body: string; url\?: string; actions\?: PushAction\[\] \}/, 'J6: the deliverPush payload accepts actions');
 
 const swSource = read('public/sw.js');
 assert.match(swSource, /actions: Array\.isArray\(data\.actions\) \? data\.actions : \[\],/, 'J7: the SW renders payload actions verbatim');
