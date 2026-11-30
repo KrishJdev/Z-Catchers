@@ -351,7 +351,7 @@ Resolves the active target bedtime and wake time for any given day in the member
 
 ### 3. Cross-Midnight Cycle Resolution (`resolveActiveSleepCycle`)
 Evaluates the member's current sleep cycle cleanly across midnight boundaries:
-1. **Yesterday's Cycle First:** Checks `sleeperNow.minus({ days: 1 })`. Resolves yesterday's cycle if `sleeperNow` falls within yesterday's active window (`yStart = bedtime - 180m` to `yEnd`):
+1. **Yesterday's Cycle First:** Checks `sleeperNow.minus({ days: 1 })`. Resolves yesterday's cycle if `sleeperNow` falls within yesterday's active window (`yStart = bedtime - 360m` to `yEnd`):
    * **Actively Checked-In Members (`effectiveInBed && !hasWokeUp`):** An open check-in remains in `SLEEPING` past scheduled `wake_time` until an explicit "Wake Up" action is logged, or until a 16-hour staleness safety cap (capped before today's wind-down, but never earlier than `wake_time`).
    * **Woken Members (`hasWokeUp`):** Retains yesterday's cycle for a 4-hour post-wake window (or until today's wind-down), remaining `AWAKE`.
    * **Unchecked-In Members (`!effectiveInBed`):** Yesterday's cycle terminates strictly at scheduled `wake_time` (`yEnd = wakeDateTime`), transitioning overdue members directly to `AWAKE` for the daytime without ever marking them asleep.

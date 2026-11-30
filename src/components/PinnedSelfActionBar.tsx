@@ -3,7 +3,7 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { BedDouble, Clock, RotateCcw, Sun } from 'lucide-react';
 import type { Member } from '@/lib/db';
-import { computeMemberState } from '@/lib/sleepEngine';
+import { computeMemberState, EARLY_CHECK_IN_MINUTES } from '@/lib/sleepEngine';
 import { ResponsiveDialog } from '@/components/ResponsiveDialog';
 
 export interface PinnedSelfActionBarProps {
@@ -41,7 +41,7 @@ export function PinnedSelfActionBar({ currentUser, onCheckIn, onWakeUp, onCancel
   }, [draft]);
 
   const canCheckIn = state.isOverdue || state.bucket === 'WINDING_DOWN' ||
-    state.hasLoggedWakeUp || (state.bucket === 'AWAKE' && state.diffMinutes >= -180 && state.diffMinutes < 0);
+    state.hasLoggedWakeUp || (state.bucket === 'AWAKE' && state.diffMinutes >= -EARLY_CHECK_IN_MINUTES && state.diffMinutes < 0);
   let statusText = state.statusText;
   if (canLogWake) {
     statusText = state.isPastWakeTime ? `Past wake time (${state.formattedWakeTime})` : 'Checked in for the night';

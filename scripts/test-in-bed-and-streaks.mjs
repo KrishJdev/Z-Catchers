@@ -82,6 +82,27 @@ const mockMember = {
   is_in_bed: false,
 };
 
+// A six-hour early check-in is accepted and remains tied to its night.
+const sixHoursEarly = DateTime.fromISO('2026-11-09T17:00:00Z');
+const tooEarly = sixHoursEarly.minus({ minutes: 1 });
+assert(computeMemberState(mockMember, 'UTC', sixHoursEarly, false).bucket === 'AWAKE', 'T-6h without check-in stays awake');
+assert(computeMemberState(mockMember, 'UTC', tooEarly, true).bucket === 'AWAKE', 'T-6h01m is outside the early sleep window');
+const earlyState = computeMemberState(mockMember, 'UTC', sixHoursEarly, true);
+assert(earlyState.bucket === 'SLEEPING', 'T-6h check-in enters sleeping');
+assert(earlyState.isSleepShieldActive && earlyState.needsWakeUpLog, 'T-6h check-in activates shield and wake logging');
+assert(resolveActiveSleepCycleWindow(mockMember, sixHoursEarly, true).cycleAnchorDate === '2026-11-09', 'T-6h check-in anchors to the correct night');
+
+const earlyMember = {
+  ...mockMember,
+  is_in_bed: true,
+  in_bed_at: sixHoursEarly.toISO(),
+  last_notified_stage: 'IN_BED_EARLY',
+  last_notified_cycle_date: '2026-11-09',
+};
+const afterMidnight = computeMemberState(earlyMember, 'UTC', DateTime.fromISO('2026-11-10T00:15:00Z'), true);
+assert(afterMidnight.bucket === 'SLEEPING' && afterMidnight.isSleepShieldActive, 'Early check-in persists across midnight');
+assert(resolveActiveSleepCycleWindow(earlyMember, DateTime.fromISO('2026-11-10T00:15:00Z'), true).cycleAnchorDate === '2026-11-09', 'Early check-in retains its anchor after midnight');
+
 // At 22:30 (30m before bedtime): normally WINDING_DOWN
 const beforeCheckin = computeMemberState(
   mockMember,
@@ -364,6 +385,11 @@ const postMidnightMember = {
   is_active: true,
   is_in_bed: false,
 };
+
+// A post-midnight bedtime can be checked in six hours early on the preceding evening.
+const monSixHoursEarly = DateTime.fromISO('2026-11-16T18:30:00Z');
+assert(resolveActiveSleepCycleWindow(postMidnightMember, monSixHoursEarly, true).cycleAnchorDate === '2026-11-16', 'T-6h for 00:30 bedtime anchors to Monday');
+assert(computeMemberState(postMidnightMember, 'UTC', monSixHoursEarly, true).bucket === 'SLEEPING', 'T-6h for post-midnight bedtime enters sleeping');
 
 // Monday night at 23:45 (T-45m before Tuesday 00:30 bedtime)
 const monNight = DateTime.fromISO('2026-11-16T23:45:00.000Z', { zone: 'UTC' });

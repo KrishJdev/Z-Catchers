@@ -2,6 +2,9 @@ import { DateTime, IANAZone, Settings } from 'luxon';
 import type { Member, DayKey, DailySchedule, WeeklySchedule } from './db';
 
 export { Settings };
+
+/** Maximum early check-in window before the scheduled bedtime. */
+export const EARLY_CHECK_IN_MINUTES = 6 * 60;
 export type { DayKey, DailySchedule, WeeklySchedule };
 
 export const DAY_KEYS: readonly DayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
@@ -1406,7 +1409,7 @@ export function resolveActiveSleepCycle(
   const yesterdayNight = sleeperNow.minus({ days: 1 }).startOf('day');
   const yesterdayCycleDate = yesterdayNight.toISODate()!;
   const ySched = getNightScheduleDateTime(member, yesterdayNight);
-  const yStart = ySched.bedtimeDateTime.minus({ minutes: 180 });
+  const yStart = ySched.bedtimeDateTime.minus({ minutes: EARLY_CHECK_IN_MINUTES });
 
   const isYesterdayWakeTimestamp = Boolean(
     member.last_woke_up_at &&
@@ -1433,7 +1436,7 @@ export function resolveActiveSleepCycle(
 
   const todayNightForWindDown = sleeperNow.startOf('day');
   const tSchedForWindDown = getNightScheduleDateTime(member, todayNightForWindDown);
-  const todayWindDownStart = tSchedForWindDown.bedtimeDateTime.minus({ minutes: 180 });
+  const todayWindDownStart = tSchedForWindDown.bedtimeDateTime.minus({ minutes: EARLY_CHECK_IN_MINUTES });
 
   // Calculate yesterday cycle end:
   let yEnd: DateTime;
@@ -1491,7 +1494,7 @@ export function resolveActiveSleepCycle(
   const mondaySched = getScheduleForDay(member, todayNight.set({ weekday: 1 }));
   const isCustomScheduleToday =
     tSched.bedtimeStr !== mondaySched.bedtime || tSched.wakeTimeStr !== mondaySched.wake_time;
-  const tStart = tSched.bedtimeDateTime.minus({ minutes: 180 });
+  const tStart = tSched.bedtimeDateTime.minus({ minutes: EARLY_CHECK_IN_MINUTES });
 
   return {
     cycleAnchorDate: todayNight.toISODate()!,
@@ -1626,7 +1629,7 @@ export function computeMemberState(
   if (member.last_woke_up_at) {
     const wakeDt = DateTime.fromISO(member.last_woke_up_at, { zone: sleeperZone });
     if (wakeDt.isValid) {
-      const cycleStart = activeCycle.targetBedtime.minus({ minutes: 180 });
+      const cycleStart = activeCycle.targetBedtime.minus({ minutes: EARLY_CHECK_IN_MINUTES });
       if (wakeDt >= cycleStart && wakeDt <= sleeperNow.plus({ minutes: 5 })) {
         isWakeBelongingToCycle = true;
       }
@@ -1688,7 +1691,7 @@ export function computeMemberState(
     checkedInEarly = false;
     needsWakeUpLog = false;
     isOverdue = false;
-  } else if (effectiveInBed && !hasLoggedWakeUp && (diffMinutes >= -180 || isPastWakeTime)) {
+  } else if (effectiveInBed && !hasLoggedWakeUp && (diffMinutes >= -EARLY_CHECK_IN_MINUTES || isPastWakeTime)) {
     // 2. If member has checked in via "I'm in Bed" Safe Button
     // (Manual-Only trigger: member enters SLEEPING state strictly when clicking "I'm in Bed")
     bucket = 'SLEEPING';
