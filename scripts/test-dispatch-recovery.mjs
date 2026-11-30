@@ -138,10 +138,13 @@ supabaseAdmin.from = table => {
 };
 
 const attempts = [];
+const lastPushByEndpoint = new Map();
 webpush.sendNotification = async (sub, payload, options) => {
   assert.ok(options.TTL > 0 && options.TTL <= 25 * 60);
   attempts.push(sub.endpoint);
-  if (sub.endpoint === 'device-a' && JSON.parse(payload).title.includes("Catch Some Z")) {
+  const notification = JSON.parse(payload);
+  lastPushByEndpoint.set(sub.endpoint, notification);
+  if (sub.endpoint === 'device-a' && notification.title.includes("Catch Some Z")) {
     tables.sleep_logs.push({ member_id: 'live-check-in', cycle_date: '2026-11-19', in_bed_at: '2026-11-19T23:00Z' });
   }
   if (sub.endpoint === 'device-b' && attempts.length === 2) throw Object.assign(new Error('busy'), { statusCode: 503 });
@@ -171,10 +174,20 @@ for (const id of ['sleeping', 'rested', 'winding-down', 'live-check-in']) {
 }
 tables.sleep_logs.push({ member_id: 'sleeping', cycle_date: '2026-11-19', in_bed_at: '2026-11-19T22:00Z' },
   { member_id: 'rested', cycle_date: '2026-11-19', in_bed_at: '2026-11-19T22:00Z', woke_up_at: '2026-11-19T22:50Z' });
+sleeper.journal_url = 'https://discord.com/channels/123/456';
 const bedtime = await run('2026-11-19T23:00Z');
 assert.equal(bedtime.communityNagsDispatched, 2);
 assert.deepEqual(attempts.slice(-4), ['device-a', 'device-b', 'awake', 'peer']);
 assert.equal(bedtime.bedtimeHitDispatched, 2);
+for (const endpoint of ['awake', 'peer']) {
+  const reminder = lastPushByEndpoint.get(endpoint);
+  assert.equal(reminder.url, sleeper.journal_url);
+  assert.deepEqual(reminder.actions, [{ action: 'open_journal', title: '💬 Nag in Discord' }]);
+}
+for (const endpoint of ['device-a', 'device-b']) {
+  const reminder = lastPushByEndpoint.get(endpoint);
+  assert.deepEqual(reminder.actions.map(action => action.action), ['in_bed', 'open_journal']);
+}
 for (const id of ['sleeping', 'rested', 'winding-down', 'live-check-in']) assert.ok(!attempts.includes(id));
 tables.sleep_logs.push({ member_id: sleeper.id, cycle_date: '2026-11-19', in_bed_at: '2026-11-19T22:55Z' });
 assert.equal((await run('2026-11-19T23:10Z')).autoStrikesDispatched, 0);

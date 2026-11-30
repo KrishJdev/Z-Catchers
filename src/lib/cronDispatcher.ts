@@ -485,7 +485,7 @@ export async function executeNotificationDispatcher(options: {
   // Helper to send to a subscription and track dead endpoints
   const deliverPush = async (
     sub: PushSubscriptionRecord,
-    payload: { title: string; body: string; url?: string; actions?: PushAction[] },
+    payload: { title: string; body: string; url?: string; actions: PushAction[] },
     ttlSeconds: number
   ) => {
     if (options.dryRun) return true;
