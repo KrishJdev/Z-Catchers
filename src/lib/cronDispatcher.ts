@@ -13,7 +13,17 @@ import {
   getInMemorySleepLogs,
   getMemberByIdSafe,
 } from '@/lib/db';
-import { checkCooldownPromotion, computeMemberState, getCurrentStrikeMonth, getSleepCycleDate, getNightScheduleDateTime, getNextScheduledBedtime, getPreviousScheduledBedtime, resolveActiveSleepCycleWindow } from '@/lib/sleepEngine';
+import {
+  BEDTIME_GRACE_MINUTES,
+  checkCooldownPromotion,
+  computeMemberState,
+  getCurrentStrikeMonth,
+  getSleepCycleDate,
+  getNightScheduleDateTime,
+  getNextScheduledBedtime,
+  getPreviousScheduledBedtime,
+  resolveActiveSleepCycleWindow,
+} from '@/lib/sleepEngine';
 import { toValidLuxonZone } from '@/lib/timezone';
 import { pushTtlBefore, sendPushNotification } from '@/lib/pushServer';
 import { sendBedtimeDiscordWebhook, sendStrikeDiscordWebhook } from '@/lib/discordWebhook';
@@ -850,7 +860,7 @@ export async function executeNotificationDispatcher(options: {
     }
 
     // Evaluate outstanding alerts even when a check-in or wake-up made the member ineligible for a new strike.
-    const isStrikeDue = diff >= 10
+    const isStrikeDue = diff >= BEDTIME_GRACE_MINUTES
       && (!member.created_at || DateTime.fromISO(member.created_at) <= bedtime)
       && !alreadyInBed && !hasWokeUpForLocalDate
       && (state.isOverdue || (!state.isPastWakeTime && !state.hasLoggedWakeUp));
@@ -858,7 +868,7 @@ export async function executeNotificationDispatcher(options: {
     const todaySchedule = getNightScheduleDateTime(member, sleeperNow.startOf('day'));
     const isPriorStrikeDue = localDate !== yesterdayDate && !hasYesterdayInBed && !hasYesterdayWokeUp
       && sleeperNow >= yesterdaySchedule.wakeDateTime && sleeperNow < todaySchedule.bedtimeDateTime
-      && sleeperNow >= yesterdaySchedule.bedtimeDateTime.plus({ minutes: 10 })
+      && sleeperNow >= yesterdaySchedule.bedtimeDateTime.plus({ minutes: BEDTIME_GRACE_MINUTES })
       && (!member.created_at || DateTime.fromISO(member.created_at) <= yesterdaySchedule.bedtimeDateTime);
 
     const pendingCycles = pendingStrikeCycles.get(member.id);
@@ -944,8 +954,10 @@ export async function executeNotificationDispatcher(options: {
 
         const committedAt = DateTime.fromISO(strike?.updated_at || strike?.created_at || '');
         const scheduled = getNightScheduleDateTime(member, DateTime.fromISO(cycle, { zone: sleeperZone }));
-        const deadline = (committedAt.isValid ? committedAt : scheduled.bedtimeDateTime.plus({ minutes: 10 }))
-          .plus({ minutes: STRIKE_ALERT_MINUTES });
+        const strikeTime = committedAt.isValid
+          ? committedAt
+          : scheduled.bedtimeDateTime.plus({ minutes: BEDTIME_GRACE_MINUTES });
+        const deadline = strikeTime.plus({ minutes: STRIKE_ALERT_MINUTES });
         if (currentTime() >= deadline) {
           await finishStrike('expired');
           continue;
@@ -962,7 +974,7 @@ export async function executeNotificationDispatcher(options: {
           if (ttl < 1) break;
           const sent = await deliverPush(sub, {
             title: '⚠️ Z Catchers: Bedtime Strike Recorded',
-            body: 'You missed your scheduled bedtime check-in by 10 minutes. A normal strike has been recorded. Open My Sleep to check your Metastrike options.',
+            body: `You missed your scheduled bedtime check-in by ${BEDTIME_GRACE_MINUTES} minutes. A normal strike has been recorded. Open My Sleep to check your Metastrike options.`,
             url: member.journal_url,
           }, ttl);
           if (sent) await recordCronLockDeliveredSub(lease, sub.id);

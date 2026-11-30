@@ -246,7 +246,7 @@ claimNag = async ({ p_member_id, p_type, p_cycle, p_now }) => {
   const existing = tables.notification_logs.find(row => row.member_id === p_member_id &&
     row.notification_type === p_type && row.local_date === p_cycle);
   if (existing) {
-    const seconds = 900 + (Date.parse(existing.dispatched_at) - Date.parse(p_now)) / 1000;
+    const seconds = 300 + Math.ceil((Date.parse(existing.dispatched_at) - Date.parse(p_now)) / 1000);
     if (seconds > 0) return { data: seconds, error: null };
     existing.dispatched_at = p_now;
   } else {
@@ -259,40 +259,41 @@ assert.equal((await manual('bedtime', createSessionToken(sleeper.id))).status, 4
 assert.equal(manualClaimCalls, 0);
 const delivered = await (await manual()).json();
 assert.equal(delivered.deliveredCount, 2, JSON.stringify(delivered));
+assert.equal(delivered.cooldownSeconds, 300);
 assert.equal((await manual()).status, 429);
-const isBedtimeClaim = row => row.notification_type === 'MANUAL_NAG:OVERDUE:user_peer';
-const clearBedtimeClaim = () => {
-  tables.notification_logs = tables.notification_logs.filter(row => !isBedtimeClaim(row));
+const isPeerClaim = row => row.notification_type === 'MANUAL_NAG:user_peer';
+const clearPeerClaim = () => {
+  tables.notification_logs = tables.notification_logs.filter(row => !isPeerClaim(row));
 };
 const unavailablePush = () => { throw Object.assign(new Error('busy'), { statusCode: 503 }); };
-clearBedtimeClaim();
+clearPeerClaim();
 webpush.sendNotification = async () => unavailablePush();
 failedNagDeletes = 1;
 const retryableNag = await manual();
 assert.equal(retryableNag.status, 503);
 assert.match((await retryableNag.json()).error, /Please retry/);
 assert.equal(nagDeleteAttempts, 2);
-assert.equal(tables.notification_logs.filter(isBedtimeClaim).length, 0);
+assert.equal(tables.notification_logs.filter(isPeerClaim).length, 0);
 
 webpush.sendNotification = async () => {
-  const [claim] = tables.notification_logs.filter(isBedtimeClaim);
+  const [claim] = tables.notification_logs.filter(isPeerClaim);
   claim.dispatched_at = '2026-11-20T23:30:00.000Z';
   Settings.now = () => Date.parse('2026-11-20T23:31:00Z');
   unavailablePush();
 };
 const replacedNag = await manual();
 assert.equal(replacedNag.status, 503);
-assert.equal(replacedNag.headers.get('Retry-After'), '840');
-assert.equal((await replacedNag.json()).cooldownSeconds, 840);
-assert.deepEqual(tables.notification_logs.filter(isBedtimeClaim).map(row => row.dispatched_at), ['2026-11-20T23:30:00.000Z']);
+assert.equal(replacedNag.headers.get('Retry-After'), '240');
+assert.equal((await replacedNag.json()).cooldownSeconds, 240);
+assert.deepEqual(tables.notification_logs.filter(isPeerClaim).map(row => row.dispatched_at), ['2026-11-20T23:30:00.000Z']);
 
-clearBedtimeClaim();
+clearPeerClaim();
 webpush.sendNotification = async () => unavailablePush();
 failedNagDeletes = 2;
 const uncertainNag = await manual();
 assert.equal(uncertainNag.status, 503);
-assert.equal(uncertainNag.headers.get('Retry-After'), '900');
-assert.equal((await uncertainNag.json()).cooldownSeconds, 900);
+assert.equal(uncertainNag.headers.get('Retry-After'), '300');
+assert.equal((await uncertainNag.json()).cooldownSeconds, 300);
 tables.sleep_logs.push({ member_id: sleeper.id, cycle_date: '2026-11-20', in_bed_at: '2026-11-20T23:12Z' });
 assert.equal((await (await manual()).json()).shieldActive, true);
 
@@ -305,10 +306,113 @@ assert.match((await alreadyAwake.json()).error, /already awake/);
 delete tables.sleep_logs.at(-1).woke_up_at;
 webpush.sendNotification = async () => ({ statusCode: 201 });
 assert.equal((await (await wakeNag()).json()).deliveredCount, 2);
-assert.ok(tables.notification_logs.some(row => row.notification_type === 'MANUAL_NAG:WAKE_UP:user_peer' && row.local_date === '2026-11-20'));
+assert.ok(tables.notification_logs.some(row => isPeerClaim(row) && row.local_date === '2026-11-20'));
+Settings.now = () => Date.parse('2026-11-21T08:04:59Z');
+const wakeRetry = await wakeNag();
+assert.equal(wakeRetry.status, 429);
+assert.equal(wakeRetry.headers.get('Retry-After'), '1');
+assert.equal((await wakeRetry.json()).cooldownSeconds, 1);
+Settings.now = () => Date.parse('2026-11-21T08:05:00Z');
+assert.equal((await wakeNag()).status, 200);
 // A successful cancellation deletes both sources of check-in evidence.
 tables.sleep_logs.length = 0;
 assert.equal((await (await wakeNag()).json()).shieldActive, true);
+
+// Friday's weekly schedule ends after midnight in Kolkata. The sender is in Los Angeles.
+const priorSleeper = { ...sleeper };
+const priorSubscriptions = tables.push_subscriptions;
+const peer = tables.members.find(row => row.id === 'peer');
+peer.timezone = 'America/Los_Angeles';
+peer.discord_username = 'Krish';
+tables.members.push({ ...peer, id: 'another-peer', discord_username: 'Another friend' });
+Object.assign(sleeper, {
+  timezone: 'Asia/Kolkata',
+  weekly_schedule: { fri: { bedtime: '00:30', wake_time: '08:00' } },
+  journal_url: 'https://discord.com/channels/123/456',
+});
+const weeklyBedtime = DateTime.fromISO('2026-11-21T00:30:00', { zone: sleeper.timezone });
+const setNagTime = seconds => { Settings.now = () => weeklyBedtime.plus({ seconds }).toMillis(); };
+const timedPushes = [];
+webpush.sendNotification = async (_subscription, payload, options) => {
+  timedPushes.push({ ...JSON.parse(payload), ttl: options.TTL });
+  return { statusCode: 201 };
+};
+clearPeerClaim();
+setNagTime(-3601);
+assert.equal((await manual()).status, 400);
+assert.equal(timedPushes.length, 0);
+setNagTime(-3600);
+assert.equal((await manual()).status, 200);
+assert.equal(timedPushes.at(-1).body, 'Krish sent a nudge. Your bedtime is in 60 minutes (12:30 AM).');
+assert.equal(timedPushes.at(-1).ttl, 120);
+
+setNagTime(-43 * 60 - 2);
+const originalClaimNag = claimNag;
+claimNag = async params => {
+  const result = await originalClaimNag(params);
+  setNagTime(-42 * 60 - 45);
+  return result;
+};
+const sendTime = await manual();
+assert.equal(sendTime.status, 200);
+assert.equal((await sendTime.json()).cooldownSeconds, 283);
+assert.equal(timedPushes.at(-1).body, 'Krish sent a nudge. Your bedtime is in 43 minutes (12:30 AM).');
+claimNag = originalClaimNag;
+
+setNagTime(-15);
+assert.equal((await manual()).status, 200);
+assert.equal(timedPushes.at(-1).body, 'Krish sent a nudge. Your bedtime is in 1 minute (12:30 AM).');
+assert.equal(timedPushes.at(-1).ttl, 15);
+assert.ok(tables.notification_logs.some(row => isPeerClaim(row) && row.local_date === '2026-11-20'));
+
+setNagTime(0);
+const afterBedtimeRetry = await manual();
+assert.equal(afterBedtimeRetry.status, 429);
+assert.equal((await afterBedtimeRetry.json()).cooldownSeconds, 285);
+assert.equal((await manual('bedtime', createSessionToken('another-peer'))).status, 200);
+assert.match(timedPushes.at(-1).body, /^Another friend is reminding you to sleep!/);
+setNagTime(284);
+const retryAt459 = await manual();
+assert.equal(retryAt459.status, 429);
+assert.equal(retryAt459.headers.get('Retry-After'), '1');
+setNagTime(285);
+const pushesBeforeRace = timedPushes.length;
+const concurrentNags = await Promise.all([manual(), manual()]);
+assert.deepEqual(concurrentNags.map(response => response.status).sort(), [200, 429]);
+assert.equal(timedPushes.length - pushesBeforeRace, priorSubscriptions.filter(sub => sub.member_id === sleeper.id).length);
+assert.match(timedPushes.at(-1).body, /^Krish is reminding you to sleep!/);
+
+clearPeerClaim();
+setNagTime(1);
+assert.equal((await manual()).status, 200);
+assert.match(timedPushes.at(-1).body, /^Krish is reminding you to sleep!/);
+
+clearPeerClaim();
+setNagTime(-2);
+const pushesBeforeDeadline = timedPushes.length;
+claimNag = async params => {
+  const result = await originalClaimNag(params);
+  setNagTime(0);
+  return result;
+};
+assert.equal((await manual()).status, 503);
+assert.equal(timedPushes.length, pushesBeforeDeadline);
+assert.equal(tables.notification_logs.filter(isPeerClaim).length, 0);
+claimNag = originalClaimNag;
+
+tables.nightly_strike_logs.push({ target_member_id: sleeper.id, sleep_cycle_date: '2026-11-20', record_type: 'metastrike' });
+assert.equal((await (await manual()).json()).shieldActive, true);
+tables.nightly_strike_logs.pop();
+tables.push_subscriptions = priorSubscriptions.filter(sub => sub.member_id !== sleeper.id);
+const noDevices = await manual();
+assert.equal(noDevices.status, 200);
+const noDeviceFeedback = await noDevices.json();
+assert.equal(noDeviceFeedback.hasPushDevices, false);
+assert.equal(noDeviceFeedback.deliveredCount, 0);
+assert.match(noDeviceFeedback.message, /hasn't enabled browser push notifications/);
+assert.equal(timedPushes.length, pushesBeforeDeadline);
+tables.push_subscriptions = priorSubscriptions;
+Object.assign(sleeper, priorSleeper, { weekly_schedule: priorSleeper.weekly_schedule, journal_url: priorSleeper.journal_url });
 
 // A worker retaining an accepted push in memory must carry its receipt into the next lease.
 databaseError = undefined;

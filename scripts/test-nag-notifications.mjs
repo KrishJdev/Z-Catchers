@@ -1,6 +1,8 @@
 import { DateTime } from 'luxon';
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
+import { getDiscordJournalUrl } from '../src/lib/discordJournal.ts';
+import { computeMemberState, isManualBedtimeNagWindow } from '../src/lib/sleepEngine.ts';
 
 console.log('🧪 Starting Nag Notifications & Sleep Shield Guardrail Verification...\n');
 
@@ -19,23 +21,28 @@ function assert(condition, message) {
 // -------------------------------------------------------------
 console.log('--- 1. Time Window Eligibility Calculations ---');
 
-function isNagWindowEligible(diffMinutes) {
-  return diffMinutes >= -30 && diffMinutes <= 480;
+const weeklySleeper = {
+  timezone: 'Asia/Kolkata', bedtime_local: '23:00', wake_time_local: '07:00',
+  weekly_schedule: { fri: { bedtime: '00:30', wake_time: '08:00' } },
+};
+const bedtime = DateTime.fromISO('2026-11-21T00:30:00', { zone: weeklySleeper.timezone });
+for (const [offsetSeconds, eligible, bucket] of [
+  [-3601, false, 'AWAKE'],
+  [-3600, true, 'WINDING_DOWN'],
+  [-1, true, 'WINDING_DOWN'],
+  [0, true, 'BEDTIME_NOW'],
+  [1, true, 'BEDTIME_NOW'],
+]) {
+  const state = computeMemberState(weeklySleeper, 'America/Los_Angeles', bedtime.plus({ seconds: offsetSeconds }));
+  assert(isManualBedtimeNagWindow(state.diffMinutes) === eligible, `Weekly schedule eligibility at ${offsetSeconds}s`);
+  assert(state.bucket === bucket && state.sleepCycleDate === '2026-11-20', `Uses Friday's cycle at ${offsetSeconds}s`);
+  assert(state.formattedSleeperTime === '12:30 AM', 'Displays recipient bedtime in their timezone');
 }
 
-assert(!isNagWindowEligible(-120), 'Awake 2 hours before bedtime is NOT eligible');
-assert(!isNagWindowEligible(-60), 'Awake 60 minutes before bedtime is NOT eligible');
-assert(!isNagWindowEligible(-31), 'Awake 31 minutes before bedtime is NOT eligible');
-assert(isNagWindowEligible(-30), 'Exactly 30 minutes before bedtime IS eligible (boundary test)');
-assert(isNagWindowEligible(-15), '15 minutes before bedtime IS eligible');
-assert(isNagWindowEligible(-1), '1 minute before bedtime IS eligible');
-assert(isNagWindowEligible(0), 'Bedtime hit (0m) IS eligible (boundary test)');
-assert(isNagWindowEligible(5), 'Bedtime grace (5m) IS eligible');
-assert(isNagWindowEligible(30), '30 minutes overdue IS eligible');
-assert(isNagWindowEligible(60), '60 minutes overdue IS eligible');
-assert(isNagWindowEligible(300), 'Inside 8h sleep window IS eligible for time window');
-assert(isNagWindowEligible(480), '480 minutes (8h mark) IS eligible (boundary test)');
-assert(!isNagWindowEligible(481), '481 minutes (waking up / past sleep cycle) is NOT eligible');
+assert(isManualBedtimeNagWindow(480), '480 minutes (8h mark) is eligible');
+assert(!isManualBedtimeNagWindow(480 + 1 / 60), 'Eight hours plus one second is outside the window');
+assert(getDiscordJournalUrl('https://canary.discord.com/channels/123/456/789'), 'Accepts a Discord message deep link');
+assert(!getDiscordJournalUrl('https://discord.com.example.org/channels/123/456'), 'Rejects non-Discord journal links');
 
 // -------------------------------------------------------------
 // 2. Sleep Shield Guardrail Logic Tests
@@ -129,8 +136,7 @@ if (!isSupabaseLive) {
 
     // Test 3A: Log manual nag assist
     const helperKey = `user_${testSenderId}`;
-    const stage = 'OVERDUE';
-    const nagLogType = `MANUAL_NAG:${stage}:${helperKey}`;
+    const nagLogType = `MANUAL_NAG:${helperKey}`;
     const assistType = `NAG_ASSIST:${helperKey}`;
 
     const { error: nagLogErr } = await sb.from('notification_logs').insert({
@@ -141,7 +147,7 @@ if (!isSupabaseLive) {
     });
     assert(!nagLogErr, 'Manual nag record successfully inserted into notification_logs');
 
-    // Test 3B: Deduplication on duplicate manual nag for same stage and sender
+    // Test 3B: Deduplication on duplicate manual nag for the same sender and cycle
     const { error: dupNagErr } = await sb.from('notification_logs').insert({
       member_id: testTargetId,
       notification_type: nagLogType,
@@ -150,7 +156,7 @@ if (!isSupabaseLive) {
     });
     assert(
       dupNagErr && (dupNagErr.code === '23505' || dupNagErr.message.includes('unique')),
-      'PostgreSQL unique constraint rejects duplicate nag for the same sender and stage'
+      'PostgreSQL unique constraint rejects duplicate nag for the same sender and cycle'
     );
 
     // Test 3C: Nag assist counter upsert

@@ -20,7 +20,15 @@ import {
   X,
 } from 'lucide-react';
 import type { Member } from '@/lib/db';
-import { EARLY_CHECK_IN_MINUTES, formatTime12h, type MemberState } from '@/lib/sleepEngine';
+import { getDiscordJournalUrl } from '@/lib/discordJournal';
+import {
+  BEDTIME_GRACE_MINUTES,
+  EARLY_CHECK_IN_MINUTES,
+  formatTime12h,
+  isManualBedtimeNagWindow,
+  MANUAL_NAG_COOLDOWN_SECONDS,
+  type MemberState,
+} from '@/lib/sleepEngine';
 import { formatGmtOffset } from '@/lib/timezone';
 
 interface MemberCardProps {
@@ -119,7 +127,17 @@ export function MemberCard({
 
   // Subtle alert message for rollbacks and action feedback
   const [cardError, setCardError] = useState<string | null>(null);
-  const [cardFeedback, setCardFeedback] = useState<{ text: string; type: 'error' | 'shield' | 'success' } | null>(null);
+  const [cardFeedback, setCardFeedback] = useState<{
+    text: string;
+    type: 'error' | 'shield' | 'success';
+    journalUrl?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!cardFeedback || cardFeedback.journalUrl) return;
+    const timeout = setTimeout(() => setCardFeedback(null), 4000);
+    return () => clearTimeout(timeout);
+  }, [cardFeedback]);
 
   // Haptic feedback helper (15ms light pulse)
   const triggerHaptic = (duration = 15) => {
@@ -332,20 +350,18 @@ export function MemberCard({
   const isMetastrikeActive = Boolean(
     member.is_metastrike_active || member.tonight_strike_log?.record_type === 'metastrike'
   );
-  const isStrikeIssuedTonight = Boolean(member.tonight_strike_log?.record_type === 'strike');
+  const hasNightlyStrike = member.tonight_strike_log?.record_type === 'strike';
 
   const isNagNow = bucket === 'BEDTIME_NOW' || state.status === 'BEDTIME_GRACE' || state.status === 'OVERDUE_NAG_NOW';
 
-  // Real-time bedtime nag notification eligibility:
-  // 1. Viewer cannot nag themselves (!isViewer)
-  // 2. Target member is within 30m before bedtime (-30 <= diffMinutes < 0) OR past bedtime (0 <= diffMinutes <= 480)
   const canSendPushNag = Boolean(currentMemberId) && !isViewer;
-  const isEligibleForNagNotif = canSendPushNag && state.diffMinutes >= -30 && state.diffMinutes <= 480;
+  const isEligibleForNagNotif = canSendPushNag && isManualBedtimeNagWindow(state.diffMinutes);
+  const journalUrl = getDiscordJournalUrl(member.journal_url);
 
   // Secondary contextual status/action exists alongside the Nag Notif button
   const hasSecondaryNagAction = Boolean(
     isMetastrikeActive ||
-    isStrikeIssuedTonight ||
+    hasNightlyStrike ||
     state.status === 'BEDTIME_GRACE'
   );
 
@@ -358,75 +374,46 @@ export function MemberCard({
     isMetastrikeActive
   );
 
-  // Nag Notif dispatch states
   const [isSendingNagNotif, setIsSendingNagNotif] = useState(false);
-  const [nagNotifSent, setNagNotifSent] = useState(false);
-  const [isSendingWakeNag, setIsSendingWakeNag] = useState(false);
-  const [wakeNagSent, setWakeNagSent] = useState(false);
-  const [bedtimeCooldownSeconds, setBedtimeCooldownSeconds] = useState<number>(0);
-  const [wakeCooldownSeconds, setWakeCooldownSeconds] = useState<number>(0);
-  const inMemoryExpiriesRef = useRef<{ bedtime: number; wake: number }>({ bedtime: 0, wake: 0 });
+  const [cooldown, setCooldown] = useState({ key: '', seconds: 0 });
+  const inMemoryCooldownRef = useRef({ key: '', expiry: 0 });
+  const nagStorageKey = `nag_cooldown_v2_${currentMemberId}_${member.id}`;
+  const cycleKey = `${nagStorageKey}_${state.sleepCycleDate}`;
+  const nagCooldownSeconds = cooldown.key === cycleKey ? cooldown.seconds : 0;
 
-  const senderId = currentMemberId ? `sender_${currentMemberId}` : 'anon';
-  const bedtimeStorageKey = `nag_cooldown_${senderId}_bedtime_${member.id}`;
-  const wakeStorageKey = `nag_cooldown_${senderId}_wake_${member.id}`;
-  const nagCooldownSeconds = bedtimeCooldownSeconds;
-
-  // Sync and tick down 15-minute nag cooldown from localStorage (with in-memory fallback)
   useEffect(() => {
+    if (!canSendPushNag) return;
     const checkCooldown = () => {
-      // 1. Bedtime reminder cooldown
-      let bedDiffMs = inMemoryExpiriesRef.current.bedtime - Date.now();
+      const memory = inMemoryCooldownRef.current;
+      let expiry = memory.key === cycleKey ? memory.expiry : 0;
       try {
-        const stored = localStorage.getItem(bedtimeStorageKey);
-        if (stored) {
-          const storedDiff = Number(stored) - Date.now();
-          bedDiffMs = Math.max(bedDiffMs, storedDiff);
-          if (storedDiff <= 0) {
-            localStorage.removeItem(bedtimeStorageKey);
-          }
+        const [storedCycle, storedExpiry] = (localStorage.getItem(nagStorageKey) || '').split('|');
+        if (storedCycle === state.sleepCycleDate && Number.isFinite(Number(storedExpiry))) {
+          expiry = Math.max(expiry, Number(storedExpiry));
         }
       } catch {
-        // in-memory expiry already applied
+        // Use the in-memory expiry when localStorage is unavailable.
       }
-      setBedtimeCooldownSeconds(bedDiffMs > 0 ? Math.ceil(bedDiffMs / 1000) : 0);
-
-      // 2. Wake-up reminder cooldown
-      let wakeDiffMs = inMemoryExpiriesRef.current.wake - Date.now();
-      try {
-        const stored = localStorage.getItem(wakeStorageKey);
-        if (stored) {
-          const storedDiff = Number(stored) - Date.now();
-          wakeDiffMs = Math.max(wakeDiffMs, storedDiff);
-          if (storedDiff <= 0) {
-            localStorage.removeItem(wakeStorageKey);
-          }
-        }
-      } catch {
-        // in-memory expiry already applied
-      }
-      setWakeCooldownSeconds(wakeDiffMs > 0 ? Math.ceil(wakeDiffMs / 1000) : 0);
+      const seconds = Math.max(0, Math.ceil((expiry - Date.now()) / 1000));
+      setCooldown(previous => previous.key === cycleKey && previous.seconds === seconds
+        ? previous
+        : { key: cycleKey, seconds });
     };
 
     checkCooldown();
     const interval = setInterval(checkCooldown, 1000);
     return () => clearInterval(interval);
-  }, [bedtimeStorageKey, wakeStorageKey]);
+  }, [canSendPushNag, cycleKey, nagStorageKey, state.sleepCycleDate]);
 
-  const startNagCooldown = (seconds = 15 * 60, type: 'bedtime' | 'wake' = 'bedtime') => {
+  const startNagCooldown = (seconds: number) => {
     const expiry = Date.now() + seconds * 1000;
-    inMemoryExpiriesRef.current[type] = expiry;
-    const key = type === 'bedtime' ? bedtimeStorageKey : wakeStorageKey;
+    inMemoryCooldownRef.current = { key: cycleKey, expiry };
     try {
-      localStorage.setItem(key, String(expiry));
+      localStorage.setItem(nagStorageKey, `${state.sleepCycleDate}|${expiry}`);
     } catch {
-      // In-memory fallback
+      // In-memory fallback.
     }
-    if (type === 'bedtime') {
-      setBedtimeCooldownSeconds(seconds);
-    } else {
-      setWakeCooldownSeconds(seconds);
-    }
+    setCooldown({ key: cycleKey, seconds });
   };
 
   const formatNagCooldown = (totalSecs: number) => {
@@ -435,132 +422,51 @@ export function MemberCard({
     return `${mm}:${ss < 10 ? '0' : ''}${ss}`;
   };
 
-  // Handle Wake-Up Nag Notification Click
-  const handleSendWakeUpNagNotif = async () => {
+  const handleSendNagNotif = async (type: 'bedtime' | 'wake_up') => {
     triggerHaptic(15);
-    setIsSendingWakeNag(true);
-    setCardFeedback(null);
-
-    try {
-      const res = await fetch('/api/members/nag-notif', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          target_member_id: member.id,
-          type: 'wake_up',
-        }),
-      });
-
-      const data = await res.json().catch(() => ({}));
-
-      if (data.shieldActive) {
-        setCardFeedback({
-          type: 'shield',
-          text: data.message || `🛡️ Sleep Shield is active for ${member.discord_username}.`,
-        });
-        setTimeout(() => setCardFeedback(null), 4000);
-      } else if (res.ok && data.success) {
-        setWakeNagSent(true);
-        startNagCooldown(data.cooldownSeconds || 15 * 60, 'wake');
-        if (typeof data.totalAssists === 'number') {
-          setLocalNagCount(data.totalAssists);
-        } else {
-          setLocalNagCount((prev) => prev + 1);
-        }
-        setCardFeedback({
-          type: 'success',
-          text: data.message || `☀️ Wake-up reminder sent to ${member.discord_username}!`,
-        });
-        setTimeout(() => setCardFeedback(null), 4000);
-      } else if (data.rateLimited) {
-        setWakeNagSent(true);
-        startNagCooldown(data.cooldownSeconds || 15 * 60, 'wake');
-        setCardFeedback({
-          type: 'success',
-          text: data.message || `You can send another reminder to ${member.discord_username} in ${Math.ceil((data.cooldownSeconds || 900) / 60)}m.`,
-        });
-        setTimeout(() => setCardFeedback(null), 4000);
-      } else {
-        setCardFeedback({
-          type: 'error',
-          text: data.error || data.message || 'Could not send wake-up reminder.',
-        });
-        setTimeout(() => setCardFeedback(null), 4000);
-      }
-    } catch {
-      setCardFeedback({
-        type: 'error',
-        text: 'Network error sending wake-up reminder.',
-      });
-      setTimeout(() => setCardFeedback(null), 4000);
-    } finally {
-      setIsSendingWakeNag(false);
-    }
-  };
-
-  // Handle Nag Notification Click
-  const handleSendNagNotif = async () => {
-    triggerHaptic(15);
-    if (isTargetShieldOn) {
-      setCardFeedback({
-        type: 'shield',
-        text: `🛡️ ${member.discord_username} has turned on their Sleep Shield. Nag notifications are muted.`,
-      });
-      setTimeout(() => setCardFeedback(null), 4000);
+    const reminder = type === 'wake_up' ? 'wake-up reminder' : 'bedtime reminder';
+    const shieldMessage = `🛡️ Sleep Shield is active for ${member.discord_username}.`;
+    if (type === 'bedtime' && isTargetShieldOn) {
+      setCardFeedback({ type: 'shield', text: shieldMessage });
       return;
     }
 
     setIsSendingNagNotif(true);
     setCardFeedback(null);
-
     try {
       const res = await fetch('/api/members/nag-notif', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target_member_id: member.id }),
+        body: JSON.stringify({ target_member_id: member.id, type }),
       });
-
       const data = await res.json().catch(() => ({}));
-
+      const feedbackJournal = data.hasPushDevices === false ? journalUrl : undefined;
       if (data.shieldActive) {
-        setCardFeedback({
-          type: 'shield',
-          text: `🛡️ ${member.discord_username} has turned on their Sleep Shield. Nag notifications are muted.`,
-        });
-        setTimeout(() => setCardFeedback(null), 4000);
+        setCardFeedback({ type: 'shield', text: data.message || shieldMessage });
       } else if (res.ok && data.success) {
-        setNagNotifSent(true);
-        startNagCooldown(data.cooldownSeconds || 15 * 60, 'bedtime');
+        startNagCooldown(data.cooldownSeconds ?? MANUAL_NAG_COOLDOWN_SECONDS);
         if (typeof data.totalAssists === 'number') {
           setLocalNagCount(data.totalAssists);
         } else {
-          setLocalNagCount((prev) => prev + 1);
+          setLocalNagCount(prev => prev + 1);
         }
         setCardFeedback({
           type: 'success',
-          text: data.message || `Bedtime reminder sent to ${member.discord_username}!`,
+          text: data.message || `Reminder sent to ${member.discord_username}!`,
+          journalUrl: feedbackJournal,
         });
-        setTimeout(() => setCardFeedback(null), 4000);
-      } else if (data.rateLimited) {
-        startNagCooldown(data.cooldownSeconds || 15 * 60, 'bedtime');
-        setCardFeedback({
-          type: 'error',
-          text: data.message || `You can send another reminder to ${member.discord_username} in ${Math.ceil((data.cooldownSeconds || 900) / 60)}m.`,
-        });
-        setTimeout(() => setCardFeedback(null), 4000);
       } else {
+        if (data.rateLimited && data.cooldownSeconds > 0) {
+          startNagCooldown(data.cooldownSeconds);
+        }
         setCardFeedback({
           type: 'error',
-          text: data.error || data.message || 'Could not send bedtime reminder.',
+          text: data.message || data.error || `Could not send ${reminder}.`,
+          journalUrl: feedbackJournal,
         });
-        setTimeout(() => setCardFeedback(null), 4000);
       }
     } catch {
-      setCardFeedback({
-        type: 'error',
-        text: 'Network error sending bedtime reminder.',
-      });
-      setTimeout(() => setCardFeedback(null), 4000);
+      setCardFeedback({ type: 'error', text: `Network error sending ${reminder}.` });
     } finally {
       setIsSendingNagNotif(false);
     }
@@ -569,6 +475,7 @@ export function MemberCard({
   const isSleeping = bucket === 'SLEEPING';
   const isWindingDown = bucket === 'WINDING_DOWN';
   const isGrace = state.status === 'BEDTIME_GRACE' || bucket === 'BEDTIME_GRACE';
+  const graceMinutesLeft = state.graceMinutesLeft ?? BEDTIME_GRACE_MINUTES;
   const roleLabel = member.role === 'owner' ? 'Owner' : member.role === 'moderator' || member.is_moderator ? 'Moderator' : null;
 
   let statusLabel = 'Awake';
@@ -578,7 +485,7 @@ export function MemberCard({
     statusLabel = isInBed ? 'In bed' : 'Sleeping';
   } else if (isNagNow) {
     statusLabel = isGrace
-      ? `${state.graceMinutesLeft || 5}m grace`
+      ? `${graceMinutesLeft}m grace`
       : `${Math.max(1, Math.floor(state.diffMinutes))}m overdue`;
     statusColor = 'text-status-coral';
     cardBorder = 'border-status-coral/40';
@@ -600,9 +507,9 @@ export function MemberCard({
   }
 
   const focusStyle = 'focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-status-amber';
-  const journalLink = (className: string) => (
+  const journalLink = (className: string) => journalUrl && (
     <a
-      href={member.journal_url}
+      href={journalUrl}
       target="_blank"
       rel="noopener noreferrer"
       onClick={recordsJournalAssist ? handleNagJournalClick : undefined}
@@ -868,7 +775,18 @@ export function MemberCard({
                       : 'border-status-coral/40 bg-status-coral/10 text-status-coral'
                   }`}
                 >
-                  {cardFeedback.text}
+                  <p role="status">{cardFeedback.text}</p>
+                  {cardFeedback.journalUrl && (
+                    <a
+                      href={cardFeedback.journalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`mx-auto flex min-h-[44px] w-fit items-center gap-1.5 rounded-lg px-2 underline ${focusStyle}`}
+                    >
+                      Open Discord journal
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    </a>
+                  )}
                 </div>
               )}
 
@@ -1023,7 +941,7 @@ export function MemberCard({
                     {isEligibleForNagNotif && (
                       <button
                         type="button"
-                        onClick={handleSendNagNotif}
+                        onClick={() => handleSendNagNotif('bedtime')}
                         disabled={isSendingNagNotif || nagCooldownSeconds > 0}
                         className={`${
                           hasSecondaryNagAction ? 'flex-1' : 'w-full'
@@ -1038,7 +956,7 @@ export function MemberCard({
                           isTargetShieldOn
                             ? `Sleep Shield is ON for ${member.discord_username}. Tap to see shield status.`
                             : nagCooldownSeconds > 0
-                            ? `Nag reminder sent! You can send another reminder in ${formatNagCooldown(nagCooldownSeconds)}.`
+                            ? `You can send another reminder in ${formatNagCooldown(nagCooldownSeconds)}.`
                             : `Send bedtime reminder notification to ${member.discord_username}`
                         }
                       >
@@ -1066,7 +984,7 @@ export function MemberCard({
                       </button>
                     )}
 
-                    {/* Contextual Secondary Status Pill: Grace / Strike Issued / Metastrike */}
+                    {/* Grace, recorded strike, or Metastrike protection */}
                     {isMetastrikeActive ? (
                       <div
                         className={`${isEligibleForNagNotif ? 'flex-1' : 'w-full'} min-w-0 h-9 min-h-[36px] flex items-center justify-center gap-1.5 rounded-xl border border-status-amber/40 bg-status-amber/15 px-2.5 text-xs font-semibold text-status-amber shadow-sm`}
@@ -1075,21 +993,21 @@ export function MemberCard({
                         <Shield className="h-3.5 w-3.5 fill-status-amber/20 shrink-0" />
                         <span className="truncate">Protected by Metastrike</span>
                       </div>
-                    ) : isStrikeIssuedTonight ? (
+                    ) : hasNightlyStrike ? (
                       <div
                         className={`${isEligibleForNagNotif ? 'flex-1' : 'w-full'} min-w-0 h-9 min-h-[36px] flex items-center justify-center gap-1.5 rounded-xl border border-status-coral/40 bg-status-coral/15 px-2.5 text-xs font-semibold text-status-coral shadow-sm`}
-                        title="Automatic bedtime strike recorded for tonight."
+                        title="Bedtime strike recorded for tonight."
                       >
                         <Zap className="h-3.5 w-3.5 fill-status-coral shrink-0" />
-                        <span className="truncate">Strike Issued</span>
+                        <span className="truncate">Strike recorded</span>
                       </div>
                     ) : state.status === 'BEDTIME_GRACE' ? (
                       <div
                         className={`${isEligibleForNagNotif ? 'flex-1' : 'w-full'} min-w-0 h-9 min-h-[36px] flex items-center justify-center gap-1.5 rounded-xl border border-night-border bg-night-elevated px-2.5 text-xs text-cream-secondary shadow-sm`}
-                        title="5-minute grace period active."
+                        title={`${BEDTIME_GRACE_MINUTES}-minute grace period active.`}
                       >
                         <Clock className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">Grace: {state.graceMinutesLeft || 5}m left</span>
+                        <span className="truncate">Grace: {graceMinutesLeft}m left</span>
                       </div>
                     ) : null}
                   </div>
@@ -1100,7 +1018,7 @@ export function MemberCard({
                     {isEligibleForNagNotif && (
                       <button
                         type="button"
-                        onClick={handleSendNagNotif}
+                        onClick={() => handleSendNagNotif('bedtime')}
                         disabled={isSendingNagNotif || nagCooldownSeconds > 0}
                         className={`w-full min-w-0 h-11 min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-all shadow-sm ${
                           isTargetShieldOn
@@ -1113,7 +1031,7 @@ export function MemberCard({
                           isTargetShieldOn
                             ? `Sleep Shield is ON for ${member.discord_username}. Nags muted.`
                             : nagCooldownSeconds > 0
-                            ? `Nag reminder sent! You can send another reminder in ${formatNagCooldown(nagCooldownSeconds)}.`
+                            ? `You can send another reminder in ${formatNagCooldown(nagCooldownSeconds)}.`
                             : `Send bedtime reminder notification to ${member.discord_username}`
                         }
                       >
@@ -1244,28 +1162,28 @@ export function MemberCard({
                           /* 1. Wake-up reminder if past wake time */
                           <button
                             type="button"
-                            onClick={handleSendWakeUpNagNotif}
-                            disabled={isSendingWakeNag || wakeCooldownSeconds > 0}
+                            onClick={() => handleSendNagNotif('wake_up')}
+                            disabled={isSendingNagNotif || nagCooldownSeconds > 0}
                             className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-2.5 min-h-[44px] min-w-[44px] text-xs font-semibold rounded-xl whitespace-nowrap transition-colors shadow-sm ${
-                              wakeCooldownSeconds > 0
+                              nagCooldownSeconds > 0
                                 ? 'border border-night-border/70 bg-night-elevated/70 text-cream-muted cursor-not-allowed'
                                 : 'border border-status-amber/40 bg-status-amber/15 text-status-amber hover:bg-status-amber/25 active:scale-95'
                             }`}
                             title={
-                              wakeCooldownSeconds > 0
-                                ? `Wake-up reminder sent! You can send another reminder in ${formatNagCooldown(wakeCooldownSeconds)}.`
+                              nagCooldownSeconds > 0
+                                ? `You can send another reminder in ${formatNagCooldown(nagCooldownSeconds)}.`
                                 : `Send wake-up reminder notification to ${member.discord_username}`
                             }
                           >
-                            {isSendingWakeNag ? (
+                            {isSendingNagNotif ? (
                               <>
                                 <RefreshCw className="h-3.5 w-3.5 animate-spin shrink-0" />
                                 <span className="truncate">Sending...</span>
                               </>
-                            ) : wakeCooldownSeconds > 0 ? (
+                            ) : nagCooldownSeconds > 0 ? (
                               <>
                                 <Clock className="h-3.5 w-3.5 text-cream-muted shrink-0" />
-                                <span className="truncate">Nag in {formatNagCooldown(wakeCooldownSeconds)}</span>
+                                <span className="truncate">Nag in {formatNagCooldown(nagCooldownSeconds)}</span>
                               </>
                             ) : (
                               <>
@@ -1278,7 +1196,7 @@ export function MemberCard({
                           /* 3. Shield On */
                           <button
                             type="button"
-                            onClick={handleSendNagNotif}
+                            onClick={() => handleSendNagNotif('bedtime')}
                             className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-2.5 min-h-[44px] min-w-[44px] text-xs font-semibold rounded-xl whitespace-nowrap transition-colors border border-status-slumber/40 bg-status-slumber/15 text-status-slumber hover:bg-status-slumber/25 shadow-sm"
                             title={`Sleep Shield is ON for ${member.discord_username} until their wake time (${state.activeWakeTimeLocal || '07:00'}). Tap to view shield status.`}
                           >

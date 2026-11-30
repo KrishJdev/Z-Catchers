@@ -56,6 +56,7 @@ import {
   getNightlyStrikeLog,
   clearInMemoryStrikeStore,
   resolveMemberStrikeCounts,
+  saveNightlyStrikeLog,
 } from '../src/lib/strikes.ts';
 import { POST as handleInBedPost } from '../src/app/api/members/in-bed/route.ts';
 import { POST as handleWakeUpPost } from '../src/app/api/members/wake-up/route.ts';
@@ -123,7 +124,7 @@ async function run() {
   testAssert(state1s.bucket === 'BEDTIME_NOW', '1 second past bedtime without check-in moves to "Overdue / Past Bedtime" bucket (BEDTIME_NOW)');
   testAssert(isOverdueBucket(state1s.bucket), 'isOverdueBucket helper confirms bucket is in Overdue section');
   testAssert(state1s.isOverdue === true, 'state.isOverdue flag is TRUE');
-  testAssert(state1s.status === 'BEDTIME_GRACE', 'Within initial 5 minutes, status is BEDTIME_GRACE');
+  testAssert(state1s.status === 'BEDTIME_GRACE', 'Within the first 10 minutes, status is BEDTIME_GRACE');
   testAssert(state1s.isSleepShieldActive === false, 'Sleep Shield is strictly OFF while overdue');
   testAssert(state1s.needsWakeUpLog === false, 'needsWakeUpLog is FALSE (user has not checked in to bed)');
 
@@ -140,8 +141,12 @@ async function run() {
   testAssert(state10m.isSleepShieldActive === false, 'Sleep Shield is strictly OFF at 10m without check-in');
 
   const cycleDate = getSleepCycleDate(baseMember, timeBedtimePlus10m);
+  const lastSecondOfGrace = timeBedtimePlus10m.minus({ seconds: 1 });
+  const lastGraceState = computeMemberState(baseMember, testTz, lastSecondOfGrace);
+  testAssert(lastGraceState.status === 'BEDTIME_GRACE' && lastGraceState.graceMinutesLeft === 1, 'At +9:59 the countdown still has one minute');
+  testAssert(state10m.graceMinutesLeft === 0, 'At +10:00 the countdown ends');
   const beforeCutoff = await executeNotificationDispatcher({
-    testNowUtc: timeBedtimePlus10m.minus({ milliseconds: 1 }),
+    testNowUtc: lastSecondOfGrace,
     forcedMemberId: baseMember.id,
   });
   testAssert(beforeCutoff.autoStrikesDispatched === 0, 'Cron does not issue a strike before the 10-minute cutoff');
@@ -159,6 +164,13 @@ async function run() {
 
   const countsAfterStrike = await resolveMemberStrikeCounts(baseMember, timeBedtimePlus10m);
   testAssert(countsAfterStrike.strikes_used === 1, 'Member strikes_used incremented to 1');
+
+  const repeat = await executeNotificationDispatcher({
+    testNowUtc: timeBedtimePlus10m.plus({ minutes: 1 }),
+    forcedMemberId: baseMember.id,
+  });
+  testAssert(repeat.autoStrikesDispatched === 0, 'A later dispatcher pass issues zero additional strikes');
+  testAssert((await getNightlyStrikeLog(baseMember.id, cycleDate))?.id === strikeLog?.id, 'The recorded nightly strike is reused');
 
   // Re-evaluate state after cron run: member must STILL remain in "Overdue / Past Bedtime"
   const stateAfterStrike = computeMemberState(baseMember, testTz, timeBedtimePlus10m, false);
@@ -197,6 +209,60 @@ async function run() {
   // Verify missed bedtime strike penalty was durably preserved
   const strikeLogPastWake = await getNightlyStrikeLog(baseMember.id, cycleDate);
   testAssert(strikeLogPastWake?.record_type === 'strike', 'Missed bedtime strike remains penalized and recorded');
+
+  // A cross-midnight cycle can reach its wake time before the strike cutoff.
+  const catchUpMember = {
+    ...baseMember,
+    id: 'cron-catch-up',
+    bedtime_local: '23:55',
+    wake_time_local: '00:03',
+  };
+  setInMemoryMember(catchUpMember);
+  const catchUpDeadline = DateTime.fromISO('2026-11-17T00:05:00Z');
+  const catchUpBefore = await executeNotificationDispatcher({
+    testNowUtc: catchUpDeadline.minus({ seconds: 1 }),
+    forcedMemberId: catchUpMember.id,
+  });
+  testAssert(catchUpBefore.autoStrikesDispatched === 0, 'The prior cycle is ineligible at +9:59 even after scheduled wake');
+  const catchUpAt = await executeNotificationDispatcher({
+    testNowUtc: catchUpDeadline,
+    forcedMemberId: catchUpMember.id,
+  });
+  testAssert(catchUpAt.autoStrikesDispatched === 1, 'The prior cycle is eligible at +10:00');
+  testAssert((await getNightlyStrikeLog(catchUpMember.id, cycleDate))?.record_type === 'strike', 'Catch-up records the prior cycle date');
+
+  const checkedInMember = {
+    ...baseMember,
+    id: 'cron-timely-check-in',
+    is_in_bed: true,
+    in_bed_at: lastSecondOfGrace.toISO(),
+    last_notified_stage: 'IN_BED_EARLY',
+    last_notified_cycle_date: cycleDate,
+  };
+  setInMemoryMember(checkedInMember);
+  const checkedIn = await executeNotificationDispatcher({
+    testNowUtc: timeBedtimePlus10m,
+    forcedMemberId: checkedInMember.id,
+  });
+  testAssert(checkedIn.autoStrikesDispatched === 0, 'Checking in on the last second of grace prevents the strike');
+  testAssert(!(await getNightlyStrikeLog(checkedInMember.id, cycleDate)), 'No nightly strike is written for the timely check-in');
+
+  const metastrikeMember = { ...baseMember, id: 'cron-protected-metastrike' };
+  setInMemoryMember(metastrikeMember);
+  await saveNightlyStrikeLog({
+    id: 'cron-protected-metastrike-log',
+    target_member_id: metastrikeMember.id,
+    sleep_cycle_date: cycleDate,
+    record_type: 'metastrike',
+    voter_ids: [],
+    created_at: lastSecondOfGrace.toISO(),
+  });
+  const metastrike = await executeNotificationDispatcher({
+    testNowUtc: timeBedtimePlus10m,
+    forcedMemberId: metastrikeMember.id,
+  });
+  testAssert(metastrike.autoStrikesDispatched === 0, 'An applicable Metastrike prevents the strike at the deadline');
+  testAssert((await getNightlyStrikeLog(metastrikeMember.id, cycleDate))?.record_type === 'metastrike', 'The Metastrike remains the nightly record');
 
   // -------------------------------------------------------------
   // Test Case 4: Member manually clicks "I'm in Bed" -> moves from Overdue/Winding Down to "Asleep"

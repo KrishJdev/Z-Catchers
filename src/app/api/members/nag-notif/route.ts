@@ -1,8 +1,18 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin, Member } from '@/lib/db';
 import { getRequestSessionMemberId } from '@/lib/auth';
+import { getDiscordJournalUrl } from '@/lib/discordJournal';
 import { DateTime } from 'luxon';
-import { computeMemberState, getNightScheduleDateTime, getSleepCycleDate, toValidLuxonZone } from '@/lib/sleepEngine';
+import {
+  computeMemberState,
+  getBedtimeMinutesRemaining,
+  getNightScheduleDateTime,
+  getSleepCycleDate,
+  isManualBedtimeNagWindow,
+  MANUAL_NAG_COOLDOWN_SECONDS,
+  resolveActiveSleepCycleWindow,
+  toValidLuxonZone,
+} from '@/lib/sleepEngine';
 import { pushTtlBefore, sendPushNotification } from '@/lib/pushServer';
 
 /**
@@ -13,7 +23,9 @@ interface NagNotifRequestBody {
   type?: 'bedtime' | 'wake_up';
 }
 
-const NAG_COOLDOWN_MINUTES = 15;
+function remainingCooldownSeconds(claimedAt: DateTime): number {
+  return Math.max(0, Math.ceil(claimedAt.plus({ seconds: MANUAL_NAG_COOLDOWN_SECONDS }).diff(DateTime.utc(), 'seconds').seconds));
+}
 
 async function readSleepEvidence(memberId: string, cycle: string) {
   const [logs, sleep] = await Promise.all([
@@ -36,7 +48,7 @@ async function readSleepEvidence(memberId: string, cycle: string) {
  *
  * Allows any community member to send a real-time bedtime reminder push notification
  * to a friend who is:
- * 1. Within 30 minutes before their bedtime (-30 <= diffMinutes < 0), OR
+ * 1. Within 60 minutes before their bedtime (-60 <= diffMinutes < 0), OR
  * 2. Past their bedtime (0 <= diffMinutes <= 480).
  *
  * NON-NEGOTIABLE GUARDRAIL:
@@ -98,11 +110,13 @@ export async function POST(request: Request) {
     if (!senderMember) return NextResponse.json({ error: 'An active member account is required.' }, { status: 403 });
     const senderName = senderMember.discord_username || 'A friend in Z Catchers';
     const helperKey = `user_${sessionMemberId}`;
+    const nagLogType = `MANUAL_NAG:${helperKey}`;
+    const journalUrl = getDiscordJournalUrl(targetMember.journal_url);
 
     // 3. Compute target member's current sleep cycle & status using Luxon
     const nowUtc = DateTime.utc();
-    const activeSleepCycleDate = getSleepCycleDate(targetMember, nowUtc);
-    let cycleDate = activeSleepCycleDate;
+    const activeCycle = resolveActiveSleepCycleWindow(targetMember, nowUtc, targetMember.is_in_bed);
+    let cycleDate = activeCycle.cycleAnchorDate;
     let evidence = await readSleepEvidence(targetMember.id, cycleDate);
 
     // Durable history can keep yesterday's cycle active after the scheduled wake time.
@@ -149,11 +163,11 @@ export async function POST(request: Request) {
     if (passError) return NextResponse.json({ error: 'Could not verify the Metastrike pass.' }, { status: 503 });
     const isMetastrikeActive = Boolean(metastrikeLog);
 
-    let nagLogType = '';
     let pushTitle = '';
     let pushBody = '';
     let pushTag = '';
     let pushDeadline: DateTime | undefined;
+    let windDownBedtime: DateTime | undefined;
 
     if (isWakeUpNag) {
       // WAKE UP NAG LOGIC:
@@ -194,8 +208,6 @@ export async function POST(request: Request) {
         });
       }
 
-      // D. 15-minute anti-spam cooldown per sender for wake-up nag
-      nagLogType = `MANUAL_NAG:WAKE_UP:${helperKey}`;
       pushTitle = '☀️ Rise and Shine!';
       pushBody = `${senderName} is nudging you to wake up! Time to start the day 🦊`;
       pushTag = `nag-wakeup-${targetMember.id}`;
@@ -230,44 +242,37 @@ export async function POST(request: Request) {
         });
       }
 
-      // 5. Time window eligibility check:
-      // Must be past bedtime (0 <= diffMinutes <= 480) OR within 30m before bedtime (-30 <= diffMinutes < 0)
-      const isEligibleWindow = targetState.diffMinutes >= -30 && targetState.diffMinutes <= 480;
-      if (!isEligibleWindow) {
+      if (!isManualBedtimeNagWindow(activeCycle.diffMinutes)) {
         return NextResponse.json(
           {
             success: false,
             shieldActive: false,
-            error: `Nag reminders can only be sent within 30 minutes before bedtime or after bedtime.`,
+            error: 'Nag reminders can only be sent from one hour before bedtime through eight hours after bedtime.',
           },
           { status: 400 }
         );
       }
 
-      // 6. 15-minute anti-spam cooldown per sender per stage (WIND_DOWN vs OVERDUE)
-      const stage = targetState.diffMinutes < 0 ? 'WIND_DOWN' : 'OVERDUE';
-      nagLogType = `MANUAL_NAG:${stage}:${helperKey}`;
-      const night = DateTime.fromISO(cycleDate, { zone: toValidLuxonZone(targetMember.timezone) });
-      const bedtime = getNightScheduleDateTime(targetMember, night).bedtimeDateTime;
-      pushDeadline = stage === 'WIND_DOWN' ? bedtime : bedtime.plus({ hours: 8 });
-
-      pushTitle = stage === 'WIND_DOWN' ? '🌙 Winding Down Reminder' : "⏰ Time to Catch Some Z's!";
-      pushBody =
-        stage === 'WIND_DOWN'
-          ? `${senderName} says goodnight! 30 minutes until bedtime — time to dim blue light.`
-          : `${senderName} is reminding you to sleep! Tap to check in at your Discord journal.`;
+      const bedtime = activeCycle.targetBedtime;
+      const isWindDown = activeCycle.diffMinutes < 0;
+      windDownBedtime = isWindDown ? bedtime : undefined;
+      pushDeadline = windDownBedtime ?? bedtime.plus({ hours: 8 });
+      pushTitle = isWindDown ? '🌙 Winding Down Reminder' : "⏰ Time to Catch Some Z's!";
+      pushBody = `${senderName} is reminding you to sleep! Tap to check in at your Discord journal.`;
       pushTag = `nag-remind-${targetMember.id}`;
     }
 
-    // 7. Atomically claim cooldown before dispatching push notification
+    // Claim the same sender/recipient/cycle cooldown for every reminder stage.
+    const claimedAtIso = nowUtc.toISO();
     const { data: cooldownSeconds, error: claimErr } = await supabaseAdmin.rpc('claim_manual_nag', {
-      p_member_id: targetMember.id, p_type: nagLogType, p_cycle: cycleDate, p_now: nowUtc.toISO(),
+      p_member_id: targetMember.id, p_type: nagLogType, p_cycle: cycleDate, p_now: claimedAtIso,
     });
     if (!claimErr && cooldownSeconds > 0) {
+      const cooldownMinutes = Math.ceil(cooldownSeconds / 60);
       return NextResponse.json({
-        success: false, rateLimited: true, cooldownSeconds, cooldownMinutes: Math.ceil(cooldownSeconds / 60),
-        message: `You can send another reminder in ${Math.ceil(cooldownSeconds / 60)}m.`,
-      }, { status: 429 });
+        success: false, rateLimited: true, cooldownSeconds, cooldownMinutes,
+        message: `You can send another reminder in ${cooldownMinutes}m.`,
+      }, { status: 429, headers: { 'Retry-After': String(cooldownSeconds) } });
     }
 
     if (claimErr) {
@@ -291,12 +296,19 @@ export async function POST(request: Request) {
     const activeSubs = subscriptions || [];
     let delivered = 0;
     let failed = 0;
-    const deadEndpoints: string[] = [];
+    let expiredDevices = 0;
 
     // 10. Dispatch Web Push notification to registered devices
     for (const sub of activeSubs) {
-      const ttl = pushDeadline ? pushTtlBefore(pushDeadline, DateTime.utc(), 120) : 120;
+      const sendNow = DateTime.utc();
+      const ttl = pushDeadline ? pushTtlBefore(pushDeadline, sendNow, 120) : 120;
       if (ttl < 1) break;
+      if (windDownBedtime) {
+        const minutes = getBedtimeMinutesRemaining(windDownBedtime, sendNow);
+        const unit = minutes === 1 ? 'minute' : 'minutes';
+        const localBedtime = windDownBedtime.setLocale('en-US').toFormat('h:mm a');
+        pushBody = `${senderName} sent a nudge. Your bedtime is in ${minutes} ${unit} (${localBedtime}).`;
+      }
       const pushResult = await sendPushNotification(
         {
           endpoint: sub.endpoint,
@@ -308,7 +320,7 @@ export async function POST(request: Request) {
         {
           title: pushTitle,
           body: pushBody,
-          url: targetMember.journal_url || '/',
+          url: journalUrl || '/',
           tag: pushTag,
         },
         ttl
@@ -319,26 +331,24 @@ export async function POST(request: Request) {
       } else {
         failed++;
         if (pushResult.statusCode === 404 || pushResult.statusCode === 410) {
-          deadEndpoints.push(sub.endpoint);
+          expiredDevices++;
         }
       }
     }
 
-    // Clean up pruned dead subscriptions
-    if (deadEndpoints.length > 0) {
-      await supabaseAdmin.from('push_subscriptions').delete().in('endpoint', deadEndpoints);
-    }
-
+    const hasPushDevices = subsErr ? undefined : activeSubs.length > expiredDevices;
     if (subsErr || (activeSubs.length > 0 && delivered === 0)) {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const { data: released, error } = await supabaseAdmin.from('notification_logs').delete()
             .eq('member_id', targetMember.id).eq('notification_type', nagLogType)
-            .eq('local_date', cycleDate).eq('dispatched_at', nowUtc.toISO())
+            .eq('local_date', cycleDate).eq('dispatched_at', claimedAtIso)
             .select('dispatched_at').maybeSingle();
           if (!error) {
             if (released) {
-              return NextResponse.json({ success: false, error: 'Could not deliver the reminder. Please retry.' }, { status: 503 });
+              return NextResponse.json({
+                success: false, hasPushDevices, error: 'Could not deliver the reminder. Please retry.',
+              }, { status: 503 });
             }
             break;
           }
@@ -351,15 +361,13 @@ export async function POST(request: Request) {
         .eq('local_date', cycleDate).maybeSingle();
       const claimedAt = currentClaim ? DateTime.fromISO(currentClaim.dispatched_at) : null;
       const uncertain = Boolean(readError || (claimedAt && !claimedAt.isValid));
-      const cooldownSeconds = uncertain ? NAG_COOLDOWN_MINUTES * 60 : claimedAt?.isValid
-        ? Math.max(0, Math.ceil(claimedAt.plus({ minutes: NAG_COOLDOWN_MINUTES }).diff(DateTime.utc(), 'seconds').seconds))
-        : 0;
+      const cooldownSeconds = uncertain ? MANUAL_NAG_COOLDOWN_SECONDS : claimedAt ? remainingCooldownSeconds(claimedAt) : 0;
       const cooldownMinutes = Math.ceil(cooldownSeconds / 60);
       const message = uncertain ? 'Could not deliver the reminder or verify the cooldown.' : cooldownSeconds > 0
         ? `Could not deliver the reminder. Your cooldown is active for ${cooldownMinutes}m.`
         : 'Could not deliver the reminder. Please retry.';
       return NextResponse.json({
-        success: false, error: message, message, rateLimited: cooldownSeconds > 0, cooldownSeconds, cooldownMinutes,
+        success: false, hasPushDevices, error: message, message, rateLimited: cooldownSeconds > 0, cooldownSeconds, cooldownMinutes,
       }, { status: 503, headers: cooldownSeconds > 0 ? { 'Retry-After': String(cooldownSeconds) } : undefined });
     }
 
@@ -370,7 +378,7 @@ export async function POST(request: Request) {
         member_id: targetMember.id,
         notification_type: assistType,
         local_date: cycleDate,
-        dispatched_at: nowUtc.toISO(),
+        dispatched_at: claimedAtIso,
       },
       { onConflict: 'member_id,notification_type,local_date' }
     );
@@ -401,8 +409,9 @@ export async function POST(request: Request) {
       shieldActive: false,
       deliveredCount: delivered,
       failedCount: failed,
+      hasPushDevices,
       totalAssists: totalAssists || 1,
-      cooldownSeconds: NAG_COOLDOWN_MINUTES * 60,
+      cooldownSeconds: remainingCooldownSeconds(nowUtc),
       message: defaultSuccessMessage,
     });
   } catch (err: unknown) {

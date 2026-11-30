@@ -158,7 +158,9 @@ Open the existing bottom sheet on phones and use a centered dialog on desktop. K
 
 Show **Punishments** and its open count only in the viewer's own Details when the data is available. My Sleep also links to the authenticated task list. Show monthly strike and Metastrike balances in Details using rust and amber. In My Sleep, show three punishment progress segments with a separate label such as **1 of 3 toward your next punishment**.
 
-Keep **Grace**, **Strike Issued**, **Protected by Metastrike**, and any eligible nag controls in Details. The viewer can request a Metastrike from Details or My Sleep when available. Staff strike review stays in the Mod Panel with its existing target permissions.
+Keep **Grace**, **Strike recorded**, **Protected by Metastrike**, and any eligible nag controls in Details. At an 11:00 PM bedtime, the card shows **10m grace**, then **5m grace** at 11:05 and **1m grace** at 11:09:59. At 11:10 it shows **10m overdue**. Show **Strike recorded** in Details when the nightly strike record is available. The viewer can request a Metastrike from Details or My Sleep when available. Staff strike review stays in the Mod Panel with its existing target permissions.
+
+Offer **Nag Notif** from an hour before bedtime. For both bedtime and wake-up nags, show the shared five-minute cooldown as `m:ss` in the reminder button for the active cycle. If a friend has no push-enabled device and has a valid journal link, show **Open Discord journal** with the delivery feedback.
 
 ---
 

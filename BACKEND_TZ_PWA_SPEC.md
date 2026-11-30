@@ -186,8 +186,8 @@ export function computeMemberState(
   // - Members do NOT automatically transition to SLEEPING or AWAKE based on elapsed time alone.
   // - Unchecked-in members drop into the "Overdue / Past Bedtime" bucket the exact moment their scheduled
   //   bedtime passes (currentLocalTime >= scheduledBedtime, diffMinutes >= 0).
-  // - The 10-minute automated strike fires at diffMinutes >= 10, but the member stays in Overdue until
-  //   checking in or reaching their scheduled wake time.
+  // - Grace ends and a missed check-in becomes eligible for an automatic strike at diffMinutes >= 10.
+  //   The member stays in Overdue until they check in or reach their scheduled wake time.
 
   // 1. Parse sleeper's local bedtime and wake time in their IANA zone
   const [bHours, bMinutes] = member.bedtimeLocal.split(':').map(Number);
@@ -235,7 +235,9 @@ export function computeMemberState(
   } else if (diffMinutes >= 0 && !isPastWakeTime) {
     // Overdue / Past Bedtime section (from minute 0 onward until in-bed or scheduled wake)
     bucket = 'BEDTIME_NOW'; // UI maps to 'Overdue / Past Bedtime' section
-    statusText = diffMinutes <= 5 ? `Grace Period: ${Math.max(0, 5 - Math.floor(diffMinutes))}m left` : `Bedtime hit ${Math.floor(diffMinutes)}m ago — Nag them!`;
+    statusText = diffMinutes < BEDTIME_GRACE_MINUTES
+      ? `Grace Period: ${Math.ceil(BEDTIME_GRACE_MINUTES - diffMinutes)}m left`
+      : `Bedtime hit ${Math.floor(diffMinutes)}m ago — Nag them!`;
   } else {
     // Fallback Rule: unchecked-in member past scheduled wake time transitions directly to AWAKE
     bucket = 'AWAKE';
@@ -273,11 +275,9 @@ The accountability system ensures members adhere to their bedtimes with automate
 * **Monthly rollover:** Strike progress and Metastrike usage use the member’s local calendar month. The stored sleep-cycle date determines the strike month. Open tasks carry over. Progress reads use the pending timezone once its existing cooldown expires.
 
 #### 2. Timezone & 10-Minute Cutoff State Machine
-* **`BEDTIME_GRACE` ($0 \le \text{diffMinutes} \le 5$):**
-  * Status text: `"Grace Period: Xm left"`. Member drops into "Overdue / Past Bedtime" section immediately at minute 0.
-* **`OVERDUE_NAG_NOW` ($\text{diffMinutes} > 5$):**
-  * Status text: `"Bedtime hit Xm ago — Nag them!"`.
-  * If $\text{diffMinutes} \ge 10$, the Automated Bedtime Strike Engine issues 1 normal strike unless the member has checked into bed or received an approved Metastrike for this sleep cycle.
+* **`BEDTIME_GRACE` ($0 \le \text{diffMinutes} < 10$)** starts when the member enters the "Overdue / Past Bedtime" section at bedtime. The countdown rounds up, so it shows 1m at +9:59.
+* **`OVERDUE_NAG_NOW` ($\text{diffMinutes} \ge 10$)** starts at +10:00. An eligible missed check-in can receive one automatic strike. A timely check-in or an approved Metastrike protects the cycle.
+  * The sleep engine, current and catch-up dispatcher checks, and server-side strike and Metastrike cutoff calculations use `BEDTIME_GRACE_MINUTES`. The card reads the nightly strike record before showing **Strike recorded**.
   * **Overdue Bucket Retention:** The member remains in the "Overdue / Past Bedtime" section after receiving the strike until they either explicitly log "I'm in Bed" (which transitions them to `SLEEPING`) or their scheduled wake-up time passes (which transitions them directly to `AWAKE` via the fallback rule).
   * **Idempotency:** Automatic strikes are tracked via `AUTO_BEDTIME_STRIKE` in `notification_logs` and `nightly_strike_logs`, ensuring at most 1 automatic strike per sleep cycle across repeated cron passes.
 
@@ -433,6 +433,12 @@ The one-minute Supabase job is installed separately with `supabase/schedule_disp
    * **GUARDRAIL:** Exclude checked-in recipients, anyone within 15 minutes before bedtime, and members who have already slept during the current eight-hour quiet window. An overdue member who has not gone to bed remains eligible.
    * Dispatch push alert to remaining awake members containing $M$'s `journal_url`.
 6. **Push TTL:** Wind-down expires at the selected bedtime. Bedtime alerts and community nags can queue for up to five minutes and expire by the end of the 30-minute recovery window. The dispatcher checks current sleep history before each community push and limits delivery to the time before the recipient’s pre-bedtime quiet period. Strike alerts can queue for up to five minutes within a 30-minute alert window after the strike is committed. A missed strike alert can retry from its ledger entry without issuing another strike. Manual nags can queue for up to two minutes, bounded by the end of the selected wind-down or overdue window when applicable.
+
+### Manual reminder pushes
+
+`POST /api/members/nag-notif` uses the recipient’s active Luxon sleep cycle. Bedtime nags open exactly 60 minutes before bedtime and keep the existing eight-hour overdue window, Sleep Shield, check-in, and Metastrike protections. Each pre-bedtime send rounds the remaining time up to a whole minute, includes the recipient's local bedtime, and expires by bedtime. Requests at or after bedtime use overdue copy. Wake-up nags keep their existing scheduled wake-time check.
+
+`claim_manual_nag` atomically claims one five-minute cooldown per sender, recipient, and sleep-cycle date across all manual reminder stages. During rollout it checks legacy stage claims under the same lock. Rejected retries return the remaining seconds in JSON and `Retry-After`. When no delivery succeeds, cleanup releases only the exact claim timestamp. Journal assists use their existing log key. When there are no push devices, the response lets the roster show the recipient’s validated Discord journal link beside delivery feedback.
 
 ---
 

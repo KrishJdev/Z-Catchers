@@ -268,9 +268,9 @@ Given a member's `bedtime_local` (`"23:30"`), their `timezone` (`"America/New_Yo
 
    * **Bucket 1: `OVERDUE` / `BEDTIME_NOW` ("Overdue / Past Bedtime" Section)**
      * Condition: `currentLocalTime >= scheduledBedtime && !is_in_bed && !isPastWakeTime`. Drops into this section the *exact moment* their scheduled bedtime passes (`diffMinutes >= 0`).
-     * Retention & 10-Minute Strike: Members remain in the "Overdue / Past Bedtime" section from minute 0 past bedtime onward. At the 10-minute mark, the automated bedtime strike fires, but the member stays in this overdue bucket until they either manually check in ("I'm in Bed") or their scheduled wake-up time arrives.
+     * Members enter the "Overdue / Past Bedtime" section at bedtime and stay there until they check in ("I'm in Bed") or their scheduled wake-up time arrives. An eligible missed check-in becomes due for an automatic strike 10 minutes after bedtime.
      * UI Action: Renders as the top-priority, expanded-by-default section above passive buckets. Coral alert styling.
-     * Statuses: `diffMinutes <= 5` -> `BEDTIME_GRACE` (`"Grace Period: Xm left"`), `diffMinutes > 5` -> `OVERDUE_NAG_NOW` (`"Overdue: Xm past bedtime — Nag them!"`).
+     * Use `BEDTIME_GRACE` from `0 <= diffMinutes < 10` and round the remaining minutes up. Use `OVERDUE_NAG_NOW` from `diffMinutes >= 10`.
 
    * **Bucket 2: `WINDING_DOWN`**
      * Condition: Current time is between `1` and `60` minutes *before* their bedtime (`diffMinutes < 0 && diffMinutes >= -60`).
@@ -334,7 +334,7 @@ Run a scheduled check every **1 minute** (or 5 minutes):
 
      * Record in `notification_logs`.
 
-Manual push nags require an active member session. Each sender, target, sleep cycle, and reminder stage has a 15-minute cooldown.
+Manual push nags require an active member session. A friend can send a bedtime nudge from 60 minutes before the recipient's scheduled bedtime through the existing overdue window. Pre-bedtime pushes show the rounded-up minutes remaining and the recipient's local bedtime. One five-minute cooldown per sender, recipient, and sleep cycle applies across wind-down, overdue, and wake-up nags. Sleep Shield and wake-up eligibility still apply. If the recipient has no push-enabled device, the delivery feedback links to their Discord journal when available.
 
 ### 5.4 Discord Journal URL Validation & Deep Linking
 
@@ -363,10 +363,10 @@ Manual push nags require an active member session. Each sender, target, sleep cy
    * **Metastrikes (Max 3 per month):** Moderator-reviewed passes for unexpected or important events (e.g., family meetings, birthdays, monthly battles).
    * **Monthly rollover:** Progress toward the next punishment resets on the first day of the member’s local month. All open tasks carry over. The member has three Metastrikes per local month. An instant replacement uses the allowance for the selected sleep cycle’s month, even when the member applies it after midnight in a new month.
 
-2. **5-Minute Grace Period & 10-Minute Cutoff Logic:**
-   * `diffMinutes >= 0 && diffMinutes <= 5`: Status is `BEDTIME_GRACE` (`"Grace Period: Xm left"`).
-   * `diffMinutes > 5 && diffMinutes < 10`: Status is `OVERDUE_NAG_NOW`. Nags are active, but strike is not yet issued.
-   * `diffMinutes >= 10`: If the member has neither checked in via `"I'm in Bed"` nor received a Metastrike for tonight's sleep cycle, the cron dispatcher automatically issues 1 normal strike via `issueAutomaticBedtimeStrike()`.
+2. **10-minute grace period and strike deadline**
+   * With an 11:00 PM bedtime, grace shows 10 minutes left at 11:00, five at 11:05, and one at 11:09:59.
+   * At 11:10, grace ends and the status becomes `OVERDUE_NAG_NOW`. The dispatcher can issue one normal strike via `issueAutomaticBedtimeStrike()` for an eligible missed check-in. A timely check-in or an approved Metastrike protects the cycle.
+   * The dispatcher may run shortly after the deadline. Card Details shows **Strike recorded** once a nightly strike exists.
    * **Idempotency:** Automatic strikes are strictly capped at 1 per member per sleep cycle date across repeated cron passes (`AUTO_BEDTIME_STRIKE` in `notification_logs` and `nightly_strike_logs`).
 
 3. **Reviewed Metastrike requests**
@@ -456,7 +456,7 @@ Manual push nags require an active member session. Each sender, target, sleep cy
 
 * [x] **Sleep Consistency Streaks:** Track consecutive days a member checks in on time without using schedule changes.
 
-* [x] **Monthly Strikes & Metastrikes Accountability System:** A separate punishment at every third valid strike, three Metastrikes per local month, 5-minute grace period (`BEDTIME_GRACE`), automatic evaluation at +10 minutes, reviewed requests with private reasons, and moderator controls.
+* [x] **Monthly Strikes & Metastrikes Accountability System:** A separate punishment at every third valid strike, three Metastrikes per local month, 10-minute grace period (`BEDTIME_GRACE`) with automatic strike eligibility at +10 minutes, reviewed requests with private reasons, and moderator controls.
 
 * [x] **7-Day Variable Sleep Schedule Engine:** Full `mon` through `sun` custom routine support stored in `weekly_schedule JSONB`, with cross-midnight cycle resolution, fallback synchronization to flat columns, 48-hour cooldown enforcement, and 3-mode mobile-friendly schedule editor (Every Day, Weekdays/Weekends, Custom Per Day).
 

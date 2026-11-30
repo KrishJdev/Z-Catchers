@@ -5,6 +5,12 @@ export { Settings };
 
 /** Maximum early check-in window before the scheduled bedtime. */
 export const EARLY_CHECK_IN_MINUTES = 6 * 60;
+
+/** Minutes after bedtime before a missed check-in is eligible for an automatic strike. */
+export const BEDTIME_GRACE_MINUTES = 10;
+
+/** Cooldown shared by all manual reminders for a sender, recipient, and sleep cycle. */
+export const MANUAL_NAG_COOLDOWN_SECONDS = 5 * 60;
 export type { DayKey, DailySchedule, WeeklySchedule };
 
 export const DAY_KEYS: readonly DayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
@@ -878,6 +884,7 @@ export interface StreakMilestone {
 }
 
 export interface MemberState {
+  sleepCycleDate: string;
   bucket: SleepBucket;
   status: SleepStatus;
   statusText: string;
@@ -1549,6 +1556,14 @@ export function getSleepCycleDate(
   return window.cycleAnchorDate;
 }
 
+export function isManualBedtimeNagWindow(diffMinutes: number): boolean {
+  return diffMinutes >= -60 && diffMinutes <= 8 * 60;
+}
+
+export function getBedtimeMinutesRemaining(bedtime: DateTime, now: DateTime): number {
+  return Math.max(0, Math.ceil(bedtime.diff(now, 'minutes').minutes));
+}
+
 /**
  * Checks whether the active sleep cycle (anchored strictly to the local evening) is a weekend night.
  * Weekend nights are explicitly defined as Friday nights and Saturday nights.
@@ -1735,13 +1750,11 @@ export function computeMemberState(
     needsWakeUpLog = false;
     checkedInEarly = false;
 
-    if (diffMinutes <= 5) {
-      // 5-minute wind-down grace window
+    if (diffMinutes < BEDTIME_GRACE_MINUTES) {
       status = 'BEDTIME_GRACE';
-      graceMinutesLeft = Math.max(1, Math.ceil(5 - diffMinutes));
+      graceMinutesLeft = Math.ceil(BEDTIME_GRACE_MINUTES - diffMinutes);
       statusText = `Grace Period: ${graceMinutesLeft}m left`;
     } else {
-      // Past 5 minutes: Bedtime nag active (automated strike fires at 10m via cron, member remains overdue)
       status = 'OVERDUE_NAG_NOW';
       statusText = `Bedtime hit ${Math.floor(diffMinutes)}m ago — Nag them!`;
     }
@@ -1807,6 +1820,7 @@ export function computeMemberState(
     streakMilestone,
     isWeekendSchedule,
     isCustomScheduleToday,
+    sleepCycleDate: activeCycle.cycleAnchorDate,
     activeBedtimeLocal,
     activeWakeTimeLocal,
     dayKey,

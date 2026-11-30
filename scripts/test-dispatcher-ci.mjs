@@ -212,6 +212,7 @@ assert.equal(sql('SELECT count(*) FROM public.punishments'), '0');
 sql(readFileSync('supabase/migrations/20261123_punishment_task_apis.sql', 'utf8'));
 sql(readFileSync('supabase/migrations/20261124_guard_active_wake.sql', 'utf8'));
 sql(readFileSync('supabase/migrations/20261125_verify_punishment_cutover.sql', 'utf8'));
+sql(readFileSync('supabase/migrations/20261206_manual_nag_cooldown.sql', 'utf8'));
 // Start with a linked Owner candidate and a pending request on the legacy schema.
 // Keep these accounts away from bedtime during the dispatcher checks below.
 const cutoverBedtime = DateTime.utc().plus({ hours: 6 });
@@ -464,9 +465,24 @@ try {
   });
   assert.equal((await nag()).status, 401);
   const senderToken = `${senderPayload}.${senderSignature}`;
+  const legacyNagType = `MANUAL_NAG:WIND_DOWN:user_${memberId('awake')}`;
+  sql(`
+    INSERT INTO public.notification_logs(member_id, notification_type, local_date, dispatched_at)
+    VALUES ('${regularId}', '${legacyNagType}', '${cycle}', now())
+  `);
+  const legacyRetry = await nag(senderToken);
+  assert.equal(legacyRetry.status, 429);
+  assert.equal(pushes.length, 4);
+  sql(`UPDATE public.notification_logs SET dispatched_at = now() - interval '5 minutes'
+    WHERE member_id = '${regularId}' AND notification_type = '${legacyNagType}' AND local_date = '${cycle}'`);
   const outcomes = await Promise.all([nag(senderToken), nag(senderToken)]);
-  const statuses = outcomes.map(response => response.status).sort();
-  assert.deepEqual(statuses, [200, 429], JSON.stringify(await Promise.all(outcomes.map(response => response.json()))));
+  const [sent, limited] = outcomes.sort((a, b) => a.status - b.status);
+  const sentResult = await sent.json();
+  const limitedResult = await limited.json();
+  assert.deepEqual([sent.status, limited.status], [200, 429], JSON.stringify([sentResult, limitedResult]));
+  assert.ok(sentResult.cooldownSeconds > 0 && sentResult.cooldownSeconds <= 300);
+  assert.ok(limitedResult.cooldownSeconds > 0 && limitedResult.cooldownSeconds <= 300);
+  assert.equal(limited.headers.get('Retry-After'), String(limitedResult.cooldownSeconds));
   assert.equal(pushes.length, 5);
   assert.equal(pushes.at(-1), 'overdue');
 

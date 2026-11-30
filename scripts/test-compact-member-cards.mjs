@@ -39,7 +39,10 @@ function renderCard(instant, overrides = {}, props = {}) {
 
 const distinctStates = [
   ['2026-11-26T18:45:00Z', {}, '15m overdue', 'Nag in Journal', /\bbg-status-coral\b/],
-  ['2026-11-26T18:32:00Z', {}, '3m grace', 'Nag in Journal', /\bbg-status-coral\b/],
+  ['2026-11-26T18:30:00Z', {}, '10m grace', 'Nag in Journal', /\bbg-status-coral\b/],
+  ['2026-11-26T18:35:00Z', {}, '5m grace', 'Nag in Journal', /\bbg-status-coral\b/],
+  ['2026-11-26T18:39:59Z', {}, '1m grace', 'Nag in Journal', /\bbg-status-coral\b/],
+  ['2026-11-26T18:40:00Z', {}, '10m overdue', 'Nag in Journal', /\bbg-status-coral\b/],
   ['2026-11-26T18:15:00Z', { is_woke_up: true }, 'In 15m', 'Say Goodnight', /\bborder-status-amber\/50\b/],
   ['2026-11-26T17:00:00Z', {}, 'Awake', 'Journal', /\bbg-night-elevated\b/],
   ['2026-11-26T19:30:00Z', { is_in_bed: true, in_bed_at: '2026-11-26T18:20:00Z' }, 'In bed', 'Quiet Note', /\bbg-night-elevated\b/],

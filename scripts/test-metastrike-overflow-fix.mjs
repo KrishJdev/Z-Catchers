@@ -64,22 +64,23 @@ assert(
 console.log('✅ PASSED: Metastrike badge enforces min-w-0 and truncate for the shared protection label.');
 
 // 6. Secondary action pills all enforce min-w-0 and truncate
-console.log('\n--- 5. Remaining Secondary Action Pills (Strike Issued, Grace, Peer Voting Removed) ---');
+console.log('\n--- 5. Secondary Action Pills (Strike recorded, Grace, Peer Voting Removed) ---');
 assert(
-  memberCardContent.includes('isStrikeIssuedTonight ? (') &&
-  memberCardContent.includes('<span className="truncate">Strike Issued</span>'),
-  'Strike Issued badge enforces truncate'
+  memberCardContent.includes("const hasNightlyStrike = member.tonight_strike_log?.record_type === 'strike';") &&
+  memberCardContent.includes('hasNightlyStrike ? (') &&
+  memberCardContent.includes('<span className="truncate">Strike recorded</span>'),
+  'Strike recorded badge enforces truncate'
 );
 assert(
   memberCardContent.includes("state.status === 'BEDTIME_GRACE' ? (") &&
-  memberCardContent.includes('<span className="truncate">Grace: {state.graceMinutesLeft || 5}m left</span>'),
+  memberCardContent.includes('<span className="truncate">Grace: {graceMinutesLeft}m left</span>'),
   'Grace countdown badge enforces truncate'
 );
 assert(
   !memberCardContent.includes('onVoteStrike && !isViewer'),
   'Peer strike voting button has been cleanly removed from MemberCard'
 );
-console.log('✅ PASSED: Strike Issued and Grace countdown pills enforce min-w-0 and text truncation; peer strike voting button is cleanly removed.');
+console.log('✅ PASSED: Strike recorded and Grace countdown pills enforce min-w-0 and text truncation; peer strike voting button is cleanly removed.');
 
 // 7. Non-nag Metastrike notice in card body also protected
 console.log('\n--- 6. Non-Nag Metastrike Notice in Card Body ---');

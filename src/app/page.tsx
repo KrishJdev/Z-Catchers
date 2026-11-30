@@ -673,13 +673,20 @@ export default function HomePage() {
     };
   }, [currentUser, handleCheckIn]);
 
-  // Self-refreshing interval every 30s and throttled foreground resume listeners
+  // Clock ticks and throttled foreground resume listeners
   useEffect(() => {
     if (!isSessionChecked) return;
 
-    const tickInterval = setInterval(() => {
-      setTick((prev) => prev + 1);
-    }, 30000);
+    // Keep the 30-second refresh aligned to clock boundaries so grace ends at the scheduled minute.
+    const tickPeriodMs = 30_000;
+    let tickTimeout: ReturnType<typeof setTimeout>;
+    const scheduleTick = () => {
+      tickTimeout = setTimeout(() => {
+        setTick((prev) => prev + 1);
+        scheduleTick();
+      }, tickPeriodMs - Date.now() % tickPeriodMs);
+    };
+    scheduleTick();
 
     // Periodic 60s roster sync to reflect buddy check-ins and bedtime shifts
     const rosterInterval = setInterval(() => {
@@ -701,7 +708,7 @@ export default function HomePage() {
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
-      clearInterval(tickInterval);
+      clearTimeout(tickTimeout);
       clearInterval(rosterInterval);
       window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);

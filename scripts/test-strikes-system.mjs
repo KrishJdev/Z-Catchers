@@ -83,25 +83,19 @@ async function run() {
     updated_at: new Date().toISOString(),
   };
 
-  console.log('--- 1. Timezone & 5-Minute Grace Period Logic ---');
-  // Bedtime is 23:00 GMT+00:00
-  // Test 1A: Exactly at Bedtime (23:00 UTC) -> diffMinutes = 0
-  const t0 = DateTime.fromISO('2026-11-10T23:00:00.000Z');
-  const state0 = computeMemberState(dummyMember, 'GMT+00:00', t0);
-  assert(state0.bucket === 'BEDTIME_NOW', 'At 23:00, bucket is BEDTIME_NOW');
-  assert(state0.status === 'BEDTIME_GRACE', 'At 23:00, status is BEDTIME_GRACE');
-  assert(state0.statusText.includes('Grace Period'), 'At 23:00, statusText displays grace period');
-
-  // Test 1B: 3 minutes past bedtime (23:03 UTC) -> diffMinutes = 3
-  const t3 = DateTime.fromISO('2026-11-10T23:03:00.000Z');
-  const state3 = computeMemberState(dummyMember, 'GMT+00:00', t3);
-  assert(state3.status === 'BEDTIME_GRACE', 'At 23:03, status remains BEDTIME_GRACE');
-
-  // Test 1C: 6 minutes past bedtime (23:06 UTC) -> diffMinutes = 6
-  const t6 = DateTime.fromISO('2026-11-10T23:06:00.000Z');
-  const state6 = computeMemberState(dummyMember, 'GMT+00:00', t6);
-  assert(state6.bucket === 'BEDTIME_NOW', 'At 23:06, bucket is BEDTIME_NOW');
-  assert(state6.status === 'OVERDUE_NAG_NOW', 'At 23:06, status transitions to OVERDUE_NAG_NOW');
+  console.log('--- 1. Timezone & 10-Minute Grace Period Logic ---');
+  const lateNightMember = { ...dummyMember, bedtime_local: '23:55', timezone: 'Asia/Kolkata' };
+  const bedtime = DateTime.fromISO('2026-11-10T23:55:00', { zone: lateNightMember.timezone });
+  for (const [offsetSeconds, minutesLeft] of [[0, 10], [300, 5], [599, 1]]) {
+    const at = bedtime.plus({ seconds: offsetSeconds }).toUTC();
+    const state = computeMemberState(lateNightMember, 'America/New_York', at);
+    assert(state.bucket === 'BEDTIME_NOW', `At +${offsetSeconds}s, bucket is BEDTIME_NOW`);
+    assert(state.status === 'BEDTIME_GRACE', `At +${offsetSeconds}s, status is BEDTIME_GRACE`);
+    assert(state.graceMinutesLeft === minutesLeft, `At +${offsetSeconds}s, grace has ${minutesLeft}m left`);
+    assert(state.statusText === `Grace Period: ${minutesLeft}m left`, `At +${offsetSeconds}s, status text shows the countdown`);
+  }
+  const afterGrace = computeMemberState(lateNightMember, 'America/New_York', bedtime.plus({ minutes: 10 }).toUTC());
+  assert(afterGrace.status === 'OVERDUE_NAG_NOW' && afterGrace.graceMinutesLeft === 0, 'Grace ends at +10:00 across local midnight');
 
   console.log('\n--- 2. Automated 10-Minute Bedtime Strike Engine ---');
   // Test 2A: Member is 9 minutes past bedtime without checking in -> 0 strikes issued

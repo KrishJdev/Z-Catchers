@@ -11,6 +11,7 @@ import {
 } from './db.ts';
 import type { ActiveNightlyStrikeLog, Member, NightlyStrikeLog, StrikeRecordType } from './db.ts';
 import {
+  BEDTIME_GRACE_MINUTES,
   computeMemberState,
   checkMonthlyStrikeReset,
   getCurrentStrikeMonth,
@@ -860,7 +861,7 @@ async function applyNightlyStrike(
     p_member_id: member.id, p_cycle: cycleDate, p_previous_type: previousType,
     p_type: type, p_reason: reason, p_now: nowUtc.toISO(),
     p_month: localNow.toFormat('yyyy-MM'), p_month_start: localNow.startOf('month').toUTC().toISO(),
-    p_strike_cutoff: bedtime?.plus({ minutes: 10 }).toISO() ?? null,
+    p_strike_cutoff: bedtime?.plus({ minutes: BEDTIME_GRACE_MINUTES }).toISO() ?? null,
     p_replacement_until: bedtime ? getNextScheduledBedtimeAfter(member, bedtime).toISO() : null,
     p_schedule_revision: member.strike_schedule_revision ?? null,
   };
