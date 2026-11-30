@@ -1,8 +1,8 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-11-27T10:30:43.392Z
-> **Active working branch:** `codex/mod-drawer-discord-handles` from `dev` at `75a038a`. Implementation commit `569eb94b4fc72171a404008c97b0c82b3a7f82c6`.
-> **Verification:** Local `npx tsc --noEmit --incremental false` and drawer, punishment screen and UI normalization tests passed. Two local database fixture suites returned 503 on both the base and feature trees. The managed Windows runner blocked a Next.js build directory write.
+> **Last Updated:** 2026-11-30T15:23:18.802Z
+> **Active working branch:** `codex/owner-metastrike-review` from `dev` at `c1cfc8b`. Implementation commit `96d2ac38923f9c811ef731805f7b33ba76fa95f9` on [PR #135](https://github.com/KrishJdev/Z-Catchers/pull/135).
+> **Verification:** TypeScript, all 56 `npm run test:unit` suites, and the production build passed locally on Node.js 22. The hosted disposable Supabase smoke test is pending.
 > **Target Integration Branch:** `dev`  
 > **Production Branch:** `main`  
 > **Merged Integration Pull Requests:** [#14 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/14), [#16 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/16), [#17 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/17), [#18 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/18), [#19 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/19), [#21 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/21), [#23 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/23), [#25 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/25), [#27 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/27), [#44 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/44), [#49 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/49), [#51 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/51), [#53 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/53), [#54 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/54), [#55 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/55), [#56 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/56), [#57 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/57), [#58 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/58), [#60 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/60), [#72 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/72), [#73 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/73), [#74 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/74), [#75 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/75), [#77 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/77), [#78 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/78), [#80 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/80), [#82 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/82), [#84 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/84), [#85 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/85), [#86 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/86), [#87 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/87), [#89 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/89), [#90 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/90), [#91 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/91), [#92 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/92), [#93 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/93)  
@@ -14,6 +14,19 @@
 > **Prior build status:** GitHub CI passed TypeScript, the build, and all 56 `npm run test:unit` suites on `e9e1115`. The dispatcher smoke run reached the shared strike-history fixture and exposed a PostgREST schema reload race. The smoke test now requests the reload and waits for that RPC before exercising the history route. Hosted checks on the follow-up are pending. [PR #123 checks](https://github.com/KrishJdev/Z-Catchers/pull/123/checks)
 
 ---
+
+## November 30 - Owner Metastrike requests
+
+- The Owner can submit through the existing member flow when Metastrike intake is open. Moderators see those requests in **Mod Panel → Metastrikes** and can approve or decline them. The Owner continues reviewing Moderator requests, and self-review is blocked.
+- The decision function locks the Owner row before the Moderator row when a Moderator reviews an Owner request. It then checks live roles and uses the existing quota, nightly strike, and audit transaction.
+- Added `supabase/migrations/20261205_owner_metastrike_review.sql` and mirrored it in `supabase/schema.sql`. Updated `src/app/page.tsx` and `src/components/MetastrikeModal.tsx`.
+- Extended `scripts/test-reviewed-metastrikes.mjs` and `scripts/test-dispatcher-ci.mjs`. Updated `PROJECT_SPEC.md`, `BACKEND_TZ_PWA_SPEC.md`, `PUNISHMENTS_FIX_PLAN.md`, `PUNISHMENTS_IMPLEMENTATION_PLAN.md`, `PUNISHMENTS_RELEASE_CHECKLIST.md`, and `HANDOFF.md`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Owner submission and independent review | DONE | Local regressions cover the queue, permission failures, pass charging, and decision retry. |
+| Integration into dev | IN PROGRESS | Review the build and disposable Supabase checks and merge [PR #135](https://github.com/KrishJdev/Z-Catchers/pull/135). |
+| Production release | TODO | Apply `20261205_owner_metastrike_review.sql` after `20261204_punishment_deadlines.sql` in the separate release. Verify Owner submission in My Sleep and a Moderator decision in the Metastrikes queue. |
 
 ## November 27 - Reviewed Metastrike intake and moderator identities
 

@@ -21,6 +21,8 @@ Use the [dispatcher smoke test](scripts/test-dispatcher-ci.mjs) to rehearse reco
    | 10 | `20261201_reviewed_metastrikes.sql` before deploying the reviewed Metastrike screens |
    | 11 | `20261202_roster_strike_permissions.sql` before deploying the updated roster strike controls |
    | 12 | `20261203_staff_strikes_and_profile_history.sql` before deploying independent strike editing and shared calendars |
+   | 13 | `20261204_punishment_deadlines.sql` before deploying punishment deadlines |
+   | 14 | `20261205_owner_metastrike_review.sql` before deploying Owner Metastrike requests |
 
 2. On the first cutover, expect `activated_at = NULL`, `screens_visible = false`, and zero task and action rows. Confirm Vercel is serving a role-only release and verify the active, Discord-linked Owner and intended Moderators. With the flags still in place, verify a returning Discord sign-in and confirm HTTP 503 for the member's punishment list and both staff roles' queue requests. Check that `zcatchers-dispatch` is active and targeting this deployment. To install the job for a disposable target, use [schedule_dispatch.sql](supabase/schedule_dispatch.sql) with the matching Vault values.
 
@@ -163,7 +165,7 @@ RETURNING activated_at, screens_visible, reviewed_metastrikes_required, metastri
 
 Reviewers confirm the nightly source shown by the queue. A source conflict requires a refresh. If the original source was replaced with a different strike, decline with an explanation and let the member submit against the new source while the date is eligible. A pending settlement can be reviewed after dispatch records a strike or durable evidence confirms that the cycle has no strike. Staff can see an assigned task on hold and the saved instructions remain available during review.
 
-Owner requests are currently blocked. Before adding an Owner submission path, the release owner must approve an independent, authorized database operator and document the approved access privately. The operator procedure must verify the current linked Owner, capture the request and exact nightly source, and use the same locked decision, quota, history and reconciliation transaction with an auditable operator identity. Rehearse approval and decline with the disposable Owner before enabling intake. The existing staff endpoints exclude the Owner and self-review.
+After applying `20261205_owner_metastrike_review.sql`, check that the Owner can submit while intake is open. With a controlled Owner request, verify that a Moderator can see it in **Mod Panel → Metastrikes** and decide it. Confirm the reviewer is recorded on approval, an approved request charges one slot, and the Owner cannot see or decide the request in their staff queue. Verify that a Moderator request remains visible to the Owner and is hidden from other Moderators.
 
 ### Pause intake and recover
 

@@ -74,6 +74,10 @@ try {
   const awake = render('2026-11-21T13:00:00+05:30');
   assert.doesNotMatch(awake, /I’m in bed|Undo check-in/);
   assert.doesNotMatch(awake, /<button/);
+
+  const afterMidnightBedtime = render('2026-11-21T20:14:00+05:30', { bedtime_local: '02:00' });
+  assert.match(afterMidnightBedtime, /Awake · Bedtime in 5h 46m<span[^>]*> · 2:00 AM<\/span>/);
+  assert.match(afterMidnightBedtime, /I’m in bed/);
 } finally {
   Settings.now = originalClock;
   cjsSettings.now = originalCjsClock;

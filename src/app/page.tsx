@@ -1156,7 +1156,6 @@ export default function HomePage() {
       {currentUser && metastrikeRequest?.memberId === currentUser.id && (
         <MetastrikeModal
           initialCycle={metastrikeRequest.cycle}
-          isOwner={currentUser.role === 'owner'}
           onClose={() => setMetastrikeRequest(null)}
           onSuccess={() => void refreshAccountability()}
         />

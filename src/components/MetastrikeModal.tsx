@@ -9,9 +9,8 @@ import {
   metastrikeReasonError, MetastrikeRequestError, unavailableNights, type MemberMetastrikes,
 } from '@/lib/metastrikeScreens';
 
-export function MetastrikeModal({ initialCycle, isOwner, onClose, onSuccess }: {
+export function MetastrikeModal({ initialCycle, onClose, onSuccess }: {
   initialCycle?: string;
-  isOwner: boolean;
   onClose: () => void;
   onSuccess: () => void;
 }) {
@@ -117,7 +116,7 @@ export function MetastrikeModal({ initialCycle, isOwner, onClose, onSuccess }: {
             <p className="text-sm text-cream-secondary">A pending request reserves a slot. The pass takes effect after approval.</p>
           ) : (
             <p role="status" className="text-sm text-cream-secondary">
-              {isOwner ? 'Owner requests require an authorized operator review.' : 'Metastrike requests are closed for now.'}
+              Metastrike requests are closed for now.
             </p>
           )}
           <label htmlFor="metastrike-cycle" className="block text-sm font-semibold">

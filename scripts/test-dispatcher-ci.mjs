@@ -1242,6 +1242,59 @@ try {
   assert.equal(deadlineDone.item.status, 'completed');
   console.log('Verified assignment, deadline extension and completion through the PostgREST task API.');
 
+  const memberReviewPath = '/api/members/strikes/metastrike/requests';
+  const staffReviewPath = '/api/mod/metastrikes';
+  assert.equal((await getTaskData(memberReviewPath, ownerCookie)).submissions_open, false);
+  const rolloutSnapshot = () => sql('SELECT to_jsonb(r) FROM public.punishment_rollout r WHERE singleton');
+  const rolloutBeforeOwnerReview = rolloutSnapshot();
+  sql(readFileSync('supabase/migrations/20261205_owner_metastrike_review.sql', 'utf8'));
+  assert.equal(rolloutSnapshot(), rolloutBeforeOwnerReview);
+
+  const ownerReviewWindow = await getTaskData(memberReviewPath, ownerCookie);
+  assert.equal(ownerReviewWindow.submissions_open, true);
+  const ownerCycle = ownerReviewWindow.choices.at(-1);
+  assert.equal(ownerCycle.unavailable_reason, null);
+  const ownerRequestId = randomUUID();
+  const requestedOwnerPass = await post(memberReviewPath, ownerCookie, {
+    action: 'submit', request_id: ownerRequestId, cycle_date: ownerCycle.cycle_date, reason: 'Disposable Owner request',
+  }, 200, origin);
+  assert.equal(requestedOwnerPass.quota.reserved, 1);
+  const ownerReviewDetail = staffReviewPath + '?request_id=' + ownerRequestId;
+  const moderatorQueue = await getTaskData(staffReviewPath, dbModCookie);
+  assert.ok(moderatorQueue.items.some(item => item.id === ownerRequestId));
+  assert.ok(!(await getTaskData(staffReviewPath, ownerCookie)).items.some(item => item.id === ownerRequestId));
+  assert.equal((await getTaskData(ownerReviewDetail, secondModCookie)).item.member_id, owner.id);
+  await getTaskData(ownerReviewDetail, ownerCookie, 404);
+  await getTaskData(ownerReviewDetail, regularCookie, 403);
+  await post(staffReviewPath, ownerCookie, {
+    action: 'decline', request_id: ownerRequestId, reason: 'Self-review fixture',
+  }, 403, origin);
+  const approveOwnerRequest = { action: 'approve', request_id: ownerRequestId, expected_source_id: null };
+  const approvedOwnerRequest = await post(staffReviewPath, dbModCookie, approveOwnerRequest, 200, origin);
+  assert.equal(approvedOwnerRequest.item.status, 'approved');
+  assert.equal(approvedOwnerRequest.item.reviewer_id, modId);
+  assert.equal(approvedOwnerRequest.item.quota.used, requestedOwnerPass.quota.used + 1);
+  assert.deepEqual((await post(staffReviewPath, dbModCookie, approveOwnerRequest, 200, origin)).item,
+    approvedOwnerRequest.item);
+
+  const declineCycle = ownerReviewWindow.choices.at(-2);
+  assert.equal(declineCycle.unavailable_reason, null);
+  const ownerDeclineId = randomUUID();
+  await post(memberReviewPath, ownerCookie, {
+    action: 'submit', request_id: ownerDeclineId, cycle_date: declineCycle.cycle_date, reason: 'Disposable lock order request',
+  }, 200, origin);
+  const ownerReviewsModerator = `DO $$ BEGIN
+    PERFORM public.lock_moderation_target('${owner.id}','${discordAccounts.owner}','${modId}');
+  END $$;`;
+  const [, ownerDecline] = await concurrentSql(
+    `SELECT to_jsonb(public.lock_moderation_actor('${owner.id}','${discordAccounts.owner}', false))`,
+    `SELECT public.decide_metastrike('${modId}','${discordAccounts['database-mod']}','${ownerDeclineId}',
+      'decline', NULL, 'Moderator declined the disposable request')`,
+    ownerReviewsModerator);
+  assert.equal(ownerDecline.item.status, 'declined');
+  assert.equal(ownerDecline.item.reviewer_id, modId);
+  console.log('Verified Owner Metastrike intake, Moderator review, self-review denial and reciprocal staff lock order.');
+
   const recovery = readFileSync('supabase/recover_moderation_owner.sql', 'utf8')
     .replace('owner_id constant uuid := NULL;', `owner_id constant uuid := '${owner.id}';`)
     .replace('old_discord_id constant text := NULL;', `old_discord_id constant text := '${discordAccounts.owner}';`)

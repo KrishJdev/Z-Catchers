@@ -1767,7 +1767,7 @@ export function computeMemberState(
     const nextBedtime = upcomingCandidates[0] || targetBedtime.plus({ days: 1 });
     const hoursUntil = Math.floor(nextBedtime.diff(sleeperNow, 'hours').hours);
     const minsUntil = Math.floor(nextBedtime.diff(sleeperNow, 'minutes').minutes % 60);
-    statusText = `Awake • in ${hoursUntil}h ${minsUntil}m`;
+    statusText = `Awake · Bedtime in ${hoursUntil}h ${minsUntil}m`;
   }
 
   // Convert bedtime to viewer's local time (DST-aware Luxon conversion)
