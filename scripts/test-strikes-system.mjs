@@ -411,9 +411,11 @@ async function run() {
   );
 
   console.log('\n--- 6. Moderator Override Operations ---');
-  const passReviewMember = { ...dummyMember, id: 'test-pass-review' };
+  const reviewDay = DateTime.utc();
+  const reviewMonth = reviewDay.toFormat('yyyy-MM');
+  const passReviewMember = { ...dummyMember, id: 'test-pass-review', strike_cycle_month: reviewMonth };
   const owner = { id: 'test-mod', discordId: '1234', role: 'owner' };
-  await updateMemberStrikeCounts(passReviewMember.id, 2, 0, '2026-11');
+  await updateMemberStrikeCounts(passReviewMember.id, 2, 0, reviewMonth);
   const modCountsRes = await modAdjustPasses(passReviewMember.id, 1, false, owner);
   assert(modCountsRes.success === true, 'Mod adjusted metastrikes_used successfully');
   const modCounts = await resolveMemberStrikeCounts(passReviewMember);
@@ -423,7 +425,7 @@ async function run() {
   const log = {
     id: 'test-mod-clear',
     target_member_id: passReviewMember.id,
-    sleep_cycle_date: '2026-11-13',
+    sleep_cycle_date: reviewDay.toISODate(),
     record_type: 'strike',
     voter_ids: ['voter-1', 'voter-2'],
     created_at: DateTime.utc().toISO(),

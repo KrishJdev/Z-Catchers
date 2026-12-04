@@ -146,8 +146,8 @@ export default function HomePage() {
   const activeTab = calendarView?.personal ? 'sleep' : activeModal === 'mod' ? 'mod' : 'roster';
 
   const handleOpenMemberProfile = useCallback((memberId: string, tab: 'calendar' | 'timetable' = 'calendar') => {
-    setCalendarView({ memberId, tab });
-  }, []);
+    setCalendarView({ memberId, tab, personal: memberId === currentUser?.id });
+  }, [currentUser?.id]);
 
   const openMySleep = (tab: 'calendar' | 'punishments' = 'calendar') => {
     if (!currentUser) return;

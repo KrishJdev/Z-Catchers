@@ -1,12 +1,12 @@
 'use client';
 
-import React, { useEffect, useRef, useState, type FormEvent } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { EmptyPunishments } from './PunishmentList';
 import { queueNotice } from './ModeratorQueueState';
 import { ModerationMemberName } from './ModerationMemberName';
 import {
   fetchMetastrikes, moderatorMetastrikesEndpoint as endpoint, metastrikeDate, metastrikeQuotaLabel,
-  metastrikeReasonError, metastrikeStatuses, metastrikeTime,
+  metastrikeReasonError, metastrikeOutcome, metastrikeTime,
   type MetastrikePage, type MetastrikeRequestError, type StaffMetastrikeRequest,
 } from '@/lib/metastrikeScreens';
 
@@ -37,7 +37,7 @@ export function ModeratorMetastrikeQueue({ memberHandles, onReviewed, onAccessCh
   const [readError, setReadError] = useState('');
   const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState('');
-  const [editor, setEditor] = useState<{ item: StaffMetastrikeRequest; action: ReviewAction } | null>(null);
+  const [editor, setEditor] = useState<StaffMetastrikeRequest | null>(null);
   const [reason, setReason] = useState('');
   const [reasonError, setReasonError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -103,18 +103,16 @@ export function ModeratorMetastrikeQueue({ memberHandles, onReviewed, onAccessCh
     }
   };
 
-  const startReview = (item: StaffMetastrikeRequest, action: ReviewAction) => {
-    setEditor({ item, action });
+  const startDecline = (item: StaffMetastrikeRequest) => {
+    setEditor(item);
     setReason('');
     setReasonError('');
     setNotice('');
     setActionError('');
   };
 
-  const decide = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!editor || busy) return;
-    const { item, action } = editor;
+  const decide = async (item: StaffMetastrikeRequest, action: ReviewAction) => {
+    if (busy) return;
     if (action === 'decline') {
       const invalidReason = metastrikeReasonError(reason);
       setReasonError(invalidReason);
@@ -130,7 +128,7 @@ export function ModeratorMetastrikeQueue({ memberHandles, onReviewed, onAccessCh
           ...(action === 'approve' ? { expected_source_id: item.strike_source_id } : { reason: reason.trim() }),
         },
       });
-      setNotice(`Request ${metastrikeStatuses[decided.status].toLowerCase()}.`);
+      setNotice(metastrikeOutcome(decided));
       setEditor(null);
       refresh();
       onReviewed();
@@ -176,7 +174,7 @@ export function ModeratorMetastrikeQueue({ memberHandles, onReviewed, onAccessCh
                         <div className="flex flex-wrap gap-x-3 gap-y-1 text-sm font-semibold">
                           <ModerationMemberName name={item.member_name} handle={memberHandles.get(item.member_id)} />
                           <time dateTime={item.cycle_date}>{metastrikeDate(item.cycle_date)}</time>
-                          <span className="text-status-amber">{metastrikeStatuses[item.status]}</span>
+                          <span className="text-status-amber">{metastrikeOutcome(item)}</span>
                         </div>
                         <p className="whitespace-pre-wrap text-sm">{item.reason}</p>
                         <div className="space-y-1 text-xs text-cream-secondary">
@@ -195,37 +193,26 @@ export function ModeratorMetastrikeQueue({ memberHandles, onReviewed, onAccessCh
                           </p>}
                           {item.decision_reason && <p className="whitespace-pre-wrap text-sm">{item.decision_reason}</p>}
                         </div>
-                        {editor?.item.id === item.id ? (
-                          <form className="space-y-2" onSubmit={decide}>
-                            {editor.action === 'decline' ? (
-                              <>
-                                <label htmlFor="metastrike-decline-reason" className="block text-sm font-semibold">Explanation for the member</label>
-                                <textarea id="metastrike-decline-reason" rows={3} autoFocus value={reason} disabled={busy}
-                                  aria-required="true" aria-invalid={Boolean(reasonError)}
-                                  aria-describedby={reasonError ? 'metastrike-decline-error' : undefined}
-                                  onChange={event => { setReason(event.target.value); setReasonError(''); }}
-                                  className="w-full rounded-lg border border-night-border bg-night-surface p-3 text-sm" />
-                                {reasonError && <p id="metastrike-decline-error" role="alert" className="text-sm text-status-coral">{reasonError}</p>}
-                              </>
-                            ) : (
-                              <p className="text-sm text-cream-secondary">
-                                {item.strike_source_id ? 'Approval replaces this nightly strike.'
-                                  : item.no_strike_confirmed || !item.member_active || item.nightly_type === 'metastrike'
-                                    ? 'This request can close without charging a pass.'
-                                    : 'Approval can protect this cycle before cutoff. After cutoff, the dispatcher must confirm the outcome.'}
-                              </p>
-                            )}
+                        {editor?.id === item.id ? (
+                          <form className="space-y-2" onSubmit={event => { event.preventDefault(); void decide(item, 'decline'); }}>
+                            <label htmlFor="metastrike-decline-reason" className="block text-sm font-semibold">Explanation for the member</label>
+                            <textarea id="metastrike-decline-reason" rows={3} autoFocus value={reason} disabled={busy}
+                              aria-required="true" aria-invalid={Boolean(reasonError)}
+                              aria-describedby={reasonError ? 'metastrike-decline-error' : undefined}
+                              onChange={event => { setReason(event.target.value); setReasonError(''); }}
+                              className="w-full rounded-lg border border-night-border bg-night-surface p-3 text-sm" />
+                            {reasonError && <p id="metastrike-decline-error" role="alert" className="text-sm text-status-coral">{reasonError}</p>}
                             <div className="flex flex-wrap gap-2">
-                              <button type="submit" autoFocus={editor.action === 'approve'} disabled={busy} className={button}>
-                                {busy ? 'Saving…' : editor.action === 'approve' ? 'Confirm approval' : 'Confirm decline'}
+                              <button type="submit" disabled={busy} className={button}>
+                                {busy ? 'Saving…' : 'Confirm decline'}
                               </button>
                               <button type="button" disabled={busy} className={button} onClick={() => setEditor(null)}>Cancel</button>
                             </div>
                           </form>
                         ) : filter === 'pending' && (
                           <div className="flex flex-wrap gap-2">
-                            <button type="button" className={button} disabled={busy || Boolean(editor)} onClick={() => startReview(item, 'approve')}>Approve</button>
-                            <button type="button" className={button} disabled={busy || Boolean(editor)} onClick={() => startReview(item, 'decline')}>Decline</button>
+                            <button type="button" className={button} disabled={busy || Boolean(editor)} onClick={() => void decide(item, 'approve')}>Approve</button>
+                            <button type="button" className={button} disabled={busy || Boolean(editor)} onClick={() => startDecline(item)}>Decline</button>
                           </div>
                         )}
                       </li>

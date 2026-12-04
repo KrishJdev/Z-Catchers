@@ -33,6 +33,7 @@ import {
   DAY_KEYS,
   WEEKDAY_TO_DAY_KEY,
 } from '@/lib/timezone';
+import { openDiscordJournal } from '@/lib/openDiscordJournal';
 
 const DAY_LABELS: Record<DayKey, { short: string; full: string }> = {
   mon: { short: 'Mon', full: 'Monday' },
@@ -211,6 +212,7 @@ export function SleepCalendarModal({
   const requestSeqRef = useRef(0);
 
   // Selected date ("YYYY-MM-DD") in the calendar inspector
+  const [requestedNight, setRequestedNight] = useState<string>();
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
 
   // Inline wake-up time edit state
@@ -338,6 +340,7 @@ export function SleepCalendarModal({
     triggerHaptic(10);
     const month = DateTime.fromISO(`${currentMonth}-01`, { zone: 'utc' }).plus({ months: direction }).toFormat('yyyy-MM');
     setMonthChoice({ memberId: activeTargetId, month });
+    setRequestedNight(undefined);
   };
 
   // Resolved Member profile info (merged from direct prop and API)
@@ -445,6 +448,7 @@ export function SleepCalendarModal({
   const selectDay = (date: string) => {
     triggerHaptic(10);
     setSelectedDate(date);
+    setRequestedNight(date);
     setIsEditingWakeTime(false);
     setEditError(null);
     setEditSuccess(null);
@@ -632,6 +636,10 @@ export function SleepCalendarModal({
             <div className="mt-1 flex flex-wrap items-center gap-x-2">
               {DISCORD_JOURNAL_REGEX.test(resolvedProfile.journalUrl) && (
                 <a href={resolvedProfile.journalUrl} target="_blank" rel="noopener noreferrer"
+                  onClick={(e) => {
+                    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+                    if (openDiscordJournal(resolvedProfile.journalUrl)) e.preventDefault();
+                  }}
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-lg px-2 text-sm font-semibold text-status-amber hover:bg-night-elevated">
                   <ExternalLink className="h-4 w-4" aria-hidden="true" /> Open journal
                 </a>
@@ -646,6 +654,12 @@ export function SleepCalendarModal({
                 </button>
               )}
             </div>
+          )}
+
+          {isMySleep && isViewer && onRequestMetastrike && (
+            <MemberMetastrikeHistory key={`${activeTargetId}:${currentMonth}`} month={currentMonth}
+              cycle={activeTab === 'calendar' ? requestedNight : undefined} onRequest={onRequestMetastrike}
+              member={initialMember} refreshVersion={accountabilityRevision} onChanged={onMetastrikeChanged} />
           )}
 
           <div role="group" aria-label={isMySleep ? 'My Sleep views' : 'Profile views'}
@@ -869,12 +883,6 @@ export function SleepCalendarModal({
                       )}
                     </div>
                   )}
-                  {privateCalendar && onRequestMetastrike && (
-                    <button type="button" onClick={() => onRequestMetastrike(selectedDate === displayedDate ? selectedDate : undefined)}
-                      className="inline-flex min-h-[44px] items-center gap-2 self-start rounded-lg border border-status-amber/40 px-3 text-sm font-semibold text-status-amber hover:bg-night-surface">
-                      <Shield className="h-4 w-4 shrink-0" aria-hidden="true" /> Request Metastrike
-                    </button>
-                  )}
                 </section>
               )}
 
@@ -920,10 +928,6 @@ export function SleepCalendarModal({
                   setStrikeHistory(null);
                   setStrikeHistoryRetry(value => value + 1);
                 }} onSelectDay={selectDay} />
-            )}
-            {privateCalendar && (
-              <MemberMetastrikeHistory key={`${activeTargetId}:${currentMonth}`} month={currentMonth}
-                member={initialMember} refreshVersion={accountabilityRevision} onChanged={onMetastrikeChanged} />
             )}
           </div>
         )}

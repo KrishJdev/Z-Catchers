@@ -11,7 +11,7 @@ import { PUNISHMENT_ROLLOUT_CLOSED, PUNISHMENT_SERVICE_UNAVAILABLE,
 import { computeMemberState, getPunishmentDeadlineOptions, getPunishmentDeadlineState,
   punishmentDeadlineInputValue } from '../src/lib/sleepEngine.ts';
 import { withoutMetastrikeReasons } from '../src/lib/rosterPrivacy.ts';
-import { fetchMetastrikes, metastrikeDate, metastrikeQuotaLabel, metastrikeReasonError } from '../src/lib/metastrikeScreens.ts';
+import { fetchMetastrikes, metastrikeAvailability, metastrikeOutcome, metastrikeDate, metastrikeQuotaLabel, metastrikeReasonError } from '../src/lib/metastrikeScreens.ts';
 
 const render = (component, props) => renderToStaticMarkup(createElement(component, props));
 const member = {
@@ -128,6 +128,14 @@ for (const [status, action] of [['pending', 'Assignment'], ['assigned', 'Complet
   assert.match(render(PunishmentDetails, { item }), /Saved work.*Keep it/);
   assert.doesNotMatch(render(PunishmentDetails, { item: { ...item, metastrike_hold: false } }), /on hold/);
 }
+
+const requestWindow = { submissions_open: true, choices: [{ cycle_date: '2026-12-02', unavailable_reason: 'quota_full' }] };
+assert.equal(metastrikeAvailability(requestWindow, '2026-12-02'), 'Monthly limit reached');
+assert.equal(metastrikeAvailability(requestWindow, '2026-11-01'), 'Outside the request window');
+assert.equal(metastrikeOutcome({ status: 'checking' }), 'Approved · Checking this night');
+assert.equal(metastrikeOutcome({ status: 'approved', excused_strike: true }), 'Approved · Strike excused');
+assert.equal(metastrikeOutcome({ status: 'approved', excused_strike: false }), 'Approved · Night protected');
+assert.equal(metastrikeOutcome({ status: 'closed', decision_reason: 'This cycle has no strike to excuse.' }), 'No strike · Pass returned');
 
 assert.ok(metastrikeReasonError('  \t  '));
 assert.ok(metastrikeReasonError('🦊'.repeat(501)));

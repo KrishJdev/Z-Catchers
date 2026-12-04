@@ -88,7 +88,8 @@ assert.match(details, /isViewer && typeof member\.open_punishment_count === 'num
 assert.match(details, /Sleep Calendar[\s\S]*onOpenMetastrike && isViewer[\s\S]*Request Metastrike/);
 assert.match(details, /localNagCount[\s\S]*nagged tonight/);
 assert.match(details, /handleSendNagNotif[\s\S]*formatNagCooldown/);
-assert.match(source, /onClick=\{recordsJournalAssist \? handleNagJournalClick : undefined\}/);
+assert.match(source, /onClick=\{handleJournalClick\}/);
+assert.match(source, /if \(recordsJournalAssist\) \{\s*void handleNagJournalClick\(\);\s*\}/);
 assert.match(source, /recordsJournalAssist = !isViewer && !isSleeping && \(isNagNow \|\| isWindingDown\)/);
 assert.match(source, /Nagged! Reopen Journal[\s\S]*Noted! Reopen Journal/);
 assert.match(source, /const detailsTrigger = detailsTriggerRef.current;[\s\S]*e.key === 'Escape'[\s\S]*last.focus\(\)[\s\S]*first.focus\(\)[\s\S]*detailsTrigger\?\.focus\(\{ preventScroll: true \}\)/);

@@ -23,6 +23,7 @@ import { formatDiscordHandle, ModerationMemberName } from './ModerationMemberNam
 import { queueNotice } from './ModeratorQueueState';
 import { pendingScheduleSnapshot } from '@/lib/pendingSchedule';
 import { isDemoSeedMember } from '@/lib/demoSeed';
+import { openDiscordJournal } from '@/lib/openDiscordJournal';
 import { DateTime } from 'luxon';
 import {
   X,
@@ -988,6 +989,10 @@ export function ModDrawer({
             )}
             {DISCORD_JOURNAL_REGEX.test(member.journal_url) && (
               <a href={member.journal_url} target="_blank" rel="noopener noreferrer" className={secondaryButton}
+                onClick={(e) => {
+                  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+                  if (openDiscordJournal(member.journal_url)) e.preventDefault();
+                }}
                 aria-label={`Open Discord Journal Thread for ${member.discord_username}`}>
                 Open journal <ExternalLink className="h-4 w-4" aria-hidden="true" />
               </a>

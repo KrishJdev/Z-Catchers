@@ -5,6 +5,7 @@ export const moderatorMetastrikesEndpoint = '/api/mod/metastrikes';
 
 export const metastrikeStatuses = {
   pending: 'Pending',
+  checking: 'Approved · Checking this night',
   approved: 'Approved',
   declined: 'Declined',
   withdrawn: 'Withdrawn',
@@ -16,10 +17,11 @@ export type MetastrikeQuota = { month: string; used: number; reserved: number; r
 export const unavailableNights = {
   submissions_closed: 'Requests are closed',
   pass_exists: 'Already protected',
+  checking: 'Approved · Checking this night',
   pending_request: 'Request pending',
   nightly_strike_required: 'No recorded nightly strike',
   no_strike: 'No strike to excuse',
-  quota_full: 'Monthly quota full',
+  quota_full: 'Monthly limit reached',
 };
 
 type MetastrikeChoice = {
@@ -34,6 +36,7 @@ export type MetastrikeRequest = {
   reason: string;
   timezone: string;
   submitted_at: string;
+  excused_strike?: boolean;
   status: keyof typeof metastrikeStatuses;
   decided_at: string | null;
   decision_reason: string | null;
@@ -64,6 +67,24 @@ export type MetastrikePage = {
   pending_count: number;
   next_offset: number | null;
 };
+
+export function metastrikeOutcome(item: MetastrikeRequest) {
+  if (item.status === 'approved') {
+    if (item.excused_strike === undefined) return metastrikeStatuses.approved;
+    return item.excused_strike ? 'Approved · Strike excused' : 'Approved · Night protected';
+  }
+  if (item.status === 'closed' && item.decision_reason === 'This cycle has no strike to excuse.') {
+    return 'No strike · Pass returned';
+  }
+  return metastrikeStatuses[item.status];
+}
+
+export function metastrikeAvailability(data: MemberMetastrikes, cycle: string) {
+  if (!data.submissions_open) return unavailableNights.submissions_closed;
+  const choice = data.choices.find(night => night.cycle_date === cycle);
+  if (!choice) return 'Outside the request window';
+  return choice.unavailable_reason ? unavailableNights[choice.unavailable_reason] : null;
+}
 
 export function metastrikeDate(date: string) {
   return DateTime.fromISO(date, { zone: 'utc' }).toLocaleString(DateTime.DATE_MED_WITH_WEEKDAY);

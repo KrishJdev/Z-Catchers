@@ -26,6 +26,7 @@ import {
 
 import { COMMON_IANA_TIMEZONES, GMT_OFFSETS, formatGmtOffset, toValidLuxonZone, detectUserTimezone, DayKey, DailySchedule, WeeklySchedule, DAY_KEYS } from '@/lib/timezone';
 import { TimezoneSelect } from '@/components/TimezoneSelect';
+import { openDiscordJournal } from '@/lib/openDiscordJournal';
 
 const DAY_LABELS: Record<DayKey, { short: string; full: string }> = {
   mon: { short: 'Mon', full: 'Monday' },
@@ -539,6 +540,10 @@ export function MyScheduleModal({
                           href={journalUrl.trim()}
                           target="_blank"
                           rel="noopener noreferrer"
+                          onClick={(e) => {
+                            if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+                            if (openDiscordJournal(journalUrl.trim())) e.preventDefault();
+                          }}
                           className="inline-flex items-center gap-1 text-[11px] text-status-amber hover:underline"
                         >
                           <span>Test link</span>

@@ -30,6 +30,7 @@ import {
   type MemberState,
 } from '@/lib/sleepEngine';
 import { formatGmtOffset } from '@/lib/timezone';
+import { openDiscordJournal } from '@/lib/openDiscordJournal';
 
 interface MemberCardProps {
   member: Member;
@@ -237,6 +238,7 @@ export function MemberCard({
         const res = await fetch('/api/members/nag-assist', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          keepalive: true,
           body: JSON.stringify({ sleeper_id: member.id }),
         });
         if (!res.ok) {
@@ -507,12 +509,24 @@ export function MemberCard({
   }
 
   const focusStyle = 'focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-status-amber';
+
+  // Route left clicks through the native Discord app; every other activation keeps the plain href.
+  const handleJournalClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    if (recordsJournalAssist) {
+      void handleNagJournalClick();
+    }
+    if (openDiscordJournal(member.journal_url)) {
+      e.preventDefault();
+    }
+  };
+
   const journalLink = (className: string) => journalUrl && (
     <a
       href={journalUrl}
       target="_blank"
       rel="noopener noreferrer"
-      onClick={recordsJournalAssist ? handleNagJournalClick : undefined}
+      onClick={handleJournalClick}
       className={`flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-lg border px-2 py-0.5 text-center text-sm font-semibold leading-4 transition-colors ${journalStyle} ${focusStyle} ${className}`}
     >
       <span className="min-w-0">{journalLabel}</span>

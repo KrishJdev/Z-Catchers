@@ -113,7 +113,7 @@ export function MetastrikeModal({ initialCycle, onClose, onSuccess }: {
       {data && !submitted && (
         <form onSubmit={submit} className="space-y-3">
           {data.submissions_open ? (
-            <p className="text-sm text-cream-secondary">A pending request reserves a slot. The pass takes effect after approval.</p>
+            <p className="text-sm text-cream-secondary">Your request reserves one monthly slot. If approval arrives after cutoff, we check the night and return the slot if there was no strike.</p>
           ) : (
             <p role="status" className="text-sm text-cream-secondary">
               Metastrike requests are closed for now.

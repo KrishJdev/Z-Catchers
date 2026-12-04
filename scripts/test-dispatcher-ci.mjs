@@ -1311,6 +1311,30 @@ try {
   assert.equal(ownerDecline.item.reviewer_id, modId);
   console.log('Verified Owner Metastrike intake, Moderator review, self-review denial and reciprocal staff lock order.');
 
+  sql(readFileSync('supabase/migrations/20261207_single_metastrike_approval.sql', 'utf8'));
+  const lateId = randomUUID();
+  const late = await post(memberReviewPath, ownerCookie, {
+    action: 'submit', request_id: lateId, cycle_date: declineCycle.cycle_date, reason: 'Disposable late approval',
+  }, 200, origin);
+  sql(`UPDATE public.metastrike_requests SET cutoff_at = clock_timestamp() - interval '1 minute' WHERE id = '${lateId}'`);
+  const lateDecision = { action: 'approve', request_id: lateId, expected_source_id: null };
+  const checking = await post(staffReviewPath, dbModCookie, lateDecision, 200, origin);
+  assert.equal(checking.item.status, 'checking');
+  assert.equal(checking.item.quota.reserved, late.quota.reserved);
+  assert.ok(!(await getTaskData(staffReviewPath, dbModCookie)).items.some(row => row.id === lateId));
+  // The nightly writer holds the member lock while a retry of the original approval waits.
+  const [settledNight, retried] = await concurrentSql(
+    `SELECT public.apply_nightly_strike('${owner.id}', '${declineCycle.cycle_date}', to_char(now(), 'YYYY-MM'),
+      NULL, 'strike', 'Smoke fixture', now(), date_trunc('month',now()), now() - interval '1 minute',
+      now() + interval '1 day', NULL, (SELECT strike_schedule_revision FROM public.members WHERE id = '${owner.id}'))`,
+    `SELECT public.decide_metastrike('${modId}','${discordAccounts['database-mod']}','${lateId}','approve')`);
+  assert.equal(settledNight.log.record_type, 'metastrike');
+  assert.equal(retried.item.excused_strike, true);
+  assert.equal(retried.item.quota.used, late.quota.used + 1);
+  assert.equal(retried.item.quota.reserved, late.quota.reserved - 1);
+  assert.equal(retried.item.decided_at, checking.item.decided_at);
+  console.log('Verified late approval and concurrent nightly settlement through the reviewed request API.');
+
   const recovery = readFileSync('supabase/recover_moderation_owner.sql', 'utf8')
     .replace('owner_id constant uuid := NULL;', `owner_id constant uuid := '${owner.id}';`)
     .replace('old_discord_id constant text := NULL;', `old_discord_id constant text := '${discordAccounts.owner}';`)

@@ -175,6 +175,7 @@ try {
   assert.doesNotMatch(byId, /12:15 AM local|>Awake</);
   assert.match(profileMarkup({ member: null, currentUser: member, isMySleep: true }), />December 2026</);
   const personal = profileMarkup({ isMySleep: true, currentUser: member, onRequestMetastrike: () => {} });
+  assert.ok(personal.indexOf('>Request Metastrike<') >= 0 && personal.indexOf('>Request Metastrike<') < personal.indexOf('aria-label="My Sleep views"'));
   assert.match(personal, />Tonight<.*9:45 PM.*6:15 AM/);
   assert.match(personal, /aria-pressed="true"[^>]*>Calendar<.*>Schedule<.*>Punishments</);
   const calendarIndex = personal.indexOf('aria-label="Sleep calendar"');

@@ -288,6 +288,98 @@ try {
   assert.equal((await taskStatus(completedMember)).status, 'completed');
   assert.equal((await queue(mod)).pending_count, 0);
 
+  // Upgrade with an existing pending request. A saved decision survives retries and role changes.
+  await db.exec('RESET ROLE;');
+  await setRollout('metastrike_requests_open = true');
+  const lateMember = await addMember('111111111111111120');
+  const lateRequest = await submit(lateMember, settleCycle);
+  await db.exec(schema.slice(migrationStart + migration.length));
+  const upgrade = readFileSync('supabase/migrations/20261207_single_metastrike_approval.sql', 'utf8');
+  assert.ok(schema.endsWith(upgrade));
+  await db.exec(upgrade);
+  const approveLate = async (profile, item) => decide(mod, item, 'approve', null, null, {
+    ...await context(profile, item.cycle_date), cutoff: now().minus({ minutes: 1 }).toISO(),
+  });
+  const sweep = id => db.query('SELECT public.reconcile_checking_metastrikes($1)', [id]);
+  const checking = await approveLate(lateMember, lateRequest.item);
+  assert.equal(checking.item.status, 'checking');
+  assert.equal(checking.item.quota.reserved, 1);
+  assert.equal(checking.item.quota.used, 0);
+  assert.equal((await queue(mod)).pending_count, 0);
+  assert.ok((await queue(mod, null, false)).items.some(item => item.id === lateRequest.item.id));
+  assert.equal((await decide(mod, lateRequest.item)).item.status, 'checking');
+  await rejects(own(lateMember, 'withdraw', lateRequest.item.id), 'PT409');
+  await rejects(submit(lateMember, settleCycle), 'PT409');
+  const lateList = await own(lateMember, 'list', null, null, null, await context(lateMember), month);
+  assert.equal(lateList.choices.find(choice => choice.cycle_date === settleCycle).unavailable_reason, 'checking');
+  await sweep(lateMember.id);
+  assert.equal((await queue(mod, lateRequest.item.id)).item.status, 'checking');
+
+  await changeRole(mod, 'member');
+  for (const cycle of stableDates) await insertStrike(lateMember, cycle);
+  const settled = await apply(lateMember, settleCycle, 'strike');
+  assert.equal(settled.reason, 'metastrike_active');
+  assert.equal(settled.log.record_type, 'metastrike');
+  assert.equal((await apply(lateMember, settleCycle, 'strike')).reason, 'metastrike_active');
+  await sweep(lateMember.id);
+  assert.equal((await charge(lateMember, month)).used, 1);
+  assert.equal(await taskStatus(lateMember), undefined);
+  await changeRole(mod, 'moderator');
+  const finalItem = (await decide(mod, lateRequest.item)).item;
+  assert.equal(finalItem.status, 'approved');
+  assert.equal(finalItem.excused_strike, true);
+  assert.equal(finalItem.decided_at, checking.item.decided_at);
+  assert.equal(finalItem.reviewer_id, mod.id);
+  assert.equal(finalItem.quota.reserved, 0);
+  const privateItem = (await own(lateMember, 'list', null, null, null, await context(lateMember), month)).items[0];
+  assert.equal(privateItem.excused_strike, true);
+  assert.equal(privateItem.reviewed_source_id, undefined);
+
+  const clearedMember = await addMember('111111111111111121');
+  const clearRequest = await submit(clearedMember, settleCycle);
+  await approveLate(clearedMember, clearRequest.item);
+  await db.query("INSERT INTO public.notification_logs(member_id,notification_type,local_date) VALUES ($1,'IN_BED_EARLY',$2)", [clearedMember.id, settleCycle]);
+  await sweep(lateMember.id);
+  assert.equal((await queue(mod, clearRequest.item.id)).item.status, 'checking');
+  await sweep(null);
+  await sweep(null);
+  const clearItem = (await queue(mod, clearRequest.item.id)).item;
+  assert.equal(clearItem.status, 'closed');
+  assert.equal(clearItem.decision_reason, 'This cycle has no strike to excuse.');
+  assert.deepEqual([clearItem.quota.used, clearItem.quota.reserved], [0, 0]);
+
+  // Recovery outside the dispatcher's previous-night window releases the original month's slot.
+  const expiredId = randomUUID();
+  await db.query(`INSERT INTO public.metastrike_requests
+    (member_id, id, cycle_date, cutoff_at, submitted_at, decided_at, timezone, reason, reviewer_id, status)
+    VALUES ($1,$2,$3,$3::date,$3::date,$3::date,'UTC','Late decision',$4,'checking')`,
+    [clearedMember.id, expiredId, priorMonth.startOf('month').toISODate(), mod.id]);
+  await sweep(clearedMember.id);
+  const expired = (await queue(mod, expiredId)).item;
+  assert.equal(expired.status, 'closed');
+  assert.equal(expired.quota.reserved, 0);
+  assert.equal(expired.quota.used, 0);
+
+  const earlyRequest = await submit(clearedMember, at(2));
+  const earlyDecision = await decide(mod, earlyRequest.item, 'approve', null, null, await context(clearedMember, at(2)));
+  assert.equal(earlyDecision.item.status, 'approved');
+  assert.equal(earlyDecision.item.excused_strike, false);
+  assert.equal(earlyDecision.item.quota.used, 1);
+  assert.equal(earlyDecision.item.quota.reserved, 0);
+  assert.equal((await apply(clearedMember, at(2), 'strike')).reason, 'metastrike_active');
+
+  const raceMember = await addMember('111111111111111122');
+  const raceRequest = await submit(raceMember, settleCycle);
+  // The nightly write won the lock after the moderator loaded the card.
+  await apply(raceMember, settleCycle, 'strike');
+  const raceItem = (await decide(mod, raceRequest.item)).item;
+  assert.equal(raceItem.excused_strike, true);
+  assert.equal((await decide(mod, raceRequest.item)).item.quota.used, 1);
+  await db.exec('SET ROLE authenticated;');
+  await rejects(sweep(null), '42501');
+  await db.exec('RESET ROLE; SET ROLE service_role;');
+  await sweep(null);
+
   console.log('Reviewed Metastrike date, authorization, quota, dispatch, audit, task and reversal checks passed.');
 } finally {
   await db.close();

@@ -14,6 +14,7 @@ import {
   toValidLuxonZone,
 } from '@/lib/sleepEngine';
 import { pushTtlBefore, sendPushNotification } from '@/lib/pushServer';
+import { pushActionsFor } from '@/lib/pushActions';
 
 /**
  * Request body for manual nag notifications.
@@ -320,8 +321,10 @@ export async function POST(request: Request) {
         {
           title: pushTitle,
           body: pushBody,
-          url: journalUrl || '/',
+          url: journalUrl || '',
           tag: pushTag,
+          // Recipient is the sleeper being nudged, so this is their own journal.
+          actions: pushActionsFor(isWakeUpNag ? 'wake_nag' : 'bedtime_hit', journalUrl),
         },
         ttl
       );

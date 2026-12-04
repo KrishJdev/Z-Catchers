@@ -1,8 +1,8 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-11-30T16:41:26Z
-> **Active working branch:** `codex/notification-timing-phase-2` from `dev` at `2ff42d5`. Implementation commit `4fb993429741f6274c65596213c905a6f800621a`.
-> **Verification:** `npx tsc --noEmit`, all 56 `npm run test:unit` suites, and `npm run build` passed. Seeded Chromium verified the bedtime and wake-up controls at 390 px and 1440 px with four timezones. A disposable PostgreSQL rehearsal exercised the forward migration and existing stage claims.
+> **Last updated** 2026-12-04T10:10:39Z
+> **Active working branch** `feature/metastrike-single-approval` at implementation commit `b756588`.
+> **Verification** TypeScript, all 58 unit suites and the production build passed. Chromium exercised the member and moderator flows at 390 px and 1280 px with fixture API responses.
 > **Target Integration Branch:** `dev`  
 > **Production Branch:** `main`  
 > **Merged Integration Pull Requests:** [#14 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/14), [#16 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/16), [#17 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/17), [#18 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/18), [#19 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/19), [#21 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/21), [#23 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/23), [#25 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/25), [#27 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/27), [#44 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/44), [#49 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/49), [#51 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/51), [#53 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/53), [#54 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/54), [#55 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/55), [#56 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/56), [#57 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/57), [#58 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/58), [#60 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/60), [#72 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/72), [#73 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/73), [#74 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/74), [#75 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/75), [#77 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/77), [#78 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/78), [#80 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/80), [#82 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/82), [#84 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/84), [#85 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/85), [#86 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/86), [#87 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/87), [#89 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/89), [#90 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/90), [#91 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/91), [#92 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/92), [#93 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/93)  
@@ -15,6 +15,127 @@
 
 ---
 
+## December 4 — Metastrike application and approval
+
+| Milestone | Status |
+| --- | --- |
+| Personal application and eligibility on mobile and desktop | Done |
+| One-tap approval and automatic settlement after cutoff | Done |
+| Production migration and deployment | Pending |
+
+My Sleep shows the application and the selected night's eligibility above the calendar. The member's own profile opens My Sleep. A moderator can approve directly from the queue. An unresolved late approval keeps one slot reserved and records the original reviewer and decision time. Dispatch settles against the cycle's original month, including after a retry or restart. The reviewed Metastrike tests now cover those transitions. The moderator balance fixture uses the review month so it also runs correctly after November.
+
+### Changed files
+
+- Project documents — `BACKEND_TZ_PWA_SPEC.md`, `PROJECT_SPEC.md`, `PUNISHMENTS_RELEASE_CHECKLIST.md`, `HANDOFF.md`
+- scripts — `test-dispatch-recovery.mjs`, `test-dispatcher-ci.mjs`, `test-member-profile-and-overflow-fix.mjs`, `test-punishment-screens.mjs`, `test-reviewed-metastrikes.mjs`, `test-strikes-system.mjs`
+- src/app — `page.tsx`
+- src/components — `MemberMetastrikeHistory.tsx`, `MetastrikeModal.tsx`, `ModeratorMetastrikeQueue.tsx`, `SleepCalendarModal.tsx`
+- src/lib — `cronDispatcher.ts`, `metastrikeScreens.ts`
+- supabase/migrations — `20261207_single_metastrike_approval.sql`
+- supabase — `schema.sql`
+
+### Release
+
+Review the feature branch against `dev`. Apply `supabase/migrations/20261207_single_metastrike_approval.sql` before rolling out the application and dispatcher. Follow the controlled approval and dispatch checks in `PUNISHMENTS_RELEASE_CHECKLIST.md`.
+
+## December 1 - PR #137 notification journal fixes
+
+- Validate journal URLs at the cron, manual nag, and test push call sites. The service worker rejects malformed journal targets on notification body and action taps, including notifications delivered by an older version. Same-origin actions such as “I’m in Bed” keep their own route.
+- Focus a live client before sending the journal message and focus the recovered client after navigation. Fall back to opening the journal entry point if focus or recovery fails.
+- Installed PWAs now offer real “Open Discord” and “Open in browser” links for a notification handoff. When the browser provides page activation, the handoff also tries the Discord app immediately. Ordinary browsers navigate to the original validated HTTPS URL, including PTB and Canary hosts and message IDs.
+- Preserve the previous contributor fix that waits for focus after a bare blur. Release the probe listeners when the page becomes hidden during recovery.
+- Created `src/components/DiscordJournalHandoff.tsx`. Updated `public/sw.js`, `src/app/layout.tsx`, `src/app/page.tsx`, `src/app/api/members/nag-notif/route.ts`, `src/app/api/push/test/route.ts`, `src/lib/cronDispatcher.ts`, `src/lib/discordJournal.ts`, `src/lib/discordLinks.ts`, `src/lib/openDiscordJournal.ts`, `scripts/test-discord-deep-links.mjs`, `scripts/test-discord-journal-handoff.mjs`, and `HANDOFF.md`.
+
+| Review item | Status | Result / next action |
+| --- | --- | --- |
+| Notification routing and fallback fixes | DONE | All 58 unit suites, TypeScript, the build and a local Edge smoke test passed. The Edge smoke test simulated installed mode and checked a trusted tap, exact HTTPS navigation, cold and warm handoff, and invalid target rejection. |
+| Physical Android and iOS checks for #131 | TODO | Use the installed PWA to exercise body and action taps while it is open, backgrounded, and closed. Confirm the native app opens the exact thread or message, then verify “Open in browser” with Discord absent. |
+
+**Immediate next steps**
+
+- Check PR #137’s hosted preview. If the fork deployment check requires authorization, use an authorized test preview for the installed-phone matrix before release.
+
+## November 30 - CodeRabbit review follow-up for PR #137
+
+- Validated the initial 5 and subsequent 2 CodeRabbit review comments against the current code and issue #131 behavior; all 7 code findings are addressed. The base implementation is committed as `ddb3959` (`fix(pwa): harden Discord journal push handoff`); the two newest findings are committed as `cacb338` (`fix(pwa): acknowledge journal push handoffs`).
+- `public/sw.js` now routes notification-body taps on valid journal links through the same `OPEN_DISCORD_JOURNAL` bridge as the `open_journal` action. For a cold start it opens the app entry point with an encoded `action=open-journal` and validated `journal_url`; `src/app/page.tsx` consumes and removes those parameters before handing off.
+- `src/lib/openDiscordJournal.ts` now uses a same-tab canonical HTTPS fallback after the Discord-scheme probe. The previous delayed `window.open` depended on user activation and could be blocked, especially after a service-worker message. If Discord opens, blur/visibility still suppresses the fallback.
+- `src/components/MemberCard.tsx` sets `keepalive: true` on the nag-assist POST so navigating to the journal does not cancel the recording request.
+- `src/lib/pushActions.ts` now requires the journal URL and removes only journal actions when it is empty or invalid; eligible `in_bed` actions remain. Updated all push call sites and covered invalid-URL combinations.
+- Updated `scripts/test-discord-deep-links.mjs` and `scripts/test-discord-journal-handoff.mjs` for body taps, cold starts, no-popup fallback, keepalive, and valid/invalid action URLs.
+- Follow-up review: `public/sw.js` now waits up to 500 ms for an `OPEN_DISCORD_JOURNAL_ACK` over `MessageChannel` before focusing/reusing a page. Missing acknowledgements navigate the client to the validated `action=open-journal` entry point, falling back to `clients.openWindow` if navigation fails. `src/app/page.tsx` acknowledges only after the journal helper accepts the message.
+- Follow-up review: `src/lib/openDiscordJournal.ts` now attempts the Discord app scheme on iOS as well as other platforms, then uses the canonical HTTPS thread after the 1200 ms probe if the page remains visible. Tests cover the simulated notification-click → page bridge → app-scheme → HTTPS fallback path and the unacknowledged-client route. Real iOS device verification is still required.
+- Revalidated the repeated cold-start finding at `public/sw.js`: it is already satisfied. With no window clients, the worker opens an app-origin `action=open-journal` URL carrying the validated journal target; `src/app/page.tsx` consumes it and invokes the existing platform-aware handoff. D9 in `scripts/test-discord-deep-links.mjs` asserts the cold-start URL and journal target, while `scripts/test-discord-journal-handoff.mjs` covers the page bridge and HTTPS fallback. No runtime code change was needed.
+- This follow-up reran `npm run test:unit` (58/58 passed) and `npx tsc --noEmit` (passed). The repository was clean at review baseline `398d573`; only this handoff entry is changed for the repeated comment.
+- Resolved PR #137 merge conflicts by merging parent `dev` at `eb2b75f` into `feat/discord-deeplinks`. Kept the CodeRabbit/journal review handoff alongside the upstream notification timing Phase 1/2 records. In `src/app/api/members/nag-notif/route.ts`, retained upstream URL validation while using `''` rather than `'/'` for a missing journal, so a notification cannot silently open the dashboard. In `src/components/MemberCard.tsx`, kept upstream's valid-journal guard together with the PR's native Discord handoff and nag-assist behavior. Updated `scripts/test-discord-journal-handoff.mjs` J4 to assert the validated URL and safe empty fallback.
+- Merge conflict files resolved: `HANDOFF.md`, `src/app/api/members/nag-notif/route.ts`, and `src/components/MemberCard.tsx`. The merge also retains upstream's notification timing changes and tests documented in the Phase 1/2 handoff entries.
+- Post-merge validation: `npm run test:unit` passed (58/58), `npm run build` passed, and `npx tsc --noEmit` passed. The resolved branch includes parent `dev` at `eb2b75f`; merge commit `3a77435` is pushed, and GitHub reports PR #137 OPEN and MERGEABLE. Hosted check completion remains to be reviewed.
+- Follow-up CodeRabbit finding at `public/sw.js`: after `client.navigate(launchUrl)` succeeds, the worker now awaits `focus()` on the returned client. If navigation returns null or throws, the existing `clients.openWindow(launchUrl)` recovery remains. D16 asserts navigate-then-focus and openWindow recovery.
+- Follow-up CodeRabbit finding at `src/lib/openDiscordJournal.ts`: a bare `blur` is ambiguous, so HTTPS fallback stays pending until the page regains focus; the probe still suppresses fallback when the page became hidden. C8 covers blur → elapsed probe → focus recovery. `MemberCard` still prevents the anchor default only when `openDiscordJournal()` accepts the handoff (E7).
+- The latest follow-up validation passed both Discord-specific suites, all 58 unit suites, `npm run build`, and `npx tsc --noEmit`. Files changed for this follow-up: `public/sw.js`, `src/lib/openDiscordJournal.ts`, `scripts/test-discord-deep-links.mjs`, `scripts/test-discord-journal-handoff.mjs`, and `HANDOFF.md`.
+- Files modified for the original review fixes: `public/sw.js`, `src/app/page.tsx`, `src/lib/openDiscordJournal.ts`, `src/lib/pushActions.ts`, `src/components/MemberCard.tsx`, `src/lib/cronDispatcher.ts`, `src/app/api/members/nag-notif/route.ts`, `src/app/api/push/test/route.ts`, `scripts/test-discord-deep-links.mjs`, `scripts/test-discord-journal-handoff.mjs`, and `HANDOFF.md`.
+
+| Review item / milestone | Status | Result / next action |
+| --- | --- | --- |
+| PR #137 CodeRabbit findings and follow-ups | DONE | Original fixes and the D16/C8 follow-ups are covered by regression tests. Physical iOS verification remains in the manual matrix. |
+| Discord journal deep links (#131) | IN PROGRESS | Verify iOS app-scheme handoff and HTTPS fallback on device; also test a ready app client and a stale `/join` client. |
+| PR #137 merge conflicts | DONE | Merged parent `dev` at `eb2b75f`; resolved three content conflicts. Merge commit `3a77435` is pushed and GitHub reports MERGEABLE. |
+| PR #137 integration | IN PROGRESS | Vercel check requires deployment authorization; resolve that repository integration issue, then complete the iOS journal-handoff device matrix and merge when approved. |
+
+**Immediate next steps:** Authorize the Vercel deployment check for PR #137 and rerun it. On iOS Safari and installed PWA, verify `discord://` opens Discord from both notification taps and cold-start handoffs, and that the canonical HTTPS thread opens when Discord is absent. Verify notification clicks reuse an acknowledging dashboard client and route a non-acknowledging `/join` or stale client through `action=open-journal`; then merge PR #137 into `dev` when approved.
+
+## November 28 - Push journal actions per notification audience
+
+- Fixed push notifications resolving "Nag in Discord" to the app website instead of a journal. The service worker hardcoded one action set onto every notification and fell back to `url: '/'` (the dashboard) whenever a payload carried no journal URL; `src/app/api/push/test/route.ts` sent exactly that `'/'`.
+- Added `src/lib/pushActions.ts`. `pushActionsFor(kind)` is the single source of the action strings and the label now matches who receives the notification: personal wind-down, bedtime, and strike alerts get "Open My Journal", community nags get "Nag in Discord", and wake-up nags and test pushes get "Open My Journal". The test push targets the tester's own journal instead of `'/'`.
+- `public/sw.js` now renders `data.actions` verbatim with no fallback set and stores `data.url || ''` instead of `'/'`. A journal action with no valid URL focuses the app rather than silently opening the dashboard. Removed a stray `console.log(rawUrl)` left over from the journal deep-link work that logged member journal URLs to the device console.
+- Chrome renders at most two notification actions and iOS Safari renders one, so the primary action is always ordered first. Documented in `pushActions.ts`.
+- No automated suite was added at the time, consistent with the deferred-test decision on the journal deep links. That coverage now exists — see the milestone table below. The `test-phase35-pwa-phone-robustness` service-worker assertion was retargeted from "defines open_journal" to "renders actions from the payload and hardcodes no default".
+- Updated `src/lib/pushActions.ts` (new), `src/lib/pushServer.ts`, `src/lib/cronDispatcher.ts`, `src/app/api/members/nag-notif/route.ts`, `src/app/api/push/test/route.ts`, `public/sw.js`, `scripts/test-phase35-pwa-phone-robustness.mjs` and `HANDOFF.md`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Push journal actions per audience | IN PROGRESS | Verify on a device with push enabled: test push, personal bedtime alert, community nag, and a member with an empty journal URL. Then open the PR into `dev`. |
+| Automated regression test | DONE | `scripts/test-discord-deep-links.mjs` covers `parseJournalUrl`, `pushActionsFor` (all six kinds), regex parity across the SW and the eight inline copies, the service worker `push` renderer, and every `notificationclick` branch. Registered in `scripts/run-tests.mjs`. |
+| Stale-notification back-compat | TODO | Notifications already sitting in a device tray carry the legacy `open_journal` id. The click handler still accepts it; confirm on a device that upgraded without clearing its tray. |
+
+## November 28 - Discord journal deep links (issue #131)
+
+- Journal affordances opened a new browser tab at `https://discord.com/channels/...`, which lands on Discord's web login wall on Android and inside the installed PWA. Every tap now hands off to the native app.
+- Added `src/lib/discordLinks.ts` with `parseJournalUrl` as the single source of truth for journal URLs. It accepts `discord.com`, `ptb.` and `canary.` hosts (the existing validation regexes already allow them) and emits a normalized canonical web URL plus the `discord://-/channels/{guild}/{channel}` app URL.
+- Added `src/lib/openDiscordJournal.ts`. All platforms now attempt the `discord://` scheme and, if the page never loses focus within 1200 ms, fall back to the canonical web URL. This avoids relying on scripted HTTPS navigation to trigger an iOS Universal Link.
+- Wired left-click interception into `MemberCard.tsx` (card and Details sheet), `SleepCalendarModal.tsx`, `ModDrawer.tsx` and the `MyScheduleModal.tsx` test link. The anchor keeps `href={canonical}` and `target="_blank"`, so middle-click, copy-link and keyboard activation still produce the web URL. The nag-assist POST still runs before the hand-off.
+- Push notifications now bridge to the page: `public/sw.js` posts `OPEN_DISCORD_JOURNAL` to a live app window instead of calling `openWindow` on the raw Discord URL, and `src/app/page.tsx` routes that message through `openDiscordJournal`. Push payloads still carry `https://`.
+- Known limitation: inside an installed iOS Home Screen web app, a cross-origin tap opens in the in-app browser, which does not always resolve Universal Links. The member still lands on the correct thread, just in the in-app browser rather than the app.
+- Updated `src/lib/discordLinks.ts` (new), `src/lib/openDiscordJournal.ts` (new), `src/components/MemberCard.tsx`, `src/components/SleepCalendarModal.tsx`, `src/components/ModDrawer.tsx`, `src/components/MyScheduleModal.tsx`, `public/sw.js`, `src/app/page.tsx`, `scripts/test-compact-member-cards.mjs`, `scripts/test-discord-deep-links.mjs` (new), `scripts/test-discord-journal-handoff.mjs` (new), `scripts/run-tests.mjs` and `HANDOFF.md`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Discord journal deep links (issue #131) | IN PROGRESS | Verify on a desktop browser, an Android device and iOS Safari, then open the PR into `dev`. |
+| Automated regression test | DONE | `scripts/test-discord-journal-handoff.mjs` covers `openDiscordJournal` platform routing (SSR, iOS, iPadOS, Android, desktop, all probe outcomes), the four journal surfaces, nag-assist ordering, the page message bridge, and push payload plumbing. Registered in `scripts/run-tests.mjs`. |
+| Installed-device verification | TODO | On Android and desktop, confirm the app opens; with Discord absent, confirm the web thread loads with no dead tap. On iOS confirm no "cannot open page" dialog, and on iOS standalone PWA confirm the thread still renders in the in-app browser. |
+
+### Discord deep-link QA coverage (November 28)
+
+Two new suites, both passing and both registered in `scripts/run-tests.mjs`:
+
+- `scripts/test-discord-deep-links.mjs` — suites A/B/D/I: `parseJournalUrl` input matrix (17 criteria), regex parity between `discordLinks.ts`, `public/sw.js` and the eight inline `DISCORD_JOURNAL_REGEX` copies, `pushActionsFor` audience matrix (6 kinds × 10 criteria), the service worker `push` renderer (payload actions verbatim, `[]` when absent, `''` url), and all eight `notificationclick` branches via `runInNewContext`.
+- `scripts/test-discord-journal-handoff.mjs` — suites C/E/F/G/J: `openDiscordJournal` platform routing with stubbed `window`/`document`, the four-surface click wiring plus its `href`/`target`/`rel` fallback contract, nag-assist ordering and rollback, the page message bridge, and push payload plumbing across `push/test`, `nag-notif` and `cronDispatcher`.
+
+The full manual device matrix (iOS Safari, iOS Home-Screen PWA, Android Chrome with and without the app, Android PWA, desktop Chrome/Firefox/Safari, plus each push audience) is in the QA plan and still needs executing on hardware.
+
+**Open findings from QA (not fixed by the test work):**
+
+| ID | Severity | Finding |
+| --- | --- | --- |
+| D-F2 | High | The 1200 ms fallback calls `window.open` from a `setTimeout`, outside the user-activation stack. Chrome tolerates this; Safari may block it, turning the fallback into a dead tap when Discord is absent. Needs device confirmation. |
+| D-F3 | High | `handleJournalClick` fires the nag-assist `fetch` with `void` and no `keepalive`, then immediately `preventDefault()`s and (on iOS) `location.assign`s. Page teardown can abort the POST, so the nag is never recorded and the optimistic count rolls back. |
+| D-F7 | High | Tapping a notification **body** (no action) bypasses the handoff: `openJournalInApp` stays false, so the external branch calls `clients.openWindow(canonical)`. Every audience push carries a Discord `url`, so a body tap on Android hits the web login wall even with the app open. Only the `open_journal` action gets the handoff. |
+| D-F6 | Medium | The cold-start journal action (no live window) still opens the canonical web URL, so the Android login wall remains on that path. |
+| D-F4 | Low | `openDiscordJournal` has no cancellation handle; an unmount during the probe still fires `window.open`. |
+| D-F5 | Info | `parseJournalUrl` normalizes `ptb.`/`canary.` hosts to `discord.com`. Intentional and now asserted, so a future change is caught. |
+| D-F9 | Info | An empty-journal member's `community_nag` push carries `url: ''`, so a body tap focuses the app with no journal target. Fails safe, but worth an explicit device pass. |
 ## November 30 - Notification timing phase 2
 
 - Manual bedtime nags open an hour before the recipient’s scheduled bedtime. Pushes round the remaining minutes up at send time, show their local bedtime, and stop queuing at bedtime. The details panel offers the Discord journal when no push device is available.

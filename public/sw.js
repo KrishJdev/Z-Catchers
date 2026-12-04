@@ -219,12 +219,11 @@ self.addEventListener('push', function (event) {
       vibrate: [200, 100, 200],
       tag: data.tag || 'zcatchers-alert',
       renotify: true,
-      actions: data.actions || [
-        { action: 'in_bed', title: "🛌 I'm in Bed" },
-        { action: 'open_journal', title: '💬 Nag in Discord' },
-      ],
+      // Actions come from the payload (src/lib/pushActions.ts). Never invent a
+      // default set here: the nag-journal button only belongs on community nags.
+      actions: Array.isArray(data.actions) ? data.actions : [],
       data: {
-        url: data.url || '/',
+        url: data.url || '',
         timestamp: Date.now(),
       },
     };
@@ -238,53 +237,106 @@ self.addEventListener('push', function (event) {
 });
 
 // 5. Notification Click Handler & Deep-Linking (e.g., /?action=in-bed or Discord Journal)
+// Mirrors src/lib/discordJournal.ts — the service worker cannot import TS modules.
+const DISCORD_JOURNAL_PATTERN = /^https:\/\/(ptb\.|canary\.)?discord\.com\/channels\/\d+\/\d+(\/\d+)?$/;
+
+function sameOriginNotificationUrl(url) {
+  if (!url.startsWith('/') && !url.startsWith('https://') && !url.startsWith('http://')) return '';
+  try {
+    const target = new URL(url, self.location.origin);
+    return target.origin === self.location.origin ? target.href : '';
+  } catch {
+    return '';
+  }
+}
+
+const JOURNAL_RECEIVER_ACK_TIMEOUT_MS = 500;
+
+function journalLaunchUrl(journalUrl) {
+  const launchUrl = new URL('/', self.location.origin);
+  launchUrl.searchParams.set('action', 'open-journal');
+  launchUrl.searchParams.set('journal_url', journalUrl);
+  return launchUrl.href;
+}
+
+function notifyJournalClient(client, canonical) {
+  if (!('postMessage' in client)) return Promise.resolve(false);
+
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    let settled = false;
+    const finish = (acknowledged) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      channel.port1.close();
+      resolve(acknowledged);
+    };
+    const timeout = setTimeout(() => finish(false), JOURNAL_RECEIVER_ACK_TIMEOUT_MS);
+    channel.port1.onmessage = (event) => {
+      finish(event.data?.type === 'OPEN_DISCORD_JOURNAL_ACK');
+    };
+
+    try {
+      client.postMessage({ type: 'OPEN_DISCORD_JOURNAL', canonical }, [channel.port2]);
+    } catch {
+      finish(false);
+    }
+  });
+}
+
 self.addEventListener('notificationclick', function (event) {
   event.notification.close();
-  const rawUrl = (event.notification.data && event.notification.data.url) || '/';
-  
-  let targetActionUrl = rawUrl;
-  if (event.action === 'in_bed') {
-    targetActionUrl = '/?action=in-bed';
-  } else if (event.action === 'open_journal') {
-    if (rawUrl && rawUrl.includes('discord.com')) {
-      targetActionUrl = rawUrl;
-    }
-  }
-
-  const targetUrl = new URL(targetActionUrl, self.location.origin).href;
+  const receivedUrl = event.notification.data?.url;
+  const rawUrl = typeof receivedUrl === 'string' ? receivedUrl.trim() : '';
+  const journalUrl = event.action !== 'in_bed' && DISCORD_JOURNAL_PATTERN.test(rawUrl) ? rawUrl : '';
+  const targetActionUrl = event.action === 'in_bed' ? '/?action=in-bed' : rawUrl;
+  const targetUrl = event.action === 'open_journal' ? '' : sameOriginNotificationUrl(targetActionUrl);
 
   event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
-      const isExternal = !targetUrl.startsWith(self.location.origin);
-      if (isExternal) {
-        if (clients.openWindow) {
-          return clients.openWindow(targetUrl);
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (windowClients) => {
+      const client = windowClients.find(windowClient =>
+        'focus' in windowClient && new URL(windowClient.url).origin === self.location.origin
+      );
+
+      if (journalUrl) {
+        const launchUrl = journalLaunchUrl(journalUrl);
+        if (client) {
+          try {
+            await client.focus();
+            if (await notifyJournalClient(client, journalUrl)) return;
+
+            const navigatedClient = await client.navigate?.(launchUrl);
+            if (navigatedClient) {
+              await navigatedClient.focus();
+              return;
+            }
+          } catch {
+            // The client could have closed during delivery. Reopen the entry point.
+          }
         }
+        return clients.openWindow?.(launchUrl);
+      }
+
+      if (client) {
+        try {
+          await client.focus();
+        } catch {
+          if (targetUrl) return clients.openWindow?.(targetUrl);
+          return;
+        }
+        if (!targetUrl) return;
+        client.navigate?.(targetUrl);
+        client.postMessage?.({
+          type: 'NOTIFICATION_ACTION',
+          url: targetUrl,
+          action: targetActionUrl.includes('action=in-bed') ? 'in-bed' : undefined,
+        });
         return;
       }
 
-      // Check for existing open window client
-      for (const client of windowClients) {
-        if (client.url.includes(self.location.origin) && 'focus' in client) {
-          client.focus();
-          if ('navigate' in client) {
-            client.navigate(targetUrl);
-          }
-          if ('postMessage' in client) {
-            client.postMessage({
-              type: 'NOTIFICATION_ACTION',
-              url: targetUrl,
-              action: targetActionUrl.includes('action=in-bed') ? 'in-bed' : undefined,
-            });
-          }
-          return;
-        }
-      }
-
-      // If no window is currently open, open a new window
-      if (clients.openWindow) {
-        return clients.openWindow(targetUrl);
-      }
+      if (targetUrl) return clients.openWindow?.(targetUrl);
+      if (!event.action && !rawUrl) return clients.openWindow?.(self.location.origin);
     })
   );
 });

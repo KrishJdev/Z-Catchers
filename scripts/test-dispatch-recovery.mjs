@@ -43,6 +43,7 @@ let applyStrike;
 let cycleTotal = null;
 let refreshProjection = id => ({ data: null, error: { message: 'Unexpected refresh for ' + id } });
 supabaseAdmin.rpc = async (name, params) => {
+  if (name === 'reconcile_checking_metastrikes') return { data: null, error: null };
   if (name === 'claim_manual_nag') return claimNag(params);
   if (name === 'apply_nightly_strike') return applyStrike(params);
   if (name === 'refresh_member_strike_projection') return refreshProjection(params.p_member_id);

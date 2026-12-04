@@ -63,8 +63,9 @@ assert(cssContent.includes('padding-bottom: calc(var(--roster-footer-height') &&
 // 5. Interactive Push Notification Actions in Service Worker
 console.log('\n--- 5. Interactive Push Notification Actions in Service Worker ---');
 const swContent = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
-assert(swContent.includes('actions:') && swContent.includes('in_bed'), 'Service Worker defines in_bed notification action');
-assert(swContent.includes('open_journal'), 'Service Worker defines open_journal notification action');
+assert(swContent.includes('Array.isArray(data.actions)'), 'Service Worker renders actions from the push payload');
+assert(!swContent.includes('Nag in Discord'), 'Service Worker no longer hardcodes a "Nag in Discord" default action');
+assert(swContent.includes('open_journal'), 'Service Worker handles open_journal notification action');
 assert(swContent.includes('event.action'), 'Service Worker handles event.action clicks');
 
 // 6. Manifest Shortcuts

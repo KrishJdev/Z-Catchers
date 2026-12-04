@@ -25,7 +25,9 @@ import {
   resolveActiveSleepCycleWindow,
 } from '@/lib/sleepEngine';
 import { toValidLuxonZone } from '@/lib/timezone';
+import { getDiscordJournalUrl } from '@/lib/discordJournal';
 import { pushTtlBefore, sendPushNotification } from '@/lib/pushServer';
+import { pushActionsFor, type PushAction } from '@/lib/pushActions';
 import { sendBedtimeDiscordWebhook, sendStrikeDiscordWebhook } from '@/lib/discordWebhook';
 import { issueAutomaticBedtimeStrike, getNightlyStrikeLog, getStrikeAlertTotal } from '@/lib/strikes';
 
@@ -483,7 +485,7 @@ export async function executeNotificationDispatcher(options: {
   // Helper to send to a subscription and track dead endpoints
   const deliverPush = async (
     sub: PushSubscriptionRecord,
-    payload: { title: string; body: string; url?: string },
+    payload: { title: string; body: string; url?: string; actions?: PushAction[] },
     ttlSeconds: number
   ) => {
     if (options.dryRun) return true;
@@ -706,6 +708,7 @@ export async function executeNotificationDispatcher(options: {
     const { state, restedDuringQuietHours, alreadyInBed, hasWokeUpForLocalDate, localDate, sleeperNow, sleeperZone,
       yesterdayDate, hasYesterdayInBed, hasYesterdayWokeUp } = memberStates.get(member.id)!;
     const diff = state.diffMinutes;
+    const journalUrl = getDiscordJournalUrl(member.journal_url);
     const bedtime = resolveActiveSleepCycleWindow(member, nowUtc, alreadyInBed).bedtimeTimestamp;
     const bedtimeAlertDeadline = bedtime.plus({ minutes: 30 });
 
@@ -740,7 +743,8 @@ export async function executeNotificationDispatcher(options: {
           const sent = await deliverPush(sub, {
             title: '🕯️ Z Catchers: Wind-Down Time',
             body: `${remainingMinutes} ${remainingMinutes === 1 ? 'minute' : 'minutes'} until your bedtime (${state.formattedSleeperTime}). Start wrapping up!`,
-            url: member.journal_url,
+            url: journalUrl,
+            actions: pushActionsFor('wind_down', journalUrl),
           }, ttl);
           if (sent) {
             deliveredSubs.add(sub.id);
@@ -782,7 +786,8 @@ export async function executeNotificationDispatcher(options: {
           const sent = await deliverPush(sub, {
             title: "🌙 Time to Catch Some Z's!",
             body: `It's ${state.formattedSleeperTime}. Head to your Discord journal and check in for the night.`,
-            url: member.journal_url,
+            url: journalUrl,
+            actions: pushActionsFor('bedtime_hit', journalUrl),
           }, ttl);
           if (sent) {
             deliveredSubs.add(sub.id);
@@ -826,7 +831,8 @@ export async function executeNotificationDispatcher(options: {
             const sent = await deliverPush(sub, {
               title: `🔔 Z Catchers Alert: ${member.discord_username}`,
               body: `It's ${member.discord_username}'s bedtime! Tap to jump into their Discord journal and tell them to sleep.`,
-              url: member.journal_url,
+              url: journalUrl,
+              actions: pushActionsFor('community_nag', journalUrl),
             }, ttl);
             if (sent) {
               deliveredSubs.add(sub.id);
@@ -975,7 +981,8 @@ export async function executeNotificationDispatcher(options: {
           const sent = await deliverPush(sub, {
             title: '⚠️ Z Catchers: Bedtime Strike Recorded',
             body: `You missed your scheduled bedtime check-in by ${BEDTIME_GRACE_MINUTES} minutes. A normal strike has been recorded. Open My Sleep to check your Metastrike options.`,
-            url: member.journal_url,
+            url: journalUrl,
+            actions: pushActionsFor('strike', journalUrl),
           }, ttl);
           if (sent) await recordCronLockDeliveredSub(lease, sub.id);
         }
@@ -1009,6 +1016,16 @@ export async function executeNotificationDispatcher(options: {
       } catch (error) {
         reportStageError(member.id, 'AUTO_BEDTIME_STRIKE', error);
       }
+    }
+  }
+
+  if (!options.dryRun && isSupabaseConfigured) {
+    const { error } = await supabaseAdmin.rpc('reconcile_checking_metastrikes', {
+      p_member_id: options.forcedMemberId ?? null,
+    });
+    // During a rolling upgrade the earlier schema has no checking requests.
+    if (error && error.code !== 'PGRST202') {
+      results.details.errors.push('Could not settle approved Metastrikes. The next dispatch will retry.');
     }
   }
 
