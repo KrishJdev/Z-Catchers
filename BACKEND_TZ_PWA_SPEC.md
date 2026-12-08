@@ -32,7 +32,7 @@ CREATE TABLE members (
   
   -- Role & Security
   role TEXT NOT NULL DEFAULT 'member',      -- 'member' | 'moderator'
-  passcode_hash TEXT,                       -- 4-digit PIN for self-service updates
+  passcode_hash TEXT,                       -- Legacy PIN column retained for older data
   is_active BOOLEAN NOT NULL DEFAULT true,
 
   -- Monthly Strikes & Metastrikes Accountability System
@@ -451,7 +451,7 @@ The API descriptions for legacy credentials apply until the application and data
 ### 6.1 `POST /api/members/wake-up`
 Allows authenticated members to log when they woke up for their active or recent sleep cycle.
 
-* **Authentication:** Member session cookie/bearer token, 4-digit PIN matching `passcode_hash`, or server moderator passcode.
+* **Authentication:** The active profile's linked Discord session or server-verified moderator authorization.
 * **Modes:**
   * **Instant Button:** `{ mode: 'button' }` (or empty body). Uses current UTC instant in member's timezone, sets `wake_source: 'button'`.
   * **Manual Time Entry:** `{ mode: 'manual', wokeUpTime: 'HH:mm', cycleDate?: 'YYYY-MM-DD' }`.
