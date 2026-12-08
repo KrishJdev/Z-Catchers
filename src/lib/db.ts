@@ -40,6 +40,10 @@ export const supabaseAdmin = supabaseServiceKey
     })
   : supabase;
 
+export function safeDatabaseErrorCode(code: unknown): string | undefined {
+  return typeof code === 'string' && /^(?:[A-Z0-9]{5}|PGRST[0-9]{3})$/.test(code) ? code : undefined;
+}
+
 export type DayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
 
 export interface DailySchedule {
@@ -69,7 +73,7 @@ export interface Member {
   pending_weekend_wake_time_local?: string | null;
   pending_weekly_schedule?: WeeklySchedule | null;
   pending_effective_at: string | null; // ISO timestamp
-  role: 'member' | 'moderator';
+  role: 'member' | 'moderator' | 'owner';
   is_moderator?: boolean;
   onboarding_completed?: boolean;
   passcode_hash?: string | null;
@@ -95,12 +99,13 @@ export interface Member {
   in_bed_at?: string | null;
   streak_days?: number;
   nag_assists_count?: number;
-  tonight_strike_log?: ActiveNightlyStrikeLog | null;
-  convertible_strike_log?: ActiveNightlyStrikeLog | null;
+  tonight_strike_log?: Omit<ActiveNightlyStrikeLog, 'reason'> | null;
+  convertible_strike_log?: Omit<ActiveNightlyStrikeLog, 'reason'> | null;
   open_punishment_count?: number | null;
   is_metastrike_active?: boolean;
-  metastrike_reason?: string | null;
 }
+
+export type ModerationRosterMember = Member & { can_review_strikes: boolean };
 
 export type StrikeRecordType = 'pending_vote' | 'strike' | 'metastrike';
 
@@ -134,9 +139,11 @@ export interface NightlyStrikeLog {
   created_at: string;
   updated_at?: string;
   replacement_until?: string | null;
+  legacy_strike_charge_month?: string | null;
+  pass_charged_month?: string | null;
 }
 
-export type ActiveNightlyStrikeLog = Omit<NightlyStrikeLog, 'voter_ids' | 'record_type'> & {
+export type ActiveNightlyStrikeLog = Omit<NightlyStrikeLog, 'voter_ids' | 'record_type' | 'legacy_strike_charge_month' | 'pass_charged_month'> & {
   record_type: Exclude<StrikeRecordType, 'pending_vote'>;
 };
 
@@ -941,12 +948,15 @@ export async function getMemberSleepLogs(
  * Deletes a sleep log entry for a member and cycle date (used when cancelling/undoing an in-bed check-in).
  * Synchronously purges from in-memory cache and Supabase.
  */
+export function removeInMemorySleepLog(memberId: string, cycleDate: string) {
+  memorySleepLogs.delete(getSleepLogMemoryKey(memberId, cycleDate));
+}
+
 export async function deleteSleepLog(
   memberId: string,
   cycleDate: string
 ): Promise<{ success: boolean; error: any }> {
-  const memKey = getSleepLogMemoryKey(memberId, cycleDate);
-  memorySleepLogs.delete(memKey);
+  removeInMemorySleepLog(memberId, cycleDate);
 
   if (isSupabaseConfigured && !isTestMemberFixture(memberId)) {
     try {

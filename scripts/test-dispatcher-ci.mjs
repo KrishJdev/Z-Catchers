@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { createECDH, createHmac, randomBytes } from 'node:crypto';
+import { createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
@@ -23,15 +23,22 @@ const dispatcherPath = '/api/cron/dispatch-notifications';
 const fixtureSecret = () => randomBytes(32).toString('hex');
 const cronSecret = fixtureSecret();
 const bypassSecret = fixtureSecret();
-const moderatorPasscode = fixtureSecret();
+const retiredPasscode = fixtureSecret();
 const discordAccounts = {
   overdue: '100000000000000001',
   'database-mod': '100000000000000002',
-  'discord-mod': '100000000000000003',
+  'second-mod': '100000000000000003',
   newcomer: '100000000000000004',
   'task-member': '100000000000000005',
+  'review-member': '100000000000000008',
+  'legacy-metastrike': '100000000000000009',
+  'release-assignment': '100000000000000011',
+  owner: '100000000000000100',
+  'recovered-owner': '100000000000000101',
   ...novemberAccounts,
 };
+assert.equal(new Set(Object.values(discordAccounts)).size, Object.keys(discordAccounts).length,
+  'Each smoke-test Discord account needs a distinct ID');
 const { publicKey, privateKey } = webpush.generateVAPIDKeys();
 const localSupabase = parseEnv(execFileSync(
   'supabase', ['status', '--workdir', workdir, '-o', 'env'], { encoding: 'utf8' },
@@ -61,7 +68,7 @@ function sqlSession(name) {
   return { child, done };
 }
 
-async function concurrentSql(first, second) {
+async function concurrentSql(first, second, beforeCommit = '') {
   const writer = sqlSession('zc_ledger_writer');
   let waiter;
   try {
@@ -74,7 +81,7 @@ async function concurrentSql(first, second) {
     await waitFor(() => sql(`SELECT 1 FROM pg_stat_activity
       WHERE application_name = 'zc_ledger_waiter' AND wait_event_type = 'Lock'`), 10_000,
     () => 'Second PostgreSQL session did not wait on a lock');
-    writer.child.stdin.end('COMMIT;\n');
+    writer.child.stdin.end(beforeCommit + '\nCOMMIT;\n');
     const results = await Promise.all([writer.done, waiter.done]);
     for (const row of results) assert.equal(row.code, 0, row.errors);
     return results.map(row => JSON.parse(row.output));
@@ -205,6 +212,45 @@ assert.equal(sql('SELECT count(*) FROM public.punishments'), '0');
 sql(readFileSync('supabase/migrations/20261123_punishment_task_apis.sql', 'utf8'));
 sql(readFileSync('supabase/migrations/20261124_guard_active_wake.sql', 'utf8'));
 sql(readFileSync('supabase/migrations/20261125_verify_punishment_cutover.sql', 'utf8'));
+// Start with a linked Owner candidate and a pending request on the legacy schema.
+// Keep these accounts away from bedtime during the dispatcher checks below.
+const cutoverBedtime = DateTime.utc().plus({ hours: 6 });
+const cutoverSchedule = `'${cutoverBedtime.toFormat('HH:mm')}', '${cutoverBedtime.plus({ hours: 8 }).toFormat('HH:mm')}'`;
+const cutoverOwnerId = sql(`
+  INSERT INTO public.members (discord_username, discord_id, journal_url, timezone, bedtime_local, wake_time_local)
+  VALUES ('Owner fixture', '${discordAccounts.owner}', 'https://discord.com/channels/123/456', 'UTC',
+    ${cutoverSchedule})
+  RETURNING id
+`);
+const cutoverMemberId = sql(`
+  INSERT INTO public.members (
+    discord_username, journal_url, timezone, bedtime_local, wake_time_local,
+    pending_bedtime_local, pending_wake_time_local, pending_timezone, pending_effective_at
+  )
+  VALUES ('Pending schedule fixture', 'https://discord.com/channels/123/456', 'UTC',
+    ${cutoverSchedule},
+    '22:30', '06:30', 'Asia/Kolkata', now() + interval '47 hours')
+  RETURNING id
+`);
+const cutoverQueue = () => sql(`
+  SELECT jsonb_object_agg(field, value) FROM public.members, jsonb_each(to_jsonb(members)) AS fields(field, value)
+  WHERE members.id = '${cutoverMemberId}' AND left(field, 8) = 'pending_'
+`);
+const queuedBeforeCutover = cutoverQueue();
+assert.equal(JSON.parse(queuedBeforeCutover).pending_bedtime_local, '22:30');
+sql(readFileSync('supabase/migrations/20261126_moderation_owner_and_roles.sql', 'utf8'));
+const ownerBootstrap = readFileSync('supabase/bootstrap_moderation_owner.sql', 'utf8')
+  .replace('owner_id constant uuid := NULL;', `owner_id constant uuid := '${cutoverOwnerId}';`)
+  .replace('owner_discord_id constant text := NULL;', `owner_discord_id constant text := '${discordAccounts.owner}';`);
+sql(ownerBootstrap);
+sql(ownerBootstrap);
+sql(readFileSync('supabase/migrations/20261127_moderation_live_roles.sql', 'utf8'));
+sql(readFileSync('supabase/migrations/20261128_punishment_diagnostics.sql', 'utf8'));
+sql(readFileSync('supabase/migrations/20261129_staff_strike_corrections.sql', 'utf8'));
+sql(readFileSync('supabase/migrations/20261130_private_strike_history.sql', 'utf8'));
+assert.equal(cutoverQueue(), queuedBeforeCutover);
+assert.equal(sql("SELECT id, discord_id, is_active FROM public.members WHERE role = 'owner'"),
+  `${cutoverOwnerId}|${discordAccounts.owner}|t`);
 const novemberPreview = await verifyNovemberPreview(sql, novemberMembers);
 sql(`
   CREATE EXTENSION IF NOT EXISTS pg_cron;
@@ -261,8 +307,8 @@ const env = {
   SESSION_SECRET: fixtureSecret(),
   PIN_SALT: fixtureSecret(),
   CRON_SECRET: cronSecret,
-  MOD_SECRET_PASSCODE: moderatorPasscode,
-  MOD_DISCORD_IDS: discordAccounts['discord-mod'],
+  MOD_SECRET_PASSCODE: retiredPasscode,
+  MOD_DISCORD_IDS: discordAccounts.overdue,
   DISCORD_CLIENT_ID: '100000000000000010',
   DISCORD_CLIENT_SECRET: fixtureSecret(),
   DISCORD_COMMUNITY_WEBHOOK_URL: '',
@@ -336,7 +382,7 @@ try {
     },
   });
 
-  await getTaskData(memberTasks, regularCookie, 503);
+  assert.equal((await getTaskData(memberTasks, regularCookie, 503)).code, 'PUNISHMENT_ROLLOUT_CLOSED');
   assert.equal((await getTaskData('/api/members', regularCookie)).members
     .find(member => member.id === regularId).open_punishment_count, null);
   const dispatchState = () => sql(`SELECT (SELECT count(*) FROM public.nightly_strike_logs),
@@ -348,6 +394,7 @@ try {
   });
   const dryResult = await dryRun.json();
   assert.equal(dryRun.status, 200, JSON.stringify(dryResult));
+  assert.equal(dryRun.headers.get('Cache-Control'), 'private, no-store');
   assert.deepEqual(dryResult.details.autoStrikeRecipients.sort(), ['overdue', 'pre-launch-miss']);
   assert.equal(dispatchState(), beforeDryRun);
   assert.equal(pushes.length, 0);
@@ -355,7 +402,7 @@ try {
   // Put the activation between the cutoffs for the pre-launch and live misses.
   const activation = now.minus({ minutes: 30 }).toISO();
   sql(`UPDATE public.punishment_rollout SET activated_at = '${activation}' WHERE singleton AND activated_at IS NULL`);
-  await getTaskData(memberTasks, regularCookie, 503);
+  assert.equal((await getTaskData(memberTasks, regularCookie, 503)).code, 'PUNISHMENT_ROLLOUT_CLOSED');
   sql(`
     SELECT vault.create_secret('${relayOrigin}', 'zcatchers_app_url');
     SELECT vault.create_secret('${cronSecret}', 'zcatchers_cron_secret');
@@ -381,6 +428,8 @@ try {
   assert.equal(first.body.bedtimeHitDispatched, 1);
   assert.equal(first.body.communityNagsDispatched, 1);
   assert.equal(first.body.autoStrikesDispatched, 1);
+  assert.equal(first.body.strikeWriteFailures, 0);
+  assert.equal(second.body.strikeWriteFailures, 0);
   assert.deepEqual(first.body.details.autoStrikeRecipients, ['overdue']);
   for (const name of ['checked-in', 'quiet-before-bed', 'rested']) {
     assert.ok(first.body.details.suppressedDueToSleepShield.some(recipient => recipient.startsWith(name + ' (')), name);
@@ -405,6 +454,7 @@ try {
     cycle.startsWith('2026-11-') ? '1' : '0');
   console.log('Verified hidden rollout, authenticated dry run, active writer, skipped pre-launch miss, and two identical November seeds with active Cron.');
   await verifyNovemberRollover(sql, novemberMembers);
+  console.log(sql(readFileSync('scripts/fixtures/rolling-punishment-audit.sql', 'utf8')));
   const senderPayload = Buffer.from(JSON.stringify({ memberId: memberId('awake'), exp: Date.now() + 60_000 })).toString('base64url');
   const senderSignature = createHmac('sha256', env.SESSION_SECRET).update(senderPayload).digest('base64url');
   const nag = (token) => fetch(appOrigin + '/api/members/nag-notif', {
@@ -450,9 +500,10 @@ try {
   const newcomerCookie = await signIn('newcomer', newcomer.id, false, 'member');
   const claimCookie = cookieFrom(callback, 'zcatchers_claim_token');
   await post('/api/auth/claim-profile', claimCookie, { option: 'claim', target_member_id: regularId }, 400);
-  for (const action of ['add_member', 'reset_pin']) {
-    await post('/api/mod', '', { action, mod_passcode: moderatorPasscode, member_id: regularId }, 400);
-  }
+  await post('/api/mod', '', { action: 'verify', mod_passcode: retiredPasscode }, 401);
+  assert.equal((await fetch(appOrigin + '/api/mod', {
+    headers: { 'x-mod-passcode': retiredPasscode },
+  })).status, 401);
   for (const [path, body] of [
     ['/api/members/update-schedule', { member_id: regularId, bedtime_local: profile.bedtime_local }],
     ['/api/members/cancel-pending', { member_id: regularId }],
@@ -468,37 +519,25 @@ try {
   assert.equal(proactive.log.record_type, 'metastrike');
   assert.equal(proactive.metastrikes_used, 1);
 
-  await post('/api/mod', regularCookie, { action: 'verify' }, 401);
+  await post('/api/mod', regularCookie, { action: 'verify' }, 403);
   const moderatorSessions = new Map();
-  for (const [account, role] of [['database-mod', 'moderator'], ['discord-mod', 'member']]) {
+  for (const account of ['database-mod', 'second-mod']) {
     const { data: moderator } = await db.from('members').insert({
-      ...profile, role, discord_username: account, discord_id: discordAccounts[account],
+      ...profile, role: 'moderator', discord_username: account, discord_id: discordAccounts[account],
     }).select('id').single().throwOnError();
-    const cookie = await signIn(account, moderator.id, true, role);
+    const cookie = await signIn(account, moderator.id, true, 'moderator');
     moderatorSessions.set(account, cookie);
     assert.equal((await fetch(appOrigin + '/api/mod', { headers: { Cookie: cookie } })).status, 200);
-    const verified = await post('/api/mod', cookie, { action: 'verify' });
-    assert.equal(verified.moderatorId, moderator.id);
-    await post('/api/mod', cookie, { action: 'approve_cooldown', member_id: regularId }, 403);
-    await post('/api/mod', cookie, {
-      action: 'edit_member', member_id: regularId, timezone: profile.timezone === 'Asia/Kolkata' ? 'UTC' : 'Asia/Kolkata',
-    }, 403);
-    if (account === 'database-mod') {
-      const failedAttemptIp = '203.0.113.42';
-      const responses = await Promise.all(Array.from({ length: 8 }, () => fetch(appOrigin + '/api/mod', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: cookie, 'x-forwarded-for': failedAttemptIp },
-        body: JSON.stringify({ action: 'approve_cooldown', member_id: regularId, mod_passcode: 'incorrect' }),
-      })));
-      assert.deepEqual(responses.map(result => result.status).sort(), [401, 401, 401, 401, 401, 429, 429, 429]);
-      assert.ok(responses.find(result => result.status === 429).headers.get('Retry-After'));
-      await post('/api/mod', cookie, { action: 'verify' });
-      await post('/api/members/strikes/metastrike', cookie, { member_id: regularId, mod_passcode: '' },
-        429, { 'x-mod-passcode': moderatorPasscode, 'x-forwarded-for': '203.0.113.43' });
-      await post('/api/mod', regularCookie, { action: 'verify', mod_passcode: moderatorPasscode },
-        429, { 'x-forwarded-for': failedAttemptIp });
+    for (const action of ['verify', 'add_member', 'reset_pin']) {
+      await post('/api/mod', cookie, { action, member_id: regularId }, 400);
     }
+    await post('/api/mod', cookie, { action: 'approve_cooldown', member_id: regularId }, 400);
+    await post('/api/mod', cookie, { action: 'edit_member', member_id: regularId, timezone: 'Asia/Kolkata' }, 400);
+    await post('/api/mod', cookie, { action: 'toggle_active', member_id: regularId, is_active: false }, 403);
+    await post('/api/mod/webhook', cookie, { action: 'test' }, 403);
   }
+  const dbModCookie = moderatorSessions.get('database-mod');
+  const secondModCookie = moderatorSessions.get('second-mod');
 
   const previousBedtime = local.minus({ minutes: 16 }).toFormat('HH:mm');
   const scheduleStart = DateTime.utc();
@@ -546,9 +585,14 @@ try {
     member_id: regularId, bedtime_local: profile.bedtime_local,
   });
   assert.equal(override.cooldown_applied, true);
-  await post('/api/mod', '', {
-    action: 'approve_cooldown', member_id: regularId, mod_passcode: moderatorPasscode,
-  });
+  const approval = { action: 'approve_cooldown', member_id: regularId, expected_pending: override.member };
+  const staleTimezone = override.member.pending_timezone === 'Asia/Kolkata' ? 'UTC' : 'Asia/Kolkata';
+  await post('/api/mod', dbModCookie, {
+    ...approval, expected_pending: { ...override.member, pending_timezone: staleTimezone },
+  }, 409);
+  await post('/api/mod', dbModCookie, approval);
+  assert.equal(sql(`SELECT actor_id FROM public.moderation_actions WHERE target_id = '${regularId}' AND action = 'approve_cooldown'`),
+    sql(`SELECT id FROM public.members WHERE discord_id = '${discordAccounts['database-mod']}'`));
 
   const { data: approved } = await db.from('members').select('bedtime_local,pending_effective_at')
     .eq('id', regularId).single().throwOnError();
@@ -599,6 +643,7 @@ try {
   assert.equal(issued.cycleStrikesUsed, 1);
   assert.equal(repeated.reason, 'already_issued');
   assert.equal(repeated.log.id, issued.log.id);
+  assert.equal(sql(`SELECT count(*) FROM public.nightly_strike_history WHERE source_id = '${issued.log.id}'`), '1');
 
   const checkInRace = raceMember('Concurrent Check-In');
   const [, protectedCycle] = await concurrentSql(`INSERT INTO public.notification_logs(member_id, notification_type, local_date)
@@ -619,9 +664,14 @@ try {
     WHERE member_id = '${seedRace}' AND action = 'earned'`), '1');
   console.log('Verified concurrent dispatch with another worker, durable check-in, and two November seed sessions.');
 
-  await getTaskData(memberTasks, regularCookie, 503);
+  assert.equal((await getTaskData(memberTasks, regularCookie, 503)).code, 'PUNISHMENT_ROLLOUT_CLOSED');
   assert.equal((await getTaskData('/api/members', regularCookie)).members
     .find(member => member.id === regularId).open_punishment_count, null);
+  const { data: owner } = await db.from('members').select('id,bedtime_local')
+    .eq('id', cutoverOwnerId).single().throwOnError();
+  const ownerCookie = await signIn('owner', owner.id, true, 'owner');
+  assert.equal((await getTaskData(modTasks, ownerCookie, 503)).code, 'PUNISHMENT_ROLLOUT_CLOSED');
+  assert.equal((await getTaskData(modTasks, dbModCookie, 503)).code, 'PUNISHMENT_ROLLOUT_CLOSED');
   const westThreshold = firstSeed.find(item => item.member_id === novemberMembers['rollover-west']);
   sql(`UPDATE public.punishments SET assignable_at = assignable_at + interval '1 hour' WHERE id = '${westThreshold.id}'`);
   assert.equal(sql('SELECT issue FROM public.punishment_ledger_issues()'), 'unassigned_task_dates_differ');
@@ -631,36 +681,93 @@ try {
   assert.equal(sql('SELECT count(*) FROM public.punishment_ledger_issues()'), '0');
   console.log('Verified that the visibility check waits for a concurrent seed and reads its committed repair.');
 
-  const dbModCookie = moderatorSessions.get('database-mod');
-  const discordModCookie = moderatorSessions.get('discord-mod');
-  assert.ok(dbModCookie && discordModCookie);
+  assert.ok(dbModCookie && secondModCookie);
   await getTaskData(memberTasks, '', 401);
   await getTaskData(memberTasks + '?memberId=' + regularId, newcomerCookie, 403);
-  await getTaskData(modTasks, regularCookie, 401);
+  await getTaskData(modTasks, regularCookie, 403);
+  const pendingTask = firstSeed.find(item => item.status === 'pending');
+  for (const cookie of [ownerCookie, dbModCookie]) {
+    for (const [status, task] of [['awaiting_assignment', westThreshold], ['pending', pendingTask]]) {
+      const { items } = await getTaskData(`${modTasks}?status=${status}`, cookie);
+      assert.ok(items.some(item => item.id === task.id), `Missing ${status} task after opening the gate`);
+    }
+  }
   for (const [account, strikes, openCount] of [['rollover-west', 3, 1], ['rollover-east', 6, 2]]) {
     const id = novemberMembers[account];
     const { data: { timezone } } = await db.from('members').update({ is_active: true }).eq('id', id)
       .select('timezone').single().throwOnError();
     const cookie = await signIn(account, id, false, 'member');
+    const historyPath = '/api/members/strikes?month=2026-11';
+    await getTaskData(historyPath + '&memberId=' + id, regularCookie, 403);
+    const { entries } = await getTaskData(historyPath, cookie);
+    assert.equal(entries.filter(entry => entry.counts).length, strikes);
+    assert.ok(entries.some(entry => entry.counts && entry.issued_at === null));
+    assert.doesNotMatch(JSON.stringify(entries), /"reason"|"actor"|"details"/);
     const before = await getRolloverProgress(cookie, timezone, strikes);
     assert.equal(before.open_count, openCount);
     const [task] = before.open_items;
     assert.equal(task.earned_month, '2026-11-01');
     assert.equal(task.status, 'awaiting_assignment');
-    await post(modTasks, dbModCookie, { action: 'assign', punishment_id: task.id, title: 'Wind-down plan' });
-    const completed = await post(modTasks, discordModCookie, { action: 'complete', punishment_id: task.id });
+    const assigningCookie = account === 'rollover-west' ? ownerCookie : dbModCookie;
+    await post(modTasks, assigningCookie, { action: 'assign', punishment_id: task.id, title: 'Wind-down plan' });
+    const { items } = await getTaskData(`${modTasks}?status=assigned`, assigningCookie);
+    assert.ok(items.some(item => item.id === task.id));
+    const completed = await post(modTasks, secondModCookie, { action: 'complete', punishment_id: task.id });
     assert.equal(completed.open_count, openCount - 1);
     const after = await getRolloverProgress(cookie, timezone, strikes);
     assert.equal(after.history[0].id, task.id);
     assert.equal(after.open_count, openCount - 1);
   }
-  console.log('Verified November-to-December rollover in Tokyo and Los Angeles and assignment and completion of November work.');
+  console.log('Verified Owner and Moderator punishment access, the November-to-December rollover, and assignment and completion.');
+  {
+    const correctionMember = raceMember('Dated Roster Correction');
+    const review = '/api/mod?view=strike_month&month=2026-11&member_id=' + correctionMember;
+    assert.equal((await getTaskData(review, dbModCookie)).open_count, 0);
+    assert.equal((await getTaskData(review, dbModCookie)).strikes_used, 0);
+    await getTaskData(review, regularCookie, 403);
+    await getTaskData('/api/mod?view=strike_month&member_id=' + owner.id, ownerCookie, 403);
+
+    const reviewOrigin = { Origin: appOrigin };
+    const correction = {
+      member_id: correctionMember, action: 'add_strike', cycle_date: '2026-11-10',
+      reason: 'Verified disposable fixture', request_id: randomUUID(),
+    };
+    await post('/api/mod', dbModCookie, correction, 200, reviewOrigin);
+    await post('/api/mod', dbModCookie, { ...correction, cycle_date: '2026-11-11', request_id: randomUUID() }, 200, reviewOrigin);
+    const moderatorId = sql(`SELECT id FROM public.members WHERE discord_id = '${discordAccounts['database-mod']}'`);
+    const requestId = randomUUID();
+    const third = `SELECT public.moderate_dated_strike('${moderatorId}', '${discordAccounts['database-mod']}',
+      '${correctionMember}', 'add_strike', '2026-11-12', NULL, 'Concurrent exact retry', '${requestId}')`;
+    const [thirdResult, replay] = await concurrentSql(third, third);
+    assert.deepEqual(thirdResult, replay);
+    assert.equal(thirdResult.open_count, 1);
+    assert.equal(thirdResult.strikes_used, 3);
+    const rosterCorrectionTask = (await getTaskData(modTasks, dbModCookie)).items.find(item => item.member_id === correctionMember);
+    assert.ok(rosterCorrectionTask);
+
+    const rosterRemoval = {
+      ...correction, action: 'remove_strike', cycle_date: '2026-11-12',
+      request_id: randomUUID(), source_id: thirdResult.correction_id,
+    };
+    const removed = await post('/api/mod', dbModCookie, rosterRemoval, 200, reviewOrigin);
+    assert.equal(removed.open_count, 0);
+    assert.equal(removed.strikes_used, 2);
+    assert.deepEqual(await post('/api/mod', dbModCookie, rosterRemoval, 200, reviewOrigin), removed);
+    assert.equal(sql(`SELECT status FROM public.punishments WHERE id = '${rosterCorrectionTask.id}'`), 'canceled');
+    const restored = await post('/api/mod', dbModCookie, {
+      ...correction, cycle_date: '2026-11-12', request_id: randomUUID(),
+    }, 200, reviewOrigin);
+    assert.equal(restored.open_count, 1);
+    assert.ok((await getTaskData(modTasks, dbModCookie)).items.some(item => item.id === rosterCorrectionTask.id));
+    console.log('Verified roster corrections with zero tasks, concurrent exact retry, cancellation and reopening.');
+  }
+
   const queue = await getTaskData(modTasks, dbModCookie);
   const { id: taskId } = queue.items.find(item => item.member_id === seedRace);
   const assignment = { action: 'assign', punishment_id: taskId, title: 'Wind-down plan' };
-  await post(modTasks, regularCookie, assignment, 401);
+  await post(modTasks, regularCookie, assignment, 403);
   await post(modTasks, dbModCookie, assignment);
-  const edited = await post(modTasks, discordModCookie, { ...assignment, action: 'edit', title: 'Journal' });
+  const edited = await post(modTasks, secondModCookie, { ...assignment, action: 'edit', title: 'Journal' });
   assert.equal(edited.item.title, 'Journal');
   assert.equal(edited.open_count, 1);
 
@@ -713,12 +820,13 @@ try {
   assert.equal(removed.item.status, 'canceled');
   assert.equal(removed.open_count, 0);
   assert.equal(assignConflict.conflict, true);
+  assert.equal(sql(`SELECT change_type FROM public.nightly_strike_history WHERE source_id = '${source}'`), 'removed');
   console.log('Verified authenticated punishment APIs, private roster counts, concurrent wake-up and task completion, and assignment racing a correction.');
 
   // Rehearse the supported rollback after activation: hide screens and keep the active writer and history.
   sql('UPDATE public.punishment_rollout SET screens_visible = false WHERE singleton');
-  await getTaskData(memberTasks, taskMemberCookie, 503);
-  await getTaskData(modTasks, dbModCookie, 503);
+  assert.equal((await getTaskData(memberTasks, taskMemberCookie, 503)).code, 'PUNISHMENT_ROLLOUT_CLOSED');
+  assert.equal((await getTaskData(modTasks, dbModCookie, 503)).code, 'PUNISHMENT_ROLLOUT_CLOSED');
   assert.equal(sql(`SELECT activated_at = '${activation}'::timestamptz FROM public.punishment_rollout`), 't');
   const whileHidden = JSON.parse(sql(automatic(raceMember('Hidden Writer'), 17)));
   assert.equal(whileHidden.cycleStrikesUsed, 1);
@@ -726,6 +834,429 @@ try {
   sql('SELECT public.show_verified_november_punishments()');
   assert.equal((await getTaskData(memberTasks, taskMemberCookie)).history[0].id, taskId);
   console.log('Verified visibility rollback and reopening preserve completed history and keep the new writer active.');
+
+  const origin = { Origin: appOrigin };
+  const promote = { action: 'set_moderator', member_id: newcomer.id, expected_role: 'member', new_role: 'moderator' };
+  const revoke = { ...promote, expected_role: 'moderator', new_role: 'member' };
+  await post('/api/mod', dbModCookie, promote, 403, origin);
+  await post('/api/mod', secondModCookie, promote, 403, origin);
+  await post('/api/mod', '', { ...promote, mod_passcode: retiredPasscode }, 401, origin);
+  await post('/api/mod', ownerCookie, promote, 403, { Origin: 'https://cross-origin.example' });
+  await post('/api/mod', ownerCookie, { action: 'toggle_active', member_id: owner.id, is_active: false }, 403, origin);
+  await post('/api/mod', ownerCookie, { action: 'delete_member', member_id: owner.id }, 403, origin);
+  const ownerSchedule = await post('/api/members/update-schedule', ownerCookie, {
+    member_id: owner.id, bedtime_local: owner.bedtime_local.slice(0, 5) === '21:30' ? '21:40' : '21:30',
+  });
+  assert.equal(ownerSchedule.cooldown_applied, true);
+
+  const readCutoverRequest = async cookie => {
+    const response = await fetch(appOrigin + '/api/mod', { headers: { Cookie: cookie } });
+    assert.equal(response.status, 200);
+    const { members } = await response.json();
+    return members.find(member => member.id === cutoverMemberId);
+  };
+  const ownerReviewed = await readCutoverRequest(ownerCookie);
+  assert.equal(DateTime.fromISO(ownerReviewed.pending_effective_at).toMillis(),
+    DateTime.fromISO(JSON.parse(queuedBeforeCutover).pending_effective_at).toMillis());
+  const approveCutoverRequest = {
+    action: 'approve_cooldown', member_id: cutoverMemberId, expected_pending: ownerReviewed,
+  };
+  await post('/api/mod', '', { ...approveCutoverRequest, mod_passcode: retiredPasscode }, 401,
+    { ...origin, 'x-mod-passcode': retiredPasscode });
+  await post('/api/mod', newcomerCookie, approveCutoverRequest, 403, origin);
+  assert.equal(cutoverQueue(), queuedBeforeCutover);
+  assert.equal((await post('/api/mod', ownerCookie, promote, 200, origin)).role, 'moderator');
+  const moderatorReviewed = await readCutoverRequest(newcomerCookie);
+  assert.equal(moderatorReviewed.pending_effective_at, ownerReviewed.pending_effective_at);
+  await post('/api/mod', newcomerCookie, { ...approveCutoverRequest, expected_pending: moderatorReviewed }, 200, origin);
+  assert.equal(sql(`SELECT bedtime_local, timezone, pending_effective_at IS NULL FROM public.members
+    WHERE id = '${cutoverMemberId}'`), '22:30|Asia/Kolkata|t');
+  assert.equal(sql(`SELECT actor_id FROM public.moderation_actions
+    WHERE target_id = '${cutoverMemberId}' AND action = 'approve_cooldown'`), newcomer.id);
+  assert.equal((await post('/api/mod', ownerCookie, revoke, 200, origin)).role, 'member');
+  await post('/api/mod', newcomerCookie, approveCutoverRequest, 403, origin);
+  assert.equal((await fetch(appOrigin + '/api/mod', { headers: { Cookie: newcomerCookie } })).status, 403);
+  console.log('Verified the upgrade preserved the queued request, a promoted session approved it, and its next request after revocation was denied.');
+
+  const grant = `public.set_moderator('${owner.id}', '${discordAccounts.owner}', '${newcomer.id}', 'member', 'moderator')`;
+  const tryGrant = `CREATE FUNCTION pg_temp.try_grant() RETURNS jsonb LANGUAGE plpgsql AS $$
+    BEGIN RETURN to_jsonb(${grant});
+    EXCEPTION WHEN SQLSTATE 'PT409' THEN RETURN jsonb_build_object('conflict', true); END; $$;
+    SELECT pg_temp.try_grant()`;
+  const [granted, roleConflict] = await concurrentSql(`SELECT to_jsonb(${grant})`, tryGrant);
+  assert.equal(granted, 'moderator');
+  assert.equal(roleConflict.conflict, true);
+  assert.equal(sql(`SELECT count(*) FROM public.moderator_role_changes
+    WHERE actor_member_id = '${owner.id}' AND target_member_id = '${newcomer.id}'`), '3');
+  const targetRace = raceMember('Concurrent Target Promotion');
+  const modId = sql(`SELECT id FROM public.members WHERE discord_id = '${discordAccounts['database-mod']}'`);
+  const promoteTarget = `UPDATE public.members SET role = 'moderator' WHERE id = '${targetRace}' RETURNING to_jsonb(role)`;
+  const tryProtectedEdit = `CREATE FUNCTION pg_temp.try_protected_edit() RETURNS jsonb LANGUAGE plpgsql AS $$
+    BEGIN RETURN public.moderate_roster_member('${modId}', '${discordAccounts['database-mod']}',
+      '${targetRace}', 'cancel_cooldown');
+    EXCEPTION WHEN SQLSTATE 'PT403' THEN RETURN jsonb_build_object('forbidden', true); END; $$;
+    SELECT pg_temp.try_protected_edit()`;
+  const [promotedTarget, protectedEdit] = await concurrentSql(promoteTarget, tryProtectedEdit);
+  assert.equal(promotedTarget, 'moderator');
+  assert.equal(protectedEdit.forbidden, true);
+
+  sql(`UPDATE public.members SET pending_bedtime_local = '21:30', pending_wake_time_local = '07:30',
+    pending_timezone = 'UTC', pending_effective_at = '2026-11-25T09:00Z' WHERE id = '${regularId}'`);
+  const reviewedPending = sql(`SELECT jsonb_build_object(
+    'pending_effective_at', pending_effective_at, 'pending_bedtime_local', pending_bedtime_local,
+    'pending_wake_time_local', pending_wake_time_local, 'pending_timezone', pending_timezone,
+    'pending_weekend_bedtime_local', pending_weekend_bedtime_local, 'pending_weekend_wake_time_local', pending_weekend_wake_time_local,
+    'pending_weekly_schedule', pending_weekly_schedule)
+    FROM public.members WHERE id = '${regularId}'`);
+  const replacePending = `UPDATE public.members SET pending_bedtime_local = '22:00'
+    WHERE id = '${regularId}' RETURNING to_jsonb(pending_bedtime_local)`;
+  const tryStaleApproval = `CREATE FUNCTION pg_temp.try_stale_approval() RETURNS jsonb LANGUAGE plpgsql AS $$
+    BEGIN RETURN public.moderate_roster_member('${modId}', '${discordAccounts['database-mod']}', '${regularId}',
+      'approve_cooldown', p_expected_pending => '${reviewedPending}');
+    EXCEPTION WHEN SQLSTATE 'PT409' THEN RETURN jsonb_build_object('conflict', true); END; $$;
+    SELECT pg_temp.try_stale_approval()`;
+  const [replacement, staleApproval] = await concurrentSql(replacePending, tryStaleApproval);
+  assert.equal(replacement, '22:00');
+  assert.equal(staleApproval.conflict, true);
+  assert.equal(sql(`SELECT pending_bedtime_local FROM public.members WHERE id = '${regularId}'`), '22:00');
+
+  const sleepCancellationRace = raceMember('Concurrent Sleep Cancellation');
+  const sleeperDiscordId = '100000000000000998';
+  const sleepVersion = '2026-11-21T00:00:00Z';
+  const sleepCycleDate = '2026-11-20';
+  const checkInTime = '2026-11-20T23:00:00Z';
+  sql(`UPDATE public.members SET discord_id = '${sleeperDiscordId}', updated_at = '${sleepVersion}',
+      last_notified_stage = 'IN_BED_EARLY', last_notified_cycle_date = '${sleepCycleDate}' WHERE id = '${sleepCancellationRace}';
+    INSERT INTO public.notification_logs (member_id, local_date, notification_type, dispatched_at)
+      VALUES ('${sleepCancellationRace}', '${sleepCycleDate}', 'IN_BED_EARLY', '${checkInTime}');
+    INSERT INTO public.sleep_logs (member_id, cycle_date, in_bed_at, updated_at)
+      VALUES ('${sleepCancellationRace}', '${sleepCycleDate}', '${checkInTime}', '${sleepVersion}');`);
+  const cancelSleep = `SELECT public.cancel_own_sleep_check_in(
+    '${sleepCancellationRace}', '${sleeperDiscordId}', '${sleepCycleDate}', false, '${sleepVersion}')`;
+  const tryStaleStaffWake = `CREATE FUNCTION pg_temp.try_stale_staff_wake() RETURNS jsonb LANGUAGE plpgsql AS $$
+    BEGIN RETURN public.moderate_sleep('${modId}', '${discordAccounts['database-mod']}', '${sleepCancellationRace}',
+      'log_wake', '${sleepCycleDate}', '2026-11-21T07:00Z', '${sleepVersion}',
+      p_entry => jsonb_build_object('in_bed_at', '${checkInTime}', 'woke_up_at', '2026-11-21T07:00Z'),
+      p_expected_in_bed_at => '${checkInTime}', p_expected_sleep_updated_at => '${sleepVersion}');
+    EXCEPTION WHEN SQLSTATE 'PT409' THEN RETURN jsonb_build_object('conflict', true); END; $$;
+    SELECT pg_temp.try_stale_staff_wake()`;
+  const [selfCancelled, staffWakeConflict] = await concurrentSql(cancelSleep, tryStaleStaffWake);
+  assert.equal(selfCancelled.last_notified_stage, null);
+  assert.equal(staffWakeConflict.conflict, true);
+  assert.equal(sql(`SELECT count(*) FROM public.sleep_logs WHERE member_id = '${sleepCancellationRace}'`), '0');
+  assert.equal(sql(`SELECT count(*) FROM public.notification_logs WHERE member_id = '${sleepCancellationRace}'`), '0');
+  console.log('Verified self-service sleep cancellation and a concurrent staff wake serialize without restoring deleted evidence.');
+
+  {
+    const legacyPassPath = '/api/members/strikes/metastrike';
+    const assignedMember = raceMember('Metastrike Release Assignment');
+    sql(`UPDATE public.members SET discord_id = '${discordAccounts['release-assignment']}' WHERE id = '${assignedMember}';`);
+    for (const day of ['10', '11', '12']) sql(automatic(assignedMember, day));
+    const assignedCookie = await signIn('release-assignment', assignedMember, false, 'member');
+    const [preUpgradeTask] = (await getTaskData(memberTasks, assignedCookie)).open_items;
+    assert.equal(preUpgradeTask.status, 'awaiting_assignment');
+    const assignedTaskId = preUpgradeTask.id;
+    await post(modTasks, dbModCookie, {
+      action: 'assign', punishment_id: assignedTaskId, title: 'Existing assignment', instructions: 'Keep the plan',
+    });
+    const legacySnapshot = () => sql(`
+      SELECT jsonb_build_object(
+        'passes', (SELECT jsonb_agg(to_jsonb(n) ORDER BY n.id)
+          FROM (SELECT id, target_member_id, sleep_cycle_date, reason, pass_used_on
+            FROM public.nightly_strike_logs WHERE record_type = 'metastrike') n),
+        'balances', (SELECT jsonb_agg(to_jsonb(b) ORDER BY member_id, month_start) FROM public.strike_pass_months b),
+        'assignment', (SELECT to_jsonb(p) FROM public.punishments p WHERE id = '${assignedTaskId}'),
+        'completed', (SELECT to_jsonb(p) FROM public.punishments p WHERE id = '${taskId}')
+      )
+    `);
+    const beforeUpgrade = legacySnapshot();
+    assert.ok(JSON.parse(beforeUpgrade).passes.length > 0);
+    sql(readFileSync('supabase/migrations/20261201_reviewed_metastrikes.sql', 'utf8'));
+    sql("NOTIFY pgrst, 'reload schema'");
+    assert.equal(legacySnapshot(), beforeUpgrade);
+    assert.equal(sql(`SELECT reviewed_metastrikes_required, metastrike_requests_open FROM public.punishment_rollout WHERE singleton`), 'f|f');
+    await waitFor(async () => {
+      const { error } = await db.rpc('read_moderation_metastrikes', {
+        p_actor_id: modId, p_actor_discord_id: discordAccounts['database-mod'],
+      });
+      if (error?.code === 'PGRST202') return false;
+      assert.equal(error, null);
+      return true;
+    }, 10_000, () => 'PostgREST did not load the reviewed Metastrike migration');
+
+    const reviewMember = raceMember('Reviewed Metastrike Member');
+    const legacyMember = raceMember('Legacy Metastrike Client');
+    sql(`UPDATE public.members SET discord_id = '${discordAccounts['legacy-metastrike']}' WHERE id = '${legacyMember}';`);
+    const legacyCookie = await signIn('legacy-metastrike', legacyMember, false, 'member');
+    const oldClient = { member_id: legacyMember, action: 'proactive' };
+    assert.equal((await post(legacyPassPath, legacyCookie, oldClient, 200, origin)).metastrikes_used, 1);
+    console.log('Verified the additive Metastrike migration preserves legacy balances and task records before enabling review.');
+    const prior = DateTime.utc().startOf('month').minus({ months: 1 });
+    sql(`UPDATE public.members SET discord_id = '${discordAccounts['review-member']}',
+      created_at = '${prior.toISO()}' WHERE id = '${reviewMember}';
+      SELECT public.seed_november_punishments('${reviewMember}');`);
+    const reviewCookie = await signIn('review-member', reviewMember, false, 'member');
+    const memberReviewPath = '/api/members/strikes/metastrike/requests';
+    const staffReviewPath = '/api/mod/metastrikes';
+    assert.equal((await getTaskData(memberReviewPath, reviewCookie)).submissions_open, false);
+    assert.equal(sql(`UPDATE public.punishment_rollout SET reviewed_metastrikes_required = true,
+      metastrike_requests_open = true WHERE singleton AND activated_at IS NOT NULL AND screens_visible
+      AND NOT reviewed_metastrikes_required AND NOT metastrike_requests_open RETURNING 1;`), '1');
+    const reviewWindow = await getTaskData(memberReviewPath, reviewCookie);
+    assert.equal(reviewWindow.choices.length, 7);
+    const chosenCycle = reviewWindow.choices.at(-1);
+    assert.equal(chosenCycle.unavailable_reason, null);
+    const reviewRequest = { action: 'submit', request_id: randomUUID(), cycle_date: chosenCycle.cycle_date,
+      reason: 'Private disposable request reason' };
+    await post(memberReviewPath, reviewCookie, reviewRequest, 403, { Origin: 'https://other.example' });
+    const pending = await post(memberReviewPath, reviewCookie, reviewRequest, 200, origin);
+    assert.equal(pending.item.status, 'pending');
+    assert.equal(pending.quota.reserved, 1);
+    assert.deepEqual(await post(memberReviewPath, reviewCookie, reviewRequest, 200, origin), pending);
+    await getTaskData(staffReviewPath, reviewCookie, 403);
+    const staffReview = await getTaskData(staffReviewPath, dbModCookie);
+    assert.equal(staffReview.pending_count, 1);
+    assert.equal(staffReview.items[0].reason, reviewRequest.reason);
+    const blockedLegacyWrite = { member_id: reviewMember, action: 'proactive' };
+    assert.match((await post(legacyPassPath, reviewCookie, blockedLegacyWrite, 409, origin)).error, /reviewed request/i);
+    const approvedReview = await post(staffReviewPath, dbModCookie, {
+      action: 'approve', request_id: reviewRequest.request_id, expected_source_id: null,
+    }, 200, origin);
+    assert.equal(approvedReview.item.status, 'approved');
+    assert.equal(approvedReview.item.quota.used, 1);
+    assert.equal(approvedReview.item.quota.reserved, 0);
+    const privateHistory = await getTaskData(memberReviewPath + '?month=' + chosenCycle.cycle_date.slice(0, 7), reviewCookie);
+    assert.equal(privateHistory.items[0].status, 'approved');
+    assert.equal(privateHistory.items[0].reviewer_id, undefined);
+    assert.equal((await getTaskData(memberReviewPath + '?month=' + chosenCycle.cycle_date.slice(0, 7), regularCookie)).items.length, 0);
+    assert.equal(sql(`SELECT reason FROM public.nightly_strike_logs WHERE id = '${approvedReview.item.pass_source_id}'`), 'Approved Metastrike');
+
+    // A stored request can outlive its submission window and cross a local month boundary.
+    const makeAcceptedReview = (target, sourceId, cycleDate = '2026-11-12') => {
+      const id = randomUUID();
+      const cutoff = DateTime.fromISO(cycleDate + 'T23:10Z', { setZone: true });
+      sql(`INSERT INTO public.metastrike_requests(id,member_id,cycle_date,timezone,cutoff_at,reason,submitted_at,submitted_source_id)
+        VALUES ('${id}','${target}','${cycleDate}','UTC','${cutoff.toISO()}','Previously accepted request',
+          '${cutoff.plus({ hours: 1 }).toISO()}','${sourceId}');`);
+      return id;
+    };
+
+    const heldCycle = '2026-11-12';
+    const heldSource = sql(`SELECT id FROM public.nightly_strike_logs
+      WHERE target_member_id = '${assignedMember}' AND sleep_cycle_date = '${heldCycle}'`);
+    const heldRequest = makeAcceptedReview(assignedMember, heldSource, heldCycle);
+    const taskDetail = modTasks + '?punishment_id=' + assignedTaskId;
+    const heldTask = (await getTaskData(taskDetail, dbModCookie)).item;
+    assert.equal(heldTask.status, 'assigned');
+    assert.equal(heldTask.metastrike_hold, true);
+    assert.equal(heldTask.instructions, 'Keep the plan');
+    const completeHeld = { action: 'complete', punishment_id: assignedTaskId };
+    assert.match((await post(modTasks, dbModCookie, completeHeld, 409, origin)).error, /on hold/i);
+
+    const priorIssue = prior.plus({ days: 14, hours: 23, minutes: 10 });
+    const priorStrikeCycle = priorIssue.toISODate();
+    const priorSource = sql(`INSERT INTO public.nightly_strike_logs
+      (target_member_id, sleep_cycle_date, record_type, created_at, updated_at)
+      VALUES ('${reviewMember}', '${priorStrikeCycle}', 'strike', '${priorIssue.toISO()}', '${priorIssue.toISO()}')
+      RETURNING id`);
+    const priorRequest = makeAcceptedReview(reviewMember, priorSource, priorStrikeCycle);
+
+    const reviewSnapshot = () => sql(`SELECT jsonb_build_array(
+      (SELECT to_jsonb(r) FROM public.metastrike_requests r WHERE id = '${heldRequest}'),
+      (SELECT to_jsonb(r) FROM public.metastrike_requests r WHERE id = '${reviewRequest.request_id}'),
+      (SELECT to_jsonb(b) FROM public.strike_pass_months b WHERE member_id = '${reviewMember}'
+        AND month_start = '${chosenCycle.cycle_date.slice(0, 7)}-01'),
+      (SELECT to_jsonb(p) FROM public.punishments p WHERE id = '${assignedTaskId}')
+    )`);
+    const beforePause = reviewSnapshot();
+    sql(`UPDATE public.punishment_rollout SET metastrike_requests_open = false
+      WHERE singleton AND reviewed_metastrikes_required`);
+    assert.equal(reviewSnapshot(), beforePause);
+    assert.equal((await getTaskData(memberReviewPath, reviewCookie)).submissions_open, false);
+    assert.match((await post(memberReviewPath, reviewCookie, { ...reviewRequest, request_id: randomUUID() }, 409, origin)).error, /closed/i);
+    assert.equal((await post(memberReviewPath, reviewCookie, reviewRequest, 200, origin)).item.status, 'approved');
+    assert.equal((await getTaskData(taskDetail, dbModCookie)).item.metastrike_hold, true);
+    sql('UPDATE public.punishment_rollout SET screens_visible = false WHERE singleton');
+    assert.equal(reviewSnapshot(), beforePause);
+    const unusedLegacyWrite = { member_id: seedRace, action: 'proactive' };
+    assert.match((await post(legacyPassPath, taskMemberCookie, unusedLegacyWrite, 409, origin)).error, /reviewed request/i);
+    await getTaskData(modTasks, dbModCookie, 503);
+    assert.equal(sql(`SELECT activated_at = '${activation}'::timestamptz AND reviewed_metastrikes_required
+      FROM public.punishment_rollout WHERE singleton`), 't');
+    assert.equal(JSON.parse(sql(automatic(raceMember('Paused Metastrike Writer'), 18))).log.record_type, 'strike');
+    const pausedDispatch = await fetch(appOrigin + dispatcherPath, { headers: { Authorization: 'Bearer ' + cronSecret } });
+    const pausedDispatchResult = await pausedDispatch.json();
+    assert.equal(pausedDispatch.status, 200, JSON.stringify(pausedDispatchResult));
+    assert.deepEqual(pausedDispatchResult.details.errors, []);
+    assert.equal(pausedDispatchResult.strikeWriteFailures, 0);
+
+    const approveHeld = { action: 'approve', request_id: heldRequest, expected_source_id: heldSource };
+    const replaced = await post(staffReviewPath, dbModCookie, approveHeld, 200, origin);
+    assert.equal(replaced.item.status, 'approved');
+    assert.equal(replaced.item.quota.used, 1);
+    assert.equal(replaced.item.reviewer_id, modId);
+    assert.deepEqual((await post(staffReviewPath, dbModCookie, approveHeld, 200, origin)).item, replaced.item);
+    assert.equal(sql(`SELECT status, instructions FROM public.punishments WHERE id = '${assignedTaskId}'`),
+      'canceled|Keep the plan');
+    assert.equal(sql(`SELECT count(*) FROM public.punishment_actions WHERE punishment_id = '${assignedTaskId}' AND action = 'canceled'`), '1');
+    const calendar = await getTaskData('/api/members/strikes?month=2026-11', assignedCookie);
+    assert.deepEqual(calendar.entries.filter(entry => entry.cycle_date === heldCycle)
+      .map(entry => [entry.status, entry.counts]).sort(), [['protected', false], ['replaced', false]]);
+
+    const approvePrior = { action: 'approve', request_id: priorRequest, expected_source_id: priorSource };
+    const crossMonth = await post(staffReviewPath, dbModCookie, approvePrior, 200, origin);
+    assert.equal(crossMonth.item.quota.month, prior.toFormat('yyyy-MM'));
+    assert.equal(crossMonth.item.quota.used, 1);
+    assert.notEqual(crossMonth.projection.month, crossMonth.item.quota.month);
+    assert.deepEqual((await post(staffReviewPath, dbModCookie, approvePrior, 200, origin)).item, crossMonth.item);
+    assert.equal(sql(`SELECT pass_charged_month FROM public.nightly_strike_logs WHERE id = '${priorSource}'`), prior.toISODate());
+
+    assert.equal(sql('SELECT count(*) FROM public.recent_punishment_ledger_issues()'), '0');
+    sql('SELECT public.show_verified_november_punishments()');
+    sql('UPDATE public.punishment_rollout SET metastrike_requests_open = true WHERE singleton AND reviewed_metastrikes_required AND screens_visible');
+    assert.equal((await getTaskData(memberReviewPath, reviewCookie)).submissions_open, true);
+    assert.equal((await getTaskData(memberTasks, taskMemberCookie)).history[0].id, taskId);
+    console.log('Verified additive Metastrike upgrade, legacy balances, safe pause, continued strikes and decisions, and previous-month reconciliation.');
+
+    const decideReview = (id, source) =>
+      `public.decide_metastrike('${modId}','${discordAccounts['database-mod']}','${id}','approve','${source}')`;
+    const approvedRace = makeAcceptedReview(dispatchRace, issued.log.id);
+    const approvalSql = `SELECT ${decideReview(approvedRace, issued.log.id)}`;
+    const [winningReview, followingDispatcher] = await concurrentSql(approvalSql, automatic(dispatchRace, 12));
+    assert.equal(winningReview.item.status, 'approved');
+    assert.equal(followingDispatcher.reason, 'metastrike_active');
+    assert.equal(JSON.parse(sql(approvalSql)).item.pass_source_id, issued.log.id);
+    assert.equal(sql(`SELECT used FROM public.strike_pass_months WHERE member_id = '${dispatchRace}' AND month_start = '2026-11-01'`), '1');
+    assert.equal(sql(`SELECT count(*) FROM public.metastrike_requests WHERE id = '${approvedRace}' AND status = 'approved'`), '1');
+
+    const correctionRace = raceMember('Concurrent Metastrike Correction');
+    const correctionSource = JSON.parse(sql(automatic(correctionRace, 12))).log.id;
+    const correctedRequest = makeAcceptedReview(correctionRace, correctionSource);
+    const correctionFirst = `SELECT public.moderate_dated_strike('${modId}','${discordAccounts['database-mod']}',
+      '${correctionRace}', 'remove_strike', '2026-11-12', '${correctionSource}', 'Corrected evidence', '${randomUUID()}')`;
+    const staleReview = `CREATE FUNCTION pg_temp.try_metastrike_review() RETURNS jsonb LANGUAGE plpgsql AS $$
+      BEGIN RETURN ${decideReview(correctedRequest, correctionSource)};
+      EXCEPTION WHEN SQLSTATE 'PT409' THEN RETURN jsonb_build_object('conflict', true); END; $$;
+      SELECT pg_temp.try_metastrike_review()`;
+    const [, blockedReview] = await concurrentSql(correctionFirst, staleReview);
+    assert.equal(blockedReview.conflict, true);
+    assert.equal(sql(`SELECT status FROM public.metastrike_requests WHERE id = '${correctedRequest}'`), 'pending');
+    console.log('Verified reviewed Metastrike HTTP routes, the legacy write fence, and concurrent dispatch and correction in PostgreSQL.');
+  }
+
+  sql(readFileSync('supabase/migrations/20261202_roster_strike_permissions.sql', 'utf8'));
+  sql(readFileSync('supabase/migrations/20261203_staff_strikes_and_profile_history.sql', 'utf8'));
+  sql("NOTIFY pgrst, 'reload schema'");
+  await waitFor(async () => {
+    const { error } = await db.rpc('get_profile_strike_history', {
+      p_viewer_id: owner.id, p_viewer_discord_id: discordAccounts.owner,
+      p_member_id: owner.id, p_month: '2026-11-01',
+    });
+    if (error?.code === 'PGRST202') return false;
+    assert.equal(error, null);
+    return true;
+  }, 10_000, () => 'PostgREST did not load the shared profile strike history RPC');
+  const peerModId = sql(`SELECT id FROM public.members WHERE discord_id = '${discordAccounts['second-mod']}'`);
+  const strikeReview = memberId => '/api/mod?view=strike_month&month=2026-11&member_id=' + memberId;
+  const rosterStrike = {
+    action: 'add_strike', cycle_date: '2026-11-10', reason: 'Verified disposable staff fixture',
+  };
+  const ownerStrike = await post('/api/mod', ownerCookie, {
+    ...rosterStrike, member_id: owner.id, request_id: randomUUID(),
+  }, 200, origin);
+  const ownerReview = await getTaskData(strikeReview(owner.id), dbModCookie);
+  assert.ok(ownerReview.verified_strikes.some(strike => strike.source_id === ownerStrike.correction_id));
+  const profilePath = '/api/members/strikes?view=profile&month=2026-11&memberId=' + owner.id;
+  const profileHistory = await getTaskData(profilePath, regularCookie);
+  assert.ok(profileHistory.entries.some(entry => entry.cycle_date === rosterStrike.cycle_date
+    && entry.record_type === 'strike' && entry.source_type === 'moderator' && entry.status === 'counted'));
+  assert.doesNotMatch(JSON.stringify(profileHistory), /source_id|replacement_until|Verified disposable staff fixture/);
+  await getTaskData(profilePath, '', 401);
+  await post('/api/mod', dbModCookie, {
+    ...rosterStrike, action: 'remove_strike', member_id: owner.id, source_id: ownerStrike.correction_id, request_id: randomUUID(),
+  }, 200, origin);
+  await getTaskData(strikeReview(modId), dbModCookie, 403);
+  await post('/api/mod', dbModCookie, { ...rosterStrike, member_id: modId, request_id: randomUUID() }, 403, origin);
+
+  const reciprocalStrike = (actorId, account, targetId) => `SELECT public.moderate_dated_strike(
+    '${actorId}', '${discordAccounts[account]}', '${targetId}', 'add_strike', '${rosterStrike.cycle_date}',
+    NULL, 'Concurrent staff correction', '${randomUUID()}')`;
+  const [peerStrike, moderatorStrike] = await concurrentSql(
+    reciprocalStrike(modId, 'database-mod', peerModId), reciprocalStrike(peerModId, 'second-mod', modId));
+  for (const [cookie, memberId, added] of [[dbModCookie, peerModId, peerStrike], [secondModCookie, modId, moderatorStrike]]) {
+    await post('/api/mod', cookie, {
+      ...rosterStrike, action: 'remove_strike', member_id: memberId, source_id: added.correction_id, request_id: randomUUID(),
+    }, 200, origin);
+  }
+  const promotionId = '00000000-0000-4000-8000-000000000001';
+  const promotionDiscordId = '100000000000004012';
+  assert.ok(promotionId < modId);
+  sql(`INSERT INTO public.members(id, discord_id, discord_username, journal_url, bedtime_local, timezone)
+    VALUES ('${promotionId}', '${promotionDiscordId}', 'Concurrent Strike Promotion',
+      'https://discord.com/channels/123/456', '23:00', 'UTC')`);
+  const promoteDuringCorrection = `SELECT to_jsonb(public.set_moderator('${owner.id}', '${discordAccounts.owner}',
+    '${promotionId}', 'member', 'moderator'))`;
+  // The correction must wait on the lower-ID target without first locking its actor.
+  const lockActorBeforePromotionCommits = `DO $$ BEGIN
+    PERFORM FROM public.members WHERE id = '${modId}' FOR NO KEY UPDATE;
+  END $$;`;
+  const [promotedDuringCorrection, correctedDuringPromotion] = await concurrentSql(
+    promoteDuringCorrection, reciprocalStrike(modId, 'database-mod', promotionId), lockActorBeforePromotionCommits);
+  assert.equal(promotedDuringCorrection, 'moderator');
+  assert.equal(correctedDuringPromotion.strikes_used, 1);
+  console.log('Verified Owner self-correction, Moderator self-denial, reciprocal corrections and a concurrent promotion.');
+
+  sql(readFileSync('supabase/migrations/20261204_punishment_deadlines.sql', 'utf8'));
+  await waitFor(async () => {
+    const { error } = await db.rpc('moderate_punishment', {
+      p_actor_id: modId, p_actor_discord_id: discordAccounts['database-mod'],
+      p_id: null, p_action: 'assign', p_title: null, p_instructions: null,
+      p_cycle: null, p_source: null, p_reason: null, p_request_id: null, p_due_at: null,
+    });
+    if (error?.code === 'PGRST202') return false;
+    // A null ID cannot match a task. PT404 confirms the new overload ran without writing.
+    assert.equal(error?.code, 'PT404', JSON.stringify(error));
+    return true;
+  }, 10_000, () => 'PostgREST did not load the deadline-aware moderate_punishment overload');
+  const deadlineMember = raceMember('Deadline Smoke Fox');
+  for (const day of ['11', '12', '13']) {
+    await post('/api/mod', dbModCookie, {
+      ...rosterStrike, cycle_date: '2026-11-' + day, member_id: deadlineMember, request_id: randomUUID(),
+    }, 200, origin);
+  }
+  const deadlineTask = sql(`SELECT id FROM public.punishments WHERE member_id = '${deadlineMember}'`);
+  const dueAt = DateTime.utc().plus({ days: 7 }).startOf('second');
+  const assignedWithDeadline = await post(modTasks, dbModCookie, {
+    action: 'assign', punishment_id: deadlineTask, title: 'Journal check-in', due_at: dueAt.toISO(),
+  }, 200, origin);
+  assert.equal(DateTime.fromISO(assignedWithDeadline.item.due_at).toMillis(), dueAt.toMillis());
+  const extendedDueAt = dueAt.plus({ days: 2 });
+  const extendedDeadline = await post(modTasks, dbModCookie, {
+    action: 'edit', punishment_id: deadlineTask, title: 'Journal check-in', due_at: extendedDueAt.toISO(),
+  }, 200, origin);
+  assert.equal(DateTime.fromISO(extendedDeadline.item.due_at).toMillis(), extendedDueAt.toMillis());
+  const deadlineDone = await post(modTasks, dbModCookie, {
+    action: 'complete', punishment_id: deadlineTask,
+  }, 200, origin);
+  assert.equal(deadlineDone.item.due_at, extendedDeadline.item.due_at);
+  assert.equal(deadlineDone.item.status, 'completed');
+  console.log('Verified assignment, deadline extension and completion through the PostgREST task API.');
+
+  const recovery = readFileSync('supabase/recover_moderation_owner.sql', 'utf8')
+    .replace('owner_id constant uuid := NULL;', `owner_id constant uuid := '${owner.id}';`)
+    .replace('old_discord_id constant text := NULL;', `old_discord_id constant text := '${discordAccounts.owner}';`)
+    .replace('new_discord_id constant text := NULL;', `new_discord_id constant text := '${discordAccounts['recovered-owner']}';`);
+  sql(recovery);
+  const recoveredOwner = () => sql("SELECT id, discord_id, is_active, updated_at FROM public.members WHERE role = 'owner'");
+  const recoveryResult = recoveredOwner();
+  assert.ok(recoveryResult.startsWith(`${owner.id}|${discordAccounts['recovered-owner']}|t|`));
+  sql(recovery);
+  assert.equal(recoveredOwner(), recoveryResult);
+  const revokeAfterRecovery = { action: 'set_moderator', member_id: newcomer.id, expected_role: 'moderator', new_role: 'member' };
+  await post('/api/mod', ownerCookie, revokeAfterRecovery, 403, origin);
+  const recoveredCookie = await signIn('recovered-owner', owner.id, true, 'owner');
+  await post('/api/mod', recoveredCookie, revokeAfterRecovery, 200, origin);
+  console.log('Verified the operator recovery preserves the sole Owner profile, invalidates the old session and accepts the recovered identity.');
 
 } finally {
   app?.kill();

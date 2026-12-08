@@ -1,3 +1,5 @@
+import type { StaffActor } from '@/lib/auth';
+import { staffIdentity } from '@/lib/moderation';
 import { DateTime } from 'luxon';
 import {
   supabaseAdmin,
@@ -50,10 +52,13 @@ export function clearInMemoryStrikeStore(): void {
   memoryStore.memberCounts.clear();
 }
 
-/** Omit obsolete voting data from member-facing logs. */
+/** Omit internal data from member-facing logs. */
 export function activeStrikeLog(log?: NightlyStrikeLog | null): ActiveNightlyStrikeLog | null {
   if (!log || log.record_type === 'pending_vote') return null;
-  const { voter_ids: _legacyVoters, record_type, ...active } = log;
+  const {
+    voter_ids: _legacyVoters, legacy_strike_charge_month: _chargeMonth, pass_charged_month: _passChargeMonth,
+    record_type, ...active
+  } = log;
   return { ...active, record_type };
 }
 
@@ -841,28 +846,33 @@ export async function deleteNightlyStrikeLog(
  * and rechecks both the nightly record and monthly allowance before writing. */
 async function applyNightlyStrike(
   member: Member, cycleDate: string, previousType: StrikeRecordType | null,
-  type: 'strike' | 'metastrike' | 'clear', reason: string, nowUtc: DateTime, moderator?: string
+  type: 'strike' | 'metastrike' | 'clear', reason: string, nowUtc: DateTime, moderator?: StaffActor
 ): Promise<{
   success: boolean; strikeIssued: boolean; log?: NightlyStrikeLog;
-  strikesUsed?: number; metastrikesUsed?: number; cycleStrikesUsed?: number; reason?: string; error?: string;
+  strikesUsed?: number; metastrikesUsed?: number; cycleStrikesUsed?: number; reason?: string; error?: string; status?: number;
+  databaseCode?: string;
 }> {
   const localNow = nowUtc.setZone(toValidLuxonZone(member.timezone));
   const bedtime = type === 'strike'
     ? getNightScheduleDateTime(member, DateTime.fromISO(cycleDate, { zone: localNow.zoneName! })).bedtimeDateTime
     : null;
-  const { data, error } = await supabaseAdmin.rpc('apply_nightly_strike', {
+  const args = {
     p_member_id: member.id, p_cycle: cycleDate, p_previous_type: previousType,
     p_type: type, p_reason: reason, p_now: nowUtc.toISO(),
     p_month: localNow.toFormat('yyyy-MM'), p_month_start: localNow.startOf('month').toUTC().toISO(),
     p_strike_cutoff: bedtime?.plus({ minutes: 10 }).toISO() ?? null,
     p_replacement_until: bedtime ? getNextScheduledBedtimeAfter(member, bedtime).toISO() : null,
-    p_moderator: moderator ?? null,
     p_schedule_revision: member.strike_schedule_revision ?? null,
-  });
+  };
+  const { data, error } = moderator
+    ? await supabaseAdmin.rpc('moderate_nightly_strike', { ...args, ...staffIdentity(moderator) })
+    : await supabaseAdmin.rpc('apply_nightly_strike', { ...args, p_moderator: null });
   if (error || !data) {
     return {
       success: false,
       strikeIssued: false,
+      status: moderationErrorStatus(error),
+      databaseCode: error?.code,
       reason: error?.code === 'PT409' ? 'stale_strike_cycle_month' : undefined,
       error: error?.message || 'Missing strike transaction result.',
     };
@@ -904,6 +914,7 @@ export async function issueAutomaticBedtimeStrike(
   cycleStrikesUsed?: number;
   reason?: string;
   error?: string;
+  databaseCode?: string;
 }> {
   const cycleDate = sleepCycleDate || getSleepCycleDate(member, nowUtc);
 
@@ -992,7 +1003,7 @@ export async function useProactiveMetastrike(
   reason: string,
   sleepCycleDate?: string,
   nowUtc = DateTime.utc(),
-  moderator?: string
+  moderator?: StaffActor
 ): Promise<{
   success: boolean;
   log?: NightlyStrikeLog;
@@ -1000,6 +1011,7 @@ export async function useProactiveMetastrike(
   strikesUsed?: number;
   reason?: string;
   error?: string;
+  status?: number;
 }> {
   const cycleDate = sleepCycleDate || getSleepCycleDate(member, nowUtc);
   const existingLog = await getNightlyStrikeLog(member.id, cycleDate, { requireFresh: isSupabaseConfigured });
@@ -1029,7 +1041,7 @@ export async function useProactiveMetastrike(
     // The API distinguishes a proactive pass from a conversion by this response shape.
     return {
       success: result.success, log: result.log, metastrikesUsed: result.metastrikesUsed,
-      reason: result.reason, error: result.error,
+      reason: result.reason, error: result.error, status: result.status,
     };
   }
 
@@ -1088,7 +1100,7 @@ export async function convertStrikeToMetastrike(
   reason: string,
   sleepCycleDate?: string,
   nowUtc = DateTime.utc(),
-  moderator?: string
+  moderator?: StaffActor
 ): Promise<{
   success: boolean;
   log?: NightlyStrikeLog;
@@ -1096,6 +1108,7 @@ export async function convertStrikeToMetastrike(
   metastrikesUsed?: number;
   reason?: string;
   error?: string;
+  status?: number;
 }> {
   let cycleDate = sleepCycleDate;
   if (!cycleDate) {
@@ -1152,49 +1165,50 @@ export async function convertStrikeToMetastrike(
   return { success: true, log: saved, strikesUsed: newStrikesUsed, metastrikesUsed: newMetastrikesUsed };
 }
 
-/** Record moderator corrections through the same transaction as nightly strikes. */
-export async function modAdjustStrikes(
+function moderationErrorStatus(error: { code?: string } | null): number | undefined {
+  return error?.code && /^PT(400|403|404|409)$/.test(error.code) ? Number(error.code.slice(2)) : undefined;
+}
+
+/** Adjust the pass balance through the existing locked strike projection. */
+export async function modAdjustPasses(
   memberId: string,
-  strikes: number | null,
-  passes: number | null,
+  passes: number,
   relative: boolean,
-  actor: string
-): Promise<{ success: true; strikesUsed: number; metastrikesUsed: number } | { success: false; error: string }> {
+  actor: StaffActor
+): Promise<{ success: true; strikesUsed: number; metastrikesUsed: number } | { success: false; error: string; status?: number }> {
   if (!isSupabaseConfigured) {
     const member = getInMemoryMember(memberId) || { id: memberId } as Member;
     const counts = await resolveMemberStrikeCounts(member);
-    const strikesUsed = relative ? Math.max(0, counts.strikes_used + (strikes ?? 0)) : (strikes ?? counts.strikes_used);
-    const metastrikesUsed = relative
-      ? Math.max(0, Math.min(3, counts.metastrikes_used + (passes ?? 0)))
-      : (passes ?? counts.metastrikes_used);
+    const strikesUsed = counts.strikes_used;
+    const metastrikesUsed = relative ? Math.max(0, Math.min(3, counts.metastrikes_used + passes)) : passes;
     await updateMemberStrikeCounts(memberId, strikesUsed, metastrikesUsed, counts.strike_cycle_month);
     return { success: true, strikesUsed, metastrikesUsed };
   }
 
-  const { data, error } = await supabaseAdmin.rpc('adjust_member_strikes', {
-    p_member_id: memberId, p_strikes: strikes, p_passes: passes, p_relative: relative,
-    p_actor: actor, p_reason: 'Moderator count correction',
+  const { data, error } = await supabaseAdmin.rpc('moderate_strike_counts', {
+    ...staffIdentity(actor), p_member_id: memberId, p_strikes: null, p_passes: passes, p_relative: relative,
   });
-  if (error || !data) return { success: false, error: error?.message || 'Could not update strike counts.' };
+  if (error || !data) return { success: false, error: error?.message || 'Could not update the Metastrike balance.', status: moderationErrorStatus(error) };
   return { success: true, strikesUsed: data.strikesUsed, metastrikesUsed: data.metastrikesUsed };
 }
 
 /**
- * Moderator action to clear an accidental strike or metastrike log and adjust counts.
+ * Reverse an existing Metastrike and credit the month that was charged.
  *
  * @param memberId - Target member ID
  * @param sleepCycleDate - Sleep cycle date string ('YYYY-MM-DD')
  * @returns Result object with success flag and optional error message
  */
-export async function modClearStrikeLog(
+export async function modClearMetastrikeLog(
   memberId: string,
   sleepCycleDate: string,
-  moderator: string
-): Promise<{ success: boolean; error?: string }> {
+  moderator: StaffActor
+): Promise<{ success: boolean; cleared?: boolean; error?: string; status?: number }> {
   try {
     const existingLog = await getNightlyStrikeLog(memberId, sleepCycleDate, { requireFresh: isSupabaseConfigured });
-    if (!existingLog) {
-      return { success: true };
+    if (!existingLog) return { success: true, cleared: false };
+    if (existingLog.record_type !== 'metastrike') {
+      return { success: false, status: 409, error: 'Use Review strikes to remove a dated strike.' };
     }
 
     const { data: rawMember } = await getMemberByIdSafe(memberId);
@@ -1202,18 +1216,16 @@ export async function modClearStrikeLog(
     if (isSupabaseConfigured) {
       if (!rawMember) return { success: false, error: 'Member not found.' };
       const result = await applyNightlyStrike(rawMember, sleepCycleDate, existingLog.record_type, 'clear',
-        'Moderator cleared nightly record', DateTime.utc(), moderator);
+        'Moderator cleared nightly Metastrike', DateTime.utc(), moderator);
       if (result.success) memoryStore.logs.delete(getStrikeLogKey(memberId, sleepCycleDate));
-      return { success: result.success, error: result.error };
+      return { success: result.success, cleared: result.success, error: result.error, status: result.status };
     }
 
     const counts = await resolveMemberStrikeCounts(rawMember || { id: memberId } as Member);
-    await updateMemberStrikeCounts(memberId,
-      counts.strikes_used - Number(existingLog.record_type === 'strike'),
-      counts.metastrikes_used - Number(existingLog.record_type === 'metastrike'),
-      counts.strike_cycle_month);
+    await updateMemberStrikeCounts(memberId, counts.strikes_used,
+      counts.metastrikes_used - 1, counts.strike_cycle_month);
     await deleteNightlyStrikeLog(memberId, sleepCycleDate);
-    return { success: true };
+    return { success: true, cleared: true };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Unknown error';
     return { success: false, error: msg };

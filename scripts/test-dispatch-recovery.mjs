@@ -4,7 +4,6 @@ import { DateTime } from 'luxon';
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://unit.invalid';
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-only';
 process.env.DISCORD_COMMUNITY_WEBHOOK_URL = 'disabled';
-process.env.MOD_SECRET_PASSCODE = 'dispatcher-fixture-mod';
 const { fetchAllRows, supabaseAdmin } = await import('../src/lib/db.ts');
 const { Settings } = await import('../src/lib/sleepEngine.ts');
 const { acquireCronLock, clearAllCronLocks, executeNotificationDispatcher, getCronLock, recordCronLockDeliveredSub } = await import('../src/lib/cronDispatcher.ts');
@@ -189,15 +188,28 @@ let rpcCalls = 0;
 applyStrike = async params => {
   assert.equal(params.p_cycle, '2026-11-19');
   rpcCalls++;
-  return rpcCalls === 1 ? { error: { message: 'write interrupted' } }
+  return rpcCalls === 1 ? { error: { message: 'private write details', code: '57014' } }
     : { data: { log: { record_type: 'strike' }, strikesUsed: 1 } };
 };
-const missed = await run('2026-11-20T15:00Z');
-assert.match(missed.details.errors[0], /write interrupted/);
+const strikeFailureLogs = [];
+const originalConsoleError = console.error;
+let missed;
+try {
+  console.error = (...args) => strikeFailureLogs.push(args);
+  missed = await run('2026-11-20T15:00Z');
+} finally {
+  console.error = originalConsoleError;
+}
+assert.equal(missed.strikeWriteFailures, 1);
+assert.equal(missed.details.errors[0], 'Automatic strike write failed.');
+assert.deepEqual(strikeFailureLogs, [['[dispatcher] Automatic strike write failed', { databaseCode: '57014' }]]);
+assert.doesNotMatch(JSON.stringify(missed.details.errors), /private write details/);
 assert.ok(!tables.notification_logs.some(row => row.notification_type === 'AUTO_BEDTIME_STRIKE'));
 clearAllCronLocks();
 tables.cron_locks.at(-1).expires_at = '2026-01-01T00:00:00Z';
-assert.equal((await run('2026-11-20T15:05Z')).autoStrikesDispatched, 1);
+const retriedStrike = await run('2026-11-20T15:05Z');
+assert.equal(retriedStrike.autoStrikesDispatched, 1);
+assert.equal(retriedStrike.strikeWriteFailures, 0);
 assert.equal((await run('2026-11-20T15:10Z')).autoStrikesDispatched, 0);
 assert.equal(rpcCalls, 2);
 
@@ -573,7 +585,8 @@ assert.deepEqual(bedtimeStage().metadata.delivered_sub_ids, ['replacement-receip
 // Roster loading and alert resumption both isolate a failed monthly rollover.
 const badRollover = { ...primary, strike_cycle_month: '2026-11' };
 const goodRollover = { ...otherWindDown, strike_cycle_month: '2026-12' };
-tables.members = [badRollover, goodRollover];
+const staffProfile = { ...goodRollover, role: 'moderator', discord_id: '234567895678' };
+tables.members = [badRollover, staffProfile];
 tables.notification_logs = tables.members.map(member => ({
   member_id: member.id, notification_type: 'BEDTIME_HIT', local_date: '2026-12-01',
 }));
@@ -596,7 +609,7 @@ assert.equal(rosterMembers[0].strikes_used, undefined);
 assert.equal(rosterMembers[0].metastrikes_count, undefined);
 assert.equal(rosterMembers[1].strike_counts_unavailable, false);
 const modRoster = await getModRoster(new Request('http://localhost/api/mod', {
-  headers: { 'x-mod-passcode': process.env.MOD_SECRET_PASSCODE },
+  headers: { Cookie: 'zcatchers_session=' + createSessionToken({ memberId: staffProfile.id, discordId: staffProfile.discord_id }) },
 }));
 assert.equal(modRoster.status, 200);
 const modMembers = (await modRoster.json()).members;
