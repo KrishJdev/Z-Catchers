@@ -1,18 +1,282 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-11-22T01:46:35+05:30
-> **Active working branch:** `krish` at review fix commit `1285e58`.
+> **Last Updated:** 2026-12-08T15:43:10.2760746Z
+> **Current release:** Vercel serves `main` at `9795e26da5b0f75c33886f2495a6caa8dcbf3a42` from [PR #143](https://github.com/KrishJdev/Z-Catchers/pull/143). The deployed source was audited separately from local `krish` at `ffff740ebbcb7058482fbc996ea58fdbbce27763`.
+> **Privilege audit verification:** Local `tsc --noEmit --incremental false` passed on the deployed source. The first `npm run test:unit` run passed 52 of 58 suites while dependencies were still installing. All six remaining suites passed after installation on Node.js 22. The focused Owner, live-role, and sleep-history suites also passed on Node.js 22. The release's GitHub checks passed TypeScript, build, all 58 unit suites in one run, and the disposable Supabase dispatcher smoke.
+> **Active working branch:** Local `krish` at `ffff740ebbcb7058482fbc996ea58fdbbce27763`. It is four commits ahead of and 72 behind `origin/krish`. The audit used an isolated archive of deployed `main`.
+> **Latest feature verification:** Hosted `npx tsc --noEmit`, production build, and `npm run test:unit` passed for [PR #132 at `1f42207`](https://github.com/KrishJdev/Z-Catchers/actions/runs/46438225970). The [Supabase dispatcher smoke test](https://github.com/KrishJdev/Z-Catchers/actions/runs/46438225790) passed.
+> **Release candidate verification:** The `dev` Vercel status passed. The [release PR checks](https://github.com/KrishJdev/Z-Catchers/pull/133/checks) were still running when the open PR was verified.
 > **Target Integration Branch:** `dev`  
 > **Production Branch:** `main`  
 > **Phase 6 implementation commit:** `51ef311` on `krish`, based on the [verified Phase 5 dev merge](https://github.com/KrishJdev/Z-Catchers/actions/runs/44910696705).
 > **Phase 6 review fix:** `2682c1c` on `krish`.
 > **Merged Integration Pull Requests:** [#14 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/14), [#16 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/16), [#17 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/17), [#18 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/18), [#19 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/19), [#21 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/21), [#23 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/23), [#25 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/25), [#27 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/27), [#44 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/44), [#49 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/49), [#51 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/51), [#53 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/53), [#54 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/54), [#55 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/55), [#56 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/56), [#57 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/57), [#58 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/58), [#60 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/60), [#72 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/72), [#73 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/73), [#74 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/74), [#75 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/75), [#77 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/77), [#78 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/78), [#80 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/80), [#82 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/82), [#84 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/84), [#85 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/85), [#86 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/86), [#87 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/87), [#89 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/89), [#90 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/90), [#91 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/91), [#92 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/92), [#93 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/93)  
-> **Active integration:** Moderation Phase 0 [PR #105](https://github.com/KrishJdev/Z-Catchers/pull/105) targets `dev` from `krish`. Punishments Phase 6 [PR #103](https://github.com/KrishJdev/Z-Catchers/pull/103) merged at `33f2be5`.
+> **Active integration:** Moderation Phases 0–4 merged into `dev`, ending with [PR #109](https://github.com/KrishJdev/Z-Catchers/pull/109). The `dev` → `main` release merged in [PR #110](https://github.com/KrishJdev/Z-Catchers/pull/110). Punishments Phase 6 [PR #103](https://github.com/KrishJdev/Z-Catchers/pull/103) merged at `33f2be5`.
 > **Merged Production Release Pull Requests:** [#15 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/15), [#20 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/20), [#22 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/22), [#24 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/24), [#26 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/26), [#28 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/28), [#50 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/50), [#52 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/52), [#59 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/59), [#61 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/61), [#76 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/76), [#79 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/79), [#81 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/81), [#83 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/83)  
 > **Punishments production release:** [PR #104](https://github.com/KrishJdev/Z-Catchers/pull/104) merged into `main` at `e72f3f6` on November 21, 2026.
-> **Build Status:** `npx tsc --noEmit` and all 51 `npm run test:unit` suites passed after the Phase 0 review fix. The original Phase 0 production build passed.
+> **Notification timing plan verification:** `npx tsc --noEmit --incremental false` and all 51 `npm run test:unit` suites passed on local `krish` at `ffff740`.
+> **Prior release verification:** Local `npx tsc --noEmit` and all 55 `npm run test:unit` suites passed on the release tree. The release build, unit suites, Vercel preview and disposable Supabase smoke passed. [PR #120 checks](https://github.com/KrishJdev/Z-Catchers/pull/120/checks)
 
 ---
+
+## December 8 — Privilege and accountability implementation plan
+
+- Revised [PRIVILEGE_HARDENING_PLAN.md](PRIVILEGE_HARDENING_PLAN.md) and updated this handoff on `krish` at `ffff740`. The audit baseline remains main `9795e26` and dev `4aab5cd`. Refresh them before implementation.
+- Combined the eight planned phases into five. The plan retains environment isolation, race-safe schedules, peer accountability, revocable sessions, verified admission, privacy, database grants and audits, and production release verification.
+- The Owner can use explicit staff actions on their own Metastrike requests, punishments, dated strikes, schedules, and sleep records. Ordinary schedule submissions retain the cooldown, and the Owner's account protections remain in force. Moderators retain peer and Owner accountability and can activate or deactivate Member accounts only. Owner-imposed admission blocks, Moderator role assignment, and permanent deletion remain Owner-only.
+- This update covers the plan and handoff. Verification covers the revised matrix, phase order, document links, and referenced test scripts. The privilege audit verification above remains the latest application test evidence.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Revised implementation plan | DONE | Use the five-phase sequence, target matrix, migration order and exit checks in the plan. |
+| Environment isolation and rollout baseline | TODO | Start Phase 0 from current `origin/dev` on `codex/privilege-0-environment-isolation`. Inventory Vercel, Supabase and dispatcher credentials and rehearse separation with synthetic accounts. |
+| Schedule safety and accountability | TODO | In Phase 1, guard schedule writes and align queue reads and transactional writes for Owner self-actions and Moderator peer accountability. Preserve the existing Owner task ID and history. |
+| Member activation and deactivation | TODO | In Phase 2, ship Member-only Moderator controls with current-role checks, session revocation, and preservation of Owner-imposed admission blocks. |
+
+## December 8 — Production privilege audit
+
+- Completed the production review. The [hardening plan](PRIVILEGE_HARDENING_PLAN.md) records the agreed permissions, remediation phases, and release checks.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Production privilege audit | DONE | Use the five-phase hardening plan to track remediation and production signoff. |
+
+## December 1 - Local worktree cleanup audit
+
+- Checked the 22 linked worktrees shown in Explorer against their working status, ignored files, commit ancestry, and local reflogs. Eighteen can be removed with git worktree remove. Their checked-out commits are on GitHub, including the clean community bedtime actions checkout for open PR #141. The clean worktrees showed only generated build output and dependencies as ignored files.
+- Preserve the uncommitted HANDOFF.md edits in bedtime countdown and PR 137 review. The dev to main release worktree is clean, but its local branch codex/dev-to-main-release-handoff preserves four unpublished handoff commits through e89d98c. Keep that branch or back up those commits before deleting the branch. The moderation 1 worktree has an older commit, 425eefd, visible only in its worktree reflog. Give that commit a durable ref before removing the worktree if its exact history is needed.
+- Local krish is at ffff740ebbcb7058482fbc996ea58fdbbce27763. npx tsc --noEmit --incremental false passed. npm run test:unit passed 50 of 51 suites. scripts/test-strikes-system.mjs failed three moderator override assertions, which reproduced in isolation.
+- Updated HANDOFF.md. The audit removed no worktrees or branches.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Worktree cleanup audit | DONE | Use git worktree remove for selected clean folders, preserve the two pending handoff edits and the detached historical commit first, and retain the local release handoff branch. |
+| Local strike unit verification | TODO | Investigate the moderator override failures in scripts/test-strikes-system.mjs, including its use of the current date alongside November fixtures. |
+
+## December 1 - Strike rollover, Metastrike holds, and pardon plan
+
+- Inspected release source at `origin/main` commit `4c0d28c` and checked production Supabase with read-only queries. On December 1 at 12:17 a.m. IST, all nine members already in December had zero strikes. Seven members were still in November in their own time zones. All 16 monthly counts matched verified sleep-cycle records and dated corrections. One November 30 strike was recorded after its member entered December and remained attributed to November.
+- Production showed 17 open November punishments. Eight were pending, four awaited assignment, and five were assigned. All eight held tasks were waiting on the Metastrike submission window, with no matching submitted request against their verified strikes. An open task stays visible after the month resets.
+- Verified local `krish` at `ffff740ebbcb7058482fbc996ea58fdbbce27763` with `npx tsc --noEmit --incremental false` and all 51 suites in `npm run test:unit`. Updated `HANDOFF.md` only.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| December strike rollover | DONE | If a current-month count still appears wrong after local midnight, capture the member and screen and compare the displayed count with the ledger. |
+| Metastrike hold explanation | DONE | Pending tasks become assignable when enough strikes can no longer be excused. Approval can remove the punishment if the count falls below its threshold. |
+| Pardon action for open punishments | TODO | Add Pardon to the Punishments tab for pending, awaiting assignment, and assigned tasks, including held tasks. Require confirmation and a reason. Keep existing punishment target permissions and enforce them under the database lock. Record actor, timestamp, and reason in a retry-safe transition to Pardoned. Remove the task from open counts, show Pardoned in private history, and keep the underlying strikes and any Metastrike request independent. Update reconciliation and ledger audits so a pardoned threshold stays closed. Cover authorization, repeat submission, concurrent updates, rollover, and reconciliation in the punishment API and screen suites. |
+
+## November 30 - Notification timing production release
+
+- Opened [PR #140](https://github.com/KrishJdev/Z-Catchers/pull/140) from `dev` into `main` for the 10-minute bedtime grace and manual nag timing changes. Updated this local handoff.
+- Apply [20261206_manual_nag_cooldown.sql](https://github.com/KrishJdev/Z-Catchers/blob/eb2b75fc0277a32f1586d3a20b2e547b2ac2ae54/supabase/migrations/20261206_manual_nag_cooldown.sql) to production Supabase before merging. After deployment, verify a manual reminder on a subscribed device and a repeat attempt across bedtime.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Notification timing integration | DONE | PRs #138 and #139 merged into `dev`. |
+| Production release PR | IN PROGRESS | Review checks and confirm the migration before merging PR #140. |
+| Production migration and device verification | TODO | Confirm migration application and verify the released nag behavior. |
+
+## November 30 - Notification timing plan
+
+- Created [NOTIFICATION_TIMING_PLAN.md](NOTIFICATION_TIMING_PLAN.md) and updated HANDOFF.md on local krish at ffff740. The plan follows the dev implementation at 294f1a2.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Two-phase notification plan | DONE | Use the timing examples and boundary checks in the plan. |
+| Grace and strike alignment | DONE | Merged into `dev` in PR #138. |
+| Manual nags and cooldown | DONE | Merged into `dev` in PR #139. |
+
+## November 30 - Notification feature inventory
+
+- Reviewed the notification flows from GitHub main at `05e991b` while the local working branch remained `krish` at `ffff740`. Confirmed scheduled wind-down, bedtime, community nag, and strike alerts, manual bedtime and wake-up nags, journal assists, Sleep Shield, device controls, app badging, and configured Discord posts. The Starred filter applies to the roster. Updated `HANDOFF.md` only.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Notification feature inventory | DONE | No implementation follow-up for this inventory. |
+
+## November 30 - Quick check-in countdown wording
+
+- Confirmed that the quick check-in bar shows the current Awake status and a countdown to scheduled bedtime. Checking in via I’m in bed records the sleep state. Updated HANDOFF.md for this explanation.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Quick check-in wording review | DONE | If a copy change is requested, label the countdown Bedtime in the quick check-in bar and verify the pinned action bar unit suite. |
+
+## November 30 - Early bedtime production release PR #133
+
+- Compared `main` and `dev` before opening the release. GitHub reported two commits unique to `dev` and 19 unique to `main`. There were no open pull requests at that point.
+- Opened [PR #133](https://github.com/KrishJdev/Z-Catchers/pull/133) from `dev` to `main`. GitHub reported the PR open and mergeable. The release includes a six-hour early bedtime check-in window across both action surfaces and the sleep-cycle logic, with boundary regression coverage.
+- Updated the local `HANDOFF.md` only.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Six-hour early bedtime check-in integration | DONE | PR #132 is merged into `dev`. |
+| Production promotion | IN PROGRESS | Review the PR #133 checks before any merge. After deployment, verify that the pinned action bar and member card offer check-in at the six-hour boundary. |
+
+## November 27 - Moderator identity production release PR #130
+
+- Opened [PR #130](https://github.com/KrishJdev/Z-Catchers/pull/130) from `dev` to `main` after confirming PR #129 was integrated. GitHub reports the release PR open and mergeable.
+- Updated local `HANDOFF.md`. The release contains the moderator drawer username changes and requires no migration. Production Metastrike intake is already open.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Moderator identity integration | DONE | PR #129 is merged into `dev`. |
+| Production promotion | IN PROGRESS | Review PR #130 checks and merge through the normal release flow. After deployment, verify Discord usernames distinguish same-name profiles in the moderator punishment queue. |
+
+## November 27 - Reviewed Metastrike intake and moderator identities
+
+- Opened production Metastrike intake at `2026-11-27T10:18:44Z` with review required. Both flags read true. The November and rolling punishment ledger audits returned zero issues. Three scheduled dispatches on each side of activation returned HTTP 200 with no errors or strike-write failures.
+- Verified that the production request-list RPC reports open for a linked member and that the Owner queue RPC is readable. No live test submission was made. The Owner submission exception still requires operator review.
+- Added Discord handles to Approvals, Roster, Punishments, and Metastrikes using the authorized roster and exact member IDs. Profiles with missing handles keep showing their display name.
+- Changed `src/components/ModDrawer.tsx`, `ModerationMemberName.tsx`, `ModeratorMetastrikeQueue.tsx`, `ModeratorPunishmentQueue.tsx`, `PunishmentList.tsx`, `RosterRoleAction.tsx`, `src/lib/metastrikeScreens.ts`, `scripts/test-moderation-drawer.mjs`, `scripts/test-punishment-screens.mjs`, and `HANDOFF.md`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Production Metastrike intake | DONE | Confirm the first real request appears in Mod Panel > Metastrikes and is reviewable. |
+| Moderator Discord usernames | DONE | [PR #129](https://github.com/KrishJdev/Z-Catchers/pull/129) merged into `dev`. Production promotion is tracked in PR #130. |
+
+
+## November 26 - Production release PR #128
+
+- Opened [PR #128](https://github.com/KrishJdev/Z-Catchers/pull/128) from dev at 75a038a9cf3b584e53b30a6fd009b46bfca7ef69 into main at a0cb0f9dbc495903591a30de598dc9f0976fca86. GitHub reported the PR open and mergeable. The release includes the four UI phases, punishment deadlines, and the monthly rollover fix.
+- Confirmed the hosted dev type check, production build, and unit tests passed. The Supabase dispatcher and Chromium calendar checks passed on the final Phase 4 tree. Release PR checks had started when the PR was verified.
+- Updated the local HANDOFF.md only. Before merging, verify the [release PR checks](https://github.com/KrishJdev/Z-Catchers/pull/128/checks), compare the production rollout flags with the pre-migration baseline, and finish the signed-in and installed PWA smoke checks. After deployment, verify the production member and moderator flows and scheduled dispatch.
+
+
+## November 26 - Local dev preview for release checks
+
+- Matched 207 files including all application files against the GitHub tree for `dev` at `75a038a9cf3b584e53b30a6fd009b46bfca7ef69`. Prepared the isolated snapshot `.worktrees/dev-local-yL3uys` with the existing ignored environment configuration. The release config points to the production Supabase project. The remote copy of the handoff was outside the runtime snapshot. Updated the root `HANDOFF.md`.
+- Local TypeScript passed on the dev snapshot. Hosted TypeScript, build, and unit results are recorded above. Next.js reported ready on port 3010, but Brave timed out on localhost and 127.0.0.1. A direct loopback probe failed with EACCES in the managed terminal. Port 3000 opened HoldMeToIt in Brave. Stopped the failed preview attempts.
+- Local preview verification is TODO. Use normal Windows PowerShell to start the prepared snapshot on port 3010, then verify the login screen and signed-in target flows. Use a controlled account for writes. Installed device checks are still TODO.
+
+
+## November 26 - Production migration instructions
+
+- Operator reported all five schema checks returned true after applying `20261204_punishment_deadlines.sql`. Production migration and schema readback are DONE based on the operator report. Post-migration rollout-flag comparison is TODO. Expect the saved activation timestamp and flag values true, false, false in the listed order. If either reviewed Metastrike switch now reads true, pause the release and inspect the rollout state before making changes.
+
+- Operator supplied the rollout readback. `activated_at` is `2026-11-25 10:18:26.287602+00`, `screens_visible` is true, and `reviewed_metastrikes_required` and `metastrike_requests_open` are false. Use these values for the post-migration comparison. This was the preflight flag reference.
+
+- Operator preflight returned both staff migration markers present and all three deadline markers absent. The pending production migration is `20261204_punishment_deadlines.sql`. These were the pre-migration schema results.
+
+- Provided SQL Editor steps for the production operator. Check the project and restore point, capture the rollout flags, and use the installed column, view, and RPC signatures to identify pending work when CLI migration history is unavailable.
+- Verified the read-only catalog query in disposable PostgreSQL with the migration history table absent, both release migrations absent, staff migration markers present, and both phases present. The rollout flag readback stayed identical. Application verification remains the hosted result recorded above.
+- Apply any pending prerequisite first, then `20261203_staff_strikes_and_profile_history.sql` if absent and `20261204_punishment_deadlines.sql` if absent. If a migration's markers are mixed, reconcile its live definitions before applying anything. Rerun the query and confirm the flags match the preflight. The migration instructions are DONE. Updated `HANDOFF.md` only.
+
+
+## November 26 - Dev to main release readiness
+
+- All four UI phases and the punishment deadline and Metastrike rollover changes are merged to `dev` in PRs #123–#127. GitHub reports 33 commits on the dev side and 17 on the main side. The current main tree matches the merge base exactly, so the main-side history adds no file changes to reconcile. No open PR targets `main`.
+- The exact dev push passed hosted TypeScript, the build, unit tests and the Vercel preview check. The final Phase 4 head has the same tree and passed [disposable Supabase dispatcher integration](https://github.com/KrishJdev/Z-Catchers/actions/runs/45859348018) and [Chromium interaction checks](https://github.com/KrishJdev/Z-Catchers/actions/runs/45860071429). The old PR #123 repeated-time thread is outdated and the current source retains future Luxon offset candidates.
+- The production Supabase migration state and installed iOS and Android PWA checks remain unverified. `20261204_punishment_deadlines.sql` is the only new migration in the branch comparison. The previous release handoff still lacks production readback for `20261203_staff_strikes_and_profile_history.sql`.
+- Updated `HANDOFF.md` only. Verified the production checkpoint `checkpoint/pre-ui-overhaul-main-2026-11-26` at the current main commit.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Integrated release candidate and hosted CI | DONE | Use the verified dev commit as the release PR head if it is still current. |
+| Production migration and schema readback | DONE | Operator applied `20261204_punishment_deadlines.sql` and reported all five catalog markers present. |
+| Production rollout flag readback | TODO | Compare the four values against the preflight baseline before merging. |
+| Installed PWA verification | TODO | In the dev preview, verify safe areas, resume, wake-time keyboard behavior and sheet dismissal on installed iOS and Android. |
+| Promotion to main | IN PROGRESS | [PR #128](https://github.com/KrishJdev/Z-Catchers/pull/128) is open. Verify its checks, compare rollout flags, and finish the device checks before merging. Smoke-test owner and member flows and scheduled dispatch after deployment. |
+
+
+## November 26 - Phase 4 CodeRabbit follow-up
+
+- Applied the review findings to [PR #127](https://github.com/KrishJdev/Z-Catchers/pull/127). Profiles opened by ID load the target's calendar month and authoritative sleep status. Explicit navigation survives late responses. The sleep engine supplies the local date and month.
+- The selected-night inspector takes focus after a delayed read and clears pending focus on tab changes and close. Wake saves refresh the month currently on screen, and a failed refresh offers a history-only retry. Calendar controls meet the 44 px touch target at 320 px. Account settings shows both pending times when available.
+- Updated `src/components/SleepCalendarModal.tsx`, `src/components/MyScheduleModal.tsx`, `src/app/api/members/sleep-history/route.ts`, and `src/lib/sleepEngine.ts`. Extended `scripts/test-member-profile-and-overflow-fix.mjs`, `scripts/test-profile-and-schedule-tab.mjs`, and `scripts/test-sleep-history-and-wakeup.mjs`. Updated the local `HANDOFF.md`.
+- Local `npx tsc --noEmit --incremental false` and focused suites passed. Hosted TypeScript, the build, and all 56 `npm run test:unit` suites passed. [CI](https://github.com/KrishJdev/Z-Catchers/actions/runs/45859347858)
+- Chromium verified 320 px controls in touch and desktop modes, late timezone resolution, explicit month selection, delayed focus, focus cancellation, history-only retry, and month changes during saves. [Browser verification](https://github.com/KrishJdev/Z-Catchers/actions/runs/45860071429)
+- Dispatcher integration passed with disposable Supabase, HTTP, and push fixtures. [Dispatcher integration](https://github.com/KrishJdev/Z-Catchers/actions/runs/45859348018)
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Phase 4 review fixes | DONE | Review commit `e660287` in PR #127. |
+| Phase 4 release checks | TODO | Verify the installed PWA interactions listed in the Phase 4 release handoff before production rollout. |
+
+## November 26 - UI/UX Phase 4 profiles and My Sleep
+
+- Added a compact member identity header with live local time, sleep status, Open journal, and the star action. My Sleep starts with the resolved Tonight schedule and has Calendar, Schedule, and Punishments views.
+- Moved the month selector above the dates and the selected-night inspector directly below the grid on phones and beside it from 1024 px. Date selection brings focus to the inspector. Sleep, strike, Metastrike, today, and selection markers have distinct accessible states. The private request opens on the selected cycle and recorded history retains its own retry.
+- Added the account identity and pending schedule status to Account settings. Clarified the monthly progress, open assignments with deadlines, and completed history in Punishments.
+- Updated `src/components/SleepCalendarModal.tsx`, `MyScheduleModal.tsx`, `StrikeHistory.tsx`, `PunishmentList.tsx`, and `Header.tsx`. Extended `scripts/test-member-profile-and-overflow-fix.mjs`, `test-profile-and-schedule-tab.mjs`, `test-private-strike-history.mjs`, `test-punishment-screens.mjs`, `test-sleep-history-and-wakeup.mjs`, `test-logout-flow.mjs`, and `test-ui-normalization-and-button-wrapping.mjs`. Updated `DESIGN_SYSTEM.md` and `HANDOFF.md`.
+- Local `npx tsc --noEmit --incremental false` and the focused screen suites passed. Local `npm run test:unit` passed 54 of 56 suites, with the two existing loopback database fixtures returning HTTP 503. Hosted CI passed `npx tsc --noEmit`, `npm run build`, and all 56 `npm run test:unit` suites. [Hosted CI](https://github.com/KrishJdev/Z-Catchers/actions/runs/45856210656)
+- Seeded Chromium passed at 360, 390, 430, 768, 1024, and 1440 px. It covered roster entry points and the Mod drawer, keyboard focus, journal and star controls, shared and private history, month navigation and read retries, wake edit recovery, Metastrike date selection, pending schedule status, and an open punishment earned the previous month. [Browser run](https://github.com/KrishJdev/Z-Catchers/actions/runs/45857434712) · [390 px and 1440 px screenshots](https://github.com/KrishJdev/Z-Catchers/actions/runs/45857434712/artifacts/15136760974)
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Phase 4 profiles and My Sleep | DONE | Review [PR #127](https://github.com/KrishJdev/Z-Catchers/pull/127) into `dev`. |
+| Installed PWA checks and release review | TODO | In the preview, verify safe areas, resume, the wake-time keyboard, and sheet close on installed iOS and Android. Then follow the existing `dev` to `main` release flow. |
+
+## November 26 - Pre-overhaul rollback checkpoints
+
+- Created and verified two GitHub checkpoint branches before the UI overhaul merge. `checkpoint/pre-ui-overhaul-dev-2026-11-26` points to `2d270611128342aa22fc463e540ce2a0ddfd3d67`. `checkpoint/pre-ui-overhaul-main-2026-11-26` points to `a0cb0f9dbc495903591a30de598dc9f0976fca86`.
+- After creation, GitHub reported matching tips on `dev` and `main` and confirmed [PR #124](https://github.com/KrishJdev/Z-Catchers/pull/124) was still open. The only local file updated was `HANDOFF.md`. Local checkout was `krish` at `ffff740`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Pre-overhaul checkpoints for `dev` and `main` | DONE | Keep both `checkpoint/pre-ui-overhaul-*` branches during merged-branch cleanup. Compare against the relevant checkpoint if a rollback is needed. |
+| UI/UX Phase 1 integration | TODO | Review and merge [PR #124](https://github.com/KrishJdev/Z-Catchers/pull/124), then start the member card phase from the updated `dev`. |
+
+## November 26 - UI/UX Phase 1 implementation
+
+- Implemented the roster intro, All / Starred filter, four bucket disclosures, shared phone footer, and desktop check-in panel in [PR #124](https://github.com/KrishJdev/Z-Catchers/pull/124).
+- Fixed disclosure restoration after the hosted fixture reproduced a lost preference on immediate reload. The toggle now writes the preference directly.
+- The 390 px seeded fixture moved the first overdue card approximately 120 px higher. The 1440 px comparison and the 390 px screenshots are in the [browser artifact](https://github.com/KrishJdev/Z-Catchers/actions/runs/45814203912/artifacts/15114965771).
+- Updated `src/app/page.tsx`, `src/app/globals.css`, `src/components/StatusBucket.tsx`, `src/components/Header.tsx`, `src/components/BottomNav.tsx`, and `src/components/PinnedSelfActionBar.tsx`. Extended the pinned action, bucket folding, mobile touch, and PWA phone robustness suites. Included the UI/UX plan and updated `DESIGN_SYSTEM.md` and `HANDOFF.md`.
+- Local TypeScript and targeted tests passed. The full local run passed 54 of 56 on both the baseline and feature checkouts. Two HTTP fixtures returned 503. GitHub CI passed TypeScript, the production build, and all 56 unit suites on the updated Phase 1 implementation. [CI](https://github.com/KrishJdev/Z-Catchers/actions/runs/45813387332)
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Phase 1 roster dashboard and navigation implementation | DONE | Review [PR #124](https://github.com/KrishJdev/Z-Catchers/pull/124). |
+| Phase 1 hosted verification | DONE | Chromium passed at 360, 390, 430, 768, 1024, and 1440 px. It covered overflow, simulated safe-area clearance, reload persistence, check-in, wake and undo, manual wake error and retry while resizing, active navigation, and cached roster retry. [Browser checks](https://github.com/KrishJdev/Z-Catchers/actions/runs/45814203912) |
+| Installed PWA verification | TODO | Verify safe areas, resume, keyboard, and sheet close behavior on installed iOS and Android before the combined release. |
+| Phase 2 member cards | TODO | After Phase 1 merges, use `codex/ui-2-member-cards` from current `origin/dev` and apply Phase 2's card action hierarchy. |
+
+## November 26 — Branch maintenance
+
+- Fast-forwarded GitHub `krish` from `82104ed` to `2d27061` and verified it matches `dev`. Deleted `codex/punishment-deadlines` on GitHub before the request switched to CLI only. Verified that the eight remaining GitHub feature branch tips are ancestors of `dev`.
+- The CLI could not connect to GitHub. The local `.git` directory rejected writes, and the local feature branches are checked out in linked worktrees. The four unpublished commits on local `krish` and existing working edits are preserved. Updated only `HANDOFF.md`.
+- Retried with the saved `KrishJdev` GitHub CLI account. Both `github.com` and `api.github.com` failed DNS lookup, so the CLI could not validate the login or delete branches. Verified on GitHub that eight merged feature branches remain and `krish` still matches `dev` at `2d27061`. Local HEAD and the recorded application checks are unchanged.
+- DNS diagnosis in the managed terminal resolved `localhost`, failed for `github.com`, `api.github.com`, and `microsoft.com`, and returned `Access is denied` from `Resolve-DnsName`. GitHub still reports eight feature branches and matching `krish` and `dev`. Use a CLI session with outbound network access before retrying the cleanup.
+- The operator verified `github.com` resolves in regular Windows PowerShell. Rechecked that all eight GitHub feature tips are ancestors of `dev`. The CLI cleanup can run from regular PowerShell using the saved GitHub CLI account and an atomic deletion push guarded against changes to the verified branch tips.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| GitHub `krish` sync | DONE | Verified `krish` and `dev` at `2d27061`. |
+| GitHub merged feature branch cleanup | IN PROGRESS | With GitHub CLI access, fetch current refs and reverify the eight remaining feature branch tips against `origin/dev` before deleting them. Exclude `dev`, `main`, and `krish`. |
+| Local branch sync and cleanup | TODO | With a writable `.git` directory, preserve the dirty worktree and four unpublished commits, integrate current `origin/dev`, then detach merged feature worktrees at their existing commits before deleting their branch refs. |
+
+
+## November 26 · Mobile PWA and desktop visual review
+
+- Reviewed the live signed-in roster, member profile, My Sleep, account settings, and moderator roster at 390 px phone width and at desktop widths. Cross-checked the newer UI source on `origin/dev` at `24a2e54`. Phone checks used a browser viewport. Standalone iOS and Android installs were outside this review.
+- Prioritized a shorter roster header, compact state-specific cards, and a single fixed check-in and navigation area. The staff roster needs a compact searchable list with a focused member detail view. My Sleep and member profiles need clearer identity, shorter tabs, and a calendar visible earlier.
+- Updated `HANDOFF.md` only. The audit used read-only production views.
+- Created [the phased UI/UX implementation plan](UI_UX_IMPLEMENTATION_PLAN.md) and updated `HANDOFF.md`. Each phase has its own branch from current `origin/dev`, a separate PR into `dev`, and phone and desktop acceptance checks. Application checks above are from the preceding review.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Mobile PWA and desktop visual review | DONE | Prioritized changes to the roster, cards, moderator drawer, profiles, and My Sleep. |
+| Phased UI/UX plan | DONE | [Workflow and acceptance checks](UI_UX_IMPLEMENTATION_PLAN.md) |
+| Phase 1 · Roster dashboard and navigation | DONE | Implementation and review are tracked in [PR #124](https://github.com/KrishJdev/Z-Catchers/pull/124). |
+| Phase 2 · Member cards | TODO | Start `codex/ui-2-member-cards` after Phase 1 merges. Define the time, status, and action hierarchy for each card state. |
+| Phase 3 · Moderator drawer | TODO | Start `codex/ui-3-moderator-drawer` after Phase 2 merges. Create the compact staff roster, member detail, and approval comparison. |
+| Phase 4 · Profiles and My Sleep | TODO | Start `codex/ui-4-profiles-my-sleep` after Phase 3 merges. Give member profiles, calendars, and account settings distinct layouts. |
+
+## Release PR #122
+
+- Opened [PR #122](https://github.com/KrishJdev/Z-Catchers/pull/122) from `dev` at `24a2e54` into `main` at `e910312`. It promotes the roster strike edits and shared profile calendars from PR #121. GitHub reports the branches are mergeable.
+- The source PR passed TypeScript, all 55 unit suites, the production build, the desktop and mobile browser fixtures, and the disposable Supabase smoke test. Release checks were queued when the PR opened. [Release checks](https://github.com/KrishJdev/Z-Catchers/pull/122/checks)
+- Updated this local `HANDOFF.md` to record the release PR.
+- Confirmed `20261203_staff_strikes_and_profile_history.sql` is the only new migration in PR #122. Verified the operator's before-and-after readback in disposable PostgreSQL. The production SQL Editor run and readback are pending. The last recorded live state has Punishments active and visible and both reviewed Metastrike switches off.
+
+| Milestone | Status | Evidence |
+| --- | --- | --- |
+| Roster strike edits and shared calendars in `dev` | DONE | PR #121 merged at `24a2e54`. |
+| Release PR and hosted verification | IN PROGRESS | PR #122 is open and release checks have started. |
+| Production migration and deployment verification | TODO | Verify the recovery point, apply pending migrations through `20261203_staff_strikes_and_profile_history.sql` before deployment, compare rollout flags, and verify the staff and member flows. |
+
+Follow the release checklist for migration order and controlled Owner, Moderator, and Member checks. [Strike editing and shared calendars release](https://github.com/KrishJdev/Z-Catchers/blob/dev/PUNISHMENTS_RELEASE_CHECKLIST.md#release-strike-editing-and-shared-calendars)
 
 ## 1. Executive Summary & Project Purpose
 
@@ -70,6 +334,73 @@ Per repository protocol established in `AGENT_RULES.md` and commit history:
 
 ## 4. Comprehensive Task Changelog
 
+### November 25 · Restore punishments before PR #121
+
+- The operator confirmed Punishments works. A read-only production check verified `screens_visible = true` with the existing activation timestamp and eight November tasks awaiting assignment. Both reviewed Metastrike switches are still off.
+- [PR #121](https://github.com/KrishJdev/Z-Catchers/pull/121) at `417e5ab` is clean and mergeable into `dev`. Hosted build, Vercel preview and disposable Supabase checks passed. CodeRabbit posted open findings, including a legacy counter month issue in the inactive path and a stale roster count after overlapping saves. A production release needs the app migration and review follow-up. Updated `HANDOFF.md`.
+- The operator reported clean Cron and scheduled HTTP results. A read-only check still shows eight November tasks awaiting assignment and screens closed. Once the two ledger audits return zero rows, run `show_verified_november_punishments()` and verify the staff queue and member view. Updated `HANDOFF.md`.
+- Provided the read-only scheduled dispatcher check for the Supabase SQL Editor. Correlate three consecutive `zcatchers-dispatch` runs with Vercel requests and the pg_net HTTP responses. Require HTTP 200, `success: true`, empty `details.errors` and `strikeWriteFailures: 0`. Operator results and the visibility switch remain pending. Updated `HANDOFF.md`.
+- The operator completed the seed batch. Read-only production checks show 16 November Metastrike balance archives for 16 profiles, eight November tasks awaiting assignment, and eight earned actions. Screens remain closed. The November and rolling audits and live dispatcher verification are the next operator checks before using the visibility function. Updated `HANDOFF.md`.
+- Prepared a pasteable batch from the 16 operator-supplied seed statements, with a separate PostgreSQL transaction per profile. The first seed can be retried. The operator still needs to run the batch and verify both ledger audits and scheduled dispatch before opening screens. Updated `HANDOFF.md`.
+- The first per-profile seed succeeded. A read-only production check showed one November punishment task, one November pass archive and 16 total profiles. Run the other 15 seed statements individually before the ledger audits. Updated `HANDOFF.md`.
+- The operator activated the production ledger at `2026-11-25T10:18:26.287602Z`. A read-only confirmation found screens closed, zero November punishment tasks, zero November pass archives, and 16 member profiles. Seed one profile per transaction, check the November and rolling audits and dispatcher, and open the screens through the verified visibility function. Updated `HANDOFF.md`.
+- Krish chose to skip the backup for this production cutover. The next step is the read-only November preview in the production Supabase SQL Editor, alongside migration and dispatcher verification. The Data API preview returned SQLSTATE `57014` again, and the ledger remains inactive with screens closed. PR #121 is still open and mergeable. Recorded this decision and read-only verification in `HANDOFF.md`.
+- Rechecked the production database for the existing release at `e910312`. The ledger has no activation timestamp, both punishment screens and reviewed Metastrike intake are closed, and the punishment, action and November pass archive tables have zero matching rows.
+- Confirmed [PR #121](https://github.com/KrishJdev/Z-Catchers/pull/121) is open into `dev`. The existing production release supports the [November cutover](https://github.com/KrishJdev/Z-Catchers/blob/e910312c4da6e2e6ba23c30be59804dcb6e317e6/PUNISHMENTS_RELEASE_CHECKLIST.md#apply-and-preview) before that PR merges.
+- The next production step is verifying the restore point, installed migrations and Cron target, then saving the fresh SQL Editor preview and completing the dry run. Activation, per-member seeding, ledger audit, dispatcher verification and visibility remain pending. Production checks were read-only. Recorded this in `HANDOFF.md`. The header retains the verified checks for the current application commit.
+
+### November 25 · Production punishments and profile calendar follow-up
+
+- Confirmed PR #120 merged at `e910312`. Vercel reported a completed deployment for that commit, and the live site bundle contains the updated roster review and points to the checked Supabase project.
+- Read-only production checks found `activated_at = NULL`, `screens_visible = false`, zero punishment tasks and actions, zero November pass archive rows, and both reviewed Metastrike switches off. The November preview through the Data API still returned SQLSTATE `57014`. The operator preview, restore point, exact installed migration inventory, and live dispatcher checks still need verification.
+- The Punishments tab and the roster correction RPCs call the same visibility guard. The roster already has dated corrections for the Owner and Moderators in the released code. The visible plus and minus buttons adjust Metastrikes. Other profiles receive nightly status colors from sleep history, while the detailed month history is restricted to My Sleep by both the client and API.
+- Recorded the diagnosis and implementation plan in `HANDOFF.md`. Production checks were read-only.
+
+### November punishments and reviewed Metastrikes release
+
+- Opened [PR #120](https://github.com/KrishJdev/Z-Catchers/pull/120) from `dev` at `8825238` into `main` at `3c0d55a`. The simulated merge was conflict-free and produced the `dev` tree. GitHub reported it mergeable. The [release build](https://github.com/KrishJdev/Z-Catchers/actions/runs/45347663527), Vercel preview and [Supabase smoke](https://github.com/KrishJdev/Z-Catchers/actions/runs/45347663557) passed.
+- Added the pre-merge requirements to the PR. The last recorded production preflight found no backups or point-in-time recovery window and an empty migration-history table. The latest recorded rollout read showed activation unset and punishment screens hidden. The installed phone PWA check is still open.
+- Verified the five ordered migration files against PR #120 and documented the operator preflight, migration-history reconciliation, and post-migration flag checks. The production migration status and restore point still need operator confirmation.
+- The operator's SQL Editor screenshot shows that the migration-history table is absent and that the rollout table and November preview routine exist. The live-role lookup is outside the visible columns. Provided a read-only catalog check for the live-role prerequisite and the five release migration markers.
+- The follow-up catalog result shows the `20261127` marker present and all five release markers absent. Once the operator confirms a restorable backup, the first pending file is `20261128_punishment_diagnostics.sql`. Provided the post-apply function and rollout-state check. Migration execution remains open.
+- Provided the `20261129_staff_strike_corrections.sql` application and catalog checks, conditional on successful diagnostics verification. The operator has yet to report the post-apply result.
+- Provided the `20261130_private_strike_history.sql` application and catalog checks for the history table, member read function, and capture trigger. Production application remains for the operator to verify.
+- Provided the `20261201_reviewed_metastrikes.sql` application and catalog checks for the request table, member and staff functions, and both disabled review switches. The operator has yet to report the post-apply result.
+- Provided the final `20261202_roster_strike_permissions.sql` application and verification of both changed routines and all four rollout fields. After the operator confirms the result, refresh the November preview and run the dispatcher dry run with the rollout still closed.
+- Rechecked [PR #120](https://github.com/KrishJdev/Z-Catchers/pull/120) at `8825238` into `3c0d55a`. GitHub reports a clean merge and passing build, Vercel, and disposable Supabase checks. Production restore point, final schema check, refreshed preview, authenticated dispatcher dry run, and installed-phone preview still need operator confirmation before the release.
+- Explained the final migration readback and the November preview fields, including dated evidence, earned thresholds, and the distinction between expected tasks and stored task records. The latest operator results are still pending.
+- The operator reported that the release is ready to merge. Rechecked PR #120 as open and clean at the tested `8825238` head and `3c0d55a` base. Build, Vercel preview, and disposable Supabase smoke checks passed. The production merge is the next release action.
+- Updated `HANDOFF.md` with the PR, verification, and production steps.
+
+### Production punishment incident
+
+- Confirmed the live Supabase rollout has `activated_at = NULL`, hidden screens, zero tasks, zero task actions and zero November pass archives. Verified that the public site's deployed bundle uses the checked database and that four recent dispatcher-shaped responses returned HTTP 200 with zero reported errors. The legacy strike writer is still active.
+- Counted 27 dated November nightly strikes. Six members showing three strikes and one showing two have three dated strikes each. The expected starting backfill is seven tasks. One other profile shows two strikes with one dated source. The full Data API preview returned SQLSTATE `57014`. The operator preview, deadline and pass-balance verification remain open.
+- Added [PUNISHMENTS_FIX_PLAN.md](PUNISHMENTS_FIX_PLAN.md) in `ef0e6e1` and updated `HANDOFF.md`. The production investigation used read-only queries. The next step is the canonical operator preview and dated discrepancy review before activation, seeding, audit and the checked visibility switch. The follow-up work covers error states, member-month staff corrections, and ongoing reconciliation checks.
+- Expanded [PUNISHMENTS_FIX_PLAN.md](PUNISHMENTS_FIX_PLAN.md#3-add-strike-history-to-the-my-sleep-calendar) in `fcbfe14` and updated `HANDOFF.md`. The plan adds private strike history to My Sleep, with markers on the relevant sleep-cycle date, separate issuance timestamps, and the history of replacements and removals. The plan includes legacy data, access control and test coverage.
+- Expanded [PUNISHMENTS_FIX_PLAN.md](PUNISHMENTS_FIX_PLAN.md#4-replace-instant-metastrikes-with-dated-requests) in `d177ab2` and updated `HANDOFF.md`. The Metastrike plan proposes three cycles back and ahead, a required reason, a Mod Drawer review queue, reservations in the selected month's quota, and atomic strike replacement and punishment reconciliation on approval. It covers pending-request holds, audit history, role restrictions and retirement of instant application.
+- Added [PUNISHMENTS_IMPLEMENTATION_PLAN.md](PUNISHMENTS_IMPLEMENTATION_PLAN.md) and linked it from `PUNISHMENTS_FIX_PLAN.md` in `ffff740`. Updated `AGENTS.md` and `AGENT_RULES.md` to require one feature branch and one PR into `dev` for each phase. The new plan covers recovery, audit and errors, dated corrections, strike history, Metastrike transactions, review screens and release. Verified the plan links and anchors and updated `HANDOFF.md`.
+
+### Moderation production readiness and Owner identity
+
+- Confirmed all five moderation phases are on `dev`. Phase 4 CI, preview and disposable Supabase smoke passed, and the PR records an isolated installed Edge PWA upgrade rehearsal. [Post-merge CI](https://github.com/KrishJdev/Z-Catchers/actions/runs/45028586376) passed on `27f2323`. A simulated `dev` → `main` merge produced the same tree as `dev` without conflicts.
+- Confirmed the private prepared bootstrap uses the member UUID and Discord ID from the verified operator record and an empty moderator carryover list. The bootstrap grants the existing linked profile the sole Owner role. Production bootstrap and live sign-in still need cutover verification.
+- Updated `HANDOFF.md` with the release and Owner status.
+- Rechecked the manual cutover steps for opening the release PR. Confirm Vercel can block legacy staff access on the public production domain and direct deployment URLs before running the bootstrap. Vercel's [All Deployments protection](https://vercel.com/changelog/protect-production-deployments-for-free-on-every-plan) can cover the full site during the change. Use the same verified Discord account for the live Owner check.
+- Opened [release PR #110](https://github.com/KrishJdev/Z-Catchers/pull/110) from `dev` at `27f2323` to `main` at `e72f3f6`. GitHub reported a clean merge, release CI and Supabase smoke were queued, and auto-merge was disabled. Updated `HANDOFF.md`. The previously recorded verification applies to the same code commits.
+- Rechecked PR #110 and laid out the operator steps from backup through live verification. Release CI and Supabase smoke were running, so production preparation starts with confirming the target project, recovery point and migration state. Updated `HANDOFF.md`.
+- Krish reported completing production preparation (step 1). PR #110's release build and Supabase smoke passed. Provided instructions to apply only `20261126_moderation_owner_and_roles.sql` and verify the live roster. Application of this migration, legacy write isolation, and the Owner bootstrap remain unconfirmed. Updated `HANDOFF.md`.
+- Krish reported the production roster loads after step 2. Provided step 3 instructions to protect legacy deployment URLs and save the pending queue snapshot. Legacy isolation and the snapshot still need operator confirmation before the private Owner bootstrap. Updated `HANDOFF.md`.
+- The production queue query showed two pending requests. The operator still needs to save the full values privately and confirm legacy URLs are protected. Verified the prepared private bootstrap is available and provided the post-bootstrap Owner and Moderator checks. Updated `HANDOFF.md`.
+- The operator's screenshot showed the result of the moderator count query, which was zero. The active Owner row and its identity still require verification. Provided the standalone Owner query and updated `HANDOFF.md`.
+- A follow-up screenshot showed an Owner row. Verified the visible member UUID matches the private bootstrap. The screenshot did not show the full Discord ID or active status, so the operator must confirm both before applying `20261127_moderation_live_roles.sql`. Updated `HANDOFF.md`.
+- Provided the read-only post-migration queue query and comparison instructions. The second migration and the result of the queue comparison still need operator confirmation before merging PR #110. Updated `HANDOFF.md`.
+- The operator reported the post-migration pending queue matches the saved snapshot. GitHub reports PR #110 is open and mergeable with successful build, Supabase smoke and Vercel checks. The next step is the production merge while protection remains enabled, followed by verification of the new production deployment and Owner access. Updated `HANDOFF.md`.
+- Verified PR #110 merged to `main` at `3c0d55a`. The operator confirmed the production Mod Panel shows the Owner badge, two approvals and the roster. Public-domain reopening with legacy URLs gated, the live moderator and PWA checks, legacy variable cleanup, and the next scheduled dispatcher HTTP 200 remain to be confirmed. Updated `HANDOFF.md`.
+- Reviewed the Vercel variable screenshots against the released tree. `MOD_DISCORD_IDS` is the only visible retired variable. `MOD_SECRET_PASSCODE` can also be removed wherever present. The other pictured variables are used by the app. Variable removal remains for the operator to confirm. Updated `HANDOFF.md`.
+- Deleted the four local and GitHub moderation feature branches after verifying their commits are reachable from `dev` and `main`. Preserved the worktree directories and existing `krish` edits. The documentation changes are in commit `1605891` on `codex/post-release-cleanup` and [PR #111](https://github.com/KrishJdev/Z-Catchers/pull/111). Removed `MODERATION_PLAN.md`, `PUNISHMENTS_PLAN.md` and `PUNISHMENTS_BASELINE.md` in that checkout, updated the specs and contributor guidance, and kept both recovery checklists. TypeScript and all 53 unit suites passed in the cleanup checkout. Updated `HANDOFF.md`.
+- [PR #111](https://github.com/KrishJdev/Z-Catchers/pull/111) passed hosted CI, Vercel and CodeRabbit, then merged into `dev` at `dbed9ed`. Deleted the temporary cleanup branch locally and on GitHub. Verified `dev` retains both recovery checklists and that only `dev`, `krish` and `main` remain as branches locally and remotely. Existing `krish` edits and worktree directories were preserved. Updated `HANDOFF.md`.
+
 ### Moderation Phase 0 · [PR #105](https://github.com/KrishJdev/Z-Catchers/pull/105) review fix
 
 - Applied [CodeRabbit’s review](https://github.com/KrishJdev/Z-Catchers/pull/105#discussion_r4654737671) to `PROJECT_SPEC.md`. The endpoint description now records the linked-profile cooldown path, the current shared-passcode override and its retirement at the role-only cutover.
@@ -82,12 +413,33 @@ Per repository protocol established in `AGENT_RULES.md` and commit history:
 - Updated `AGENTS.md`, `AGENT_RULES.md`, `PROJECT_SPEC.md`, `BACKEND_TZ_PWA_SPEC.md`, `DESIGN_SYSTEM.md` and `HANDOFF.md` for the rollout branch workflow and explicit staff schedule actions. Phase 0 changes documentation only.
 - Local type check, all 51 unit suites and production build passed. The Phase 0 PR targets `dev` from `krish`.
 
+### Merged Punishments branch cleanup
+
+- Deleted `codex/punishments-0-baseline`, `codex/punishments-1-discord-auth`, `codex/punishments-2-strike-ledger`, and `codex/punishments-3-task-apis` locally and on GitHub after verifying the tips were included in `origin/dev` and `origin/main` through PRs #97–#100. Verified that `main`, `dev`, and `krish` are the only remaining branches in both locations.
+- Detached the four clean linked worktrees at their existing commits and kept their directories and files in place. Updated `HANDOFF.md`.
+- Next step is [Moderation Phase 0](MODERATION_PLAN.md#phase-0--confirm-the-owner-and-inventory-current-access). Verify the owner and current moderators, then inventory live passcode callers and deployments with production database access.
+
+### Passcode-free owner and moderator plan
+
+- Created [`MODERATION_PLAN.md`](MODERATION_PLAN.md) with the Member, Moderator and Owner permissions, owner-only moderator assignment in the existing roster, passcode removal and the phased rollout.
+- Updated `HANDOFF.md` to replace the broader role proposal and track the simplified implementation. Planning is done. Implementation remains pending.
+- Updated `MODERATION_PLAN.md` and `HANDOFF.md` to require a fresh feature branch and pull request into `krish` for each phase. The complete change goes through `dev` and `main` after all five phase branches are integrated.
+
+### Punishments documentation cleanup
+
+- Removed `PUNISHMENTS_PLAN.md` and the pre-implementation `PUNISHMENTS_BASELINE.md`. Both are available in Git history. The current product, backend, and design specifications describe the implemented behavior.
+- Updated `README.md` to link the [cutover and recovery checklist](PUNISHMENTS_RELEASE_CHECKLIST.md) and point to the Discord setup. Updated `PROJECT_SPEC.md` and `BACKEND_TZ_PWA_SPEC.md` to remove retired member PIN guidance.
+- Updated `HANDOFF.md` with the release merge and removed superseded rollout instructions, duplicate backlog entries, and the copied legacy migration SQL.
+
+### Punishments production release PR
+
+- [PR #104](https://github.com/KrishJdev/Z-Catchers/pull/104) released the merged `dev` commit `33f2be5` to `main` at `e72f3f6`. The description covers the seven phase PRs, verification, migration order, activation, and recovery. Build and Supabase smoke checks passed on the PR.
+
 ### Punishments Phase 6 · Cutover verification and recovery
 
 - Added an operator-only audit for mismatched ledger thresholds, replacement windows, missing earned actions, and missing November pass archives. The visibility function takes the rollout lock and verifies November before opening screens. Completed records remain valid history after a strike correction. Both functions exclude public, authenticated, and service-role execution.
 - Added `supabase/migrations/20261125_verify_punishment_cutover.sql` and mirrored it in `supabase/schema.sql`. Updated `scripts/test-november-cutover.mjs`, `scripts/test-guarded-active-wake.mjs`, and `scripts/test-dispatcher-ci.mjs` to exercise permissions, rejection of unseeded data, successful retry, a visibility check waiting on active seeding, and reopening after recovery. The wake test now locates its migration within the full schema.
-- Updated `PUNISHMENTS_PLAN.md`, `PUNISHMENTS_RELEASE_CHECKLIST.md`, and this handoff. The checklist covers backup and target identification, ordered migrations, preview and seed evidence, scheduled HTTP verification, controlled member and moderator checks, and recovery with the active writer.
-- Production target confirmation, backup verification, migration, activation, seed, and live Discord and device checks are pending the separate release. The Phase 5 rehearsal used Discord fixtures and an encrypted push relay.
+- Updated the cutover checklist with backup and target identification, ordered migrations, preview and seed evidence, scheduled HTTP verification, controlled member and moderator checks, and recovery with the active writer.
 
 #### Phase 6 CodeRabbit follow-up
 
@@ -99,7 +451,7 @@ Per repository protocol established in `AGENT_RULES.md` and commit history:
 - The disposable Supabase smoke starts with legacy rows and applies the ledger while inactive. It verifies the 0/2/3/6-strike preview, the counter-only anomaly and capped legacy counter, the dated correction, one open replacement window, and preservation of two used Metastrikes.
 - The production server starts with punishment screens hidden. The smoke exercises the authenticated dry run, activation, the pre-launch cutoff, two November seeds during scheduled dispatch, and repeated Cron calls without duplicate strikes or pushes. It also covers both moderator roles, rollback by hiding the screens, and November tasks across the Los Angeles and Tokyo month boundaries.
 - The hosted rehearsal recorded two scheduled HTTP 200 responses, one new live strike, no strike for the pre-launch miss, and three seeded tasks with one earned action each after both seed passes. The relay accepted four encrypted scheduled pushes and received none for the protected recipients.
-- Created `scripts/fixtures/november-cutover-smoke.mjs`, `scripts/test-november-cutover.mjs`, and `PUNISHMENTS_RELEASE_CHECKLIST.md`. Updated `.github/workflows/dispatcher-smoke.yml`, `scripts/test-dispatcher-ci.mjs`, `scripts/test-cron-dispatcher.mjs`, `scripts/run-tests.mjs`, `PUNISHMENTS_PLAN.md`, and this handoff.
+- Created `scripts/fixtures/november-cutover-smoke.mjs`, `scripts/test-november-cutover.mjs`, and `PUNISHMENTS_RELEASE_CHECKLIST.md`. Updated `.github/workflows/dispatcher-smoke.yml`, `scripts/test-dispatcher-ci.mjs`, `scripts/test-cron-dispatcher.mjs`, and `scripts/run-tests.mjs`.
 - The owner asked to skip the live Discord and physical device checks. The rehearsal uses test identities at the Discord API boundary and an encrypted Web Push receiver.
 
 #### Phase 5 CodeRabbit follow-up
@@ -149,12 +501,7 @@ Per repository protocol established in `AGENT_RULES.md` and commit history:
 - [CodeRabbit's first Phase 2 review](https://github.com/KrishJdev/Z-Catchers/pull/99#pullrequestreview-6001955282) identified the duplicate smoke cleanup and six related correctness points. Cron now verifies the fetched schedule revision under lock and labels both new and recovered Discord notices with the month they count. Rollover archives outgoing legacy pass usage. Preview and seed share the pass fallback, and unassigned thresholds refresh their dates after a correction.
 - [Hosted Supabase smoke after the first review fixes](https://github.com/KrishJdev/Z-Catchers/actions/runs/44853169161) passed and recorded the overlapping database sessions. The review fixes add coverage for stale schedules, archived and dated passes, earning dates after corrections, and cross-month alert totals. [The follow-up CodeRabbit review](https://github.com/KrishJdev/Z-Catchers/pull/99#pullrequestreview-6003967744) completed after the rate limit reset. The fixes preserve the issuance month when a legacy strike write crosses midnight and signal the smoke barrier only after the first PostgreSQL statement finishes. GitHub checks for the current head are on the Phase 2 PR.
 
-#### November rehearsal sequence
-
-1. Apply the Phase 2 migration to the rehearsal database after the prior migrations. Deploy the compatible app with the rollout row inactive. Existing writes follow the legacy writer until activation.
-2. Run `SELECT * FROM public.november_punishment_preview() ORDER BY member_id;`. Review verified rows, discrepancy flags and threshold windows. Record independently verified November corrections through `public.record_verified_november_correction(member_id, cycle_date, evidence_key, actor, reason, void_source)`. Supply the verified source ID when voiding a strike and a distinct durable evidence reference for every correction. Legacy rows without a stored window use the member's current weekly schedule until first reconciliation snapshots the deadline.
-3. Verify the running app supports the new writer. Use `UPDATE public.punishment_rollout SET activated_at = clock_timestamp() WHERE singleton AND activated_at IS NULL RETURNING activated_at;`. Keep visibility off. Run `SELECT public.seed_november_punishments(id) FROM public.members ORDER BY id;` twice and compare with the preview. The seed locks each member and uses dated evidence. Once active, keep serving an app that supports the new writer.
-4. Verify the hosted checks and merge Phase 2 into dev before starting [Phase 3](PUNISHMENTS_PLAN.md#phase-3--member-and-moderator-apis). Build authenticated reads and moderator endpoints against the effective task status view and the database task transition function. Keep the rehearsal in Phase 5 and production activation in Phase 6.
+- The [cutover checklist](PUNISHMENTS_RELEASE_CHECKLIST.md) gives the verified migration, preview, seed, and recovery sequence.
 
 ### Punishments Phase 1 · Discord-only authentication and role handling
 
@@ -178,11 +525,11 @@ Per repository protocol established in `AGENT_RULES.md` and commit history:
 ### Punishments Phase 0 · PR #97 review follow-up
 
 - Updated `.github/workflows/dispatcher-smoke.yml` so changes to the exercised auth, member, moderator and push routes trigger disposable Supabase coverage.
-- Updated `PUNISHMENTS_PLAN.md` and `PUNISHMENTS_BASELINE.md` to specify device-scoped background push rotation, compatibility through device upgrade, and visible recovery for HTTP and network failures. Updated `HANDOFF.md`.
+- Documented device-scoped background push rotation, compatibility through device upgrade, and visible recovery for HTTP and network failures in [PR #97](https://github.com/KrishJdev/Z-Catchers/pull/97).
 
 ### Punishments Phase 0 · Baseline and inventory
 
-- Added the approved [punishments plan](PUNISHMENTS_PLAN.md) and [Phase 0 inventory](PUNISHMENTS_BASELINE.md). The inventory identifies the auth callers, moderator entry points, strike writers, cap, scheduler, and existing authorization and mobile access gaps.
+- [PR #97](https://github.com/KrishJdev/Z-Catchers/pull/97) recorded the approved plan and Phase 0 inventory of auth callers, moderator entry points, strike writers, scheduler, and pre-existing access gaps.
 - Updated `scripts/test-dispatcher-ci.mjs` and `.github/workflows/dispatcher-smoke.yml`, and added `scripts/fixtures/discord-oauth-smoke.mjs`. The expanded test runs Discord fixture sign-ins and member flows alongside the existing real Supabase Cron and encrypted push checks. Updated `HANDOFF.md`.
 
 | Punishments milestone | Status | Verification |
@@ -204,8 +551,19 @@ Per repository protocol established in `AGENT_RULES.md` and commit history:
 | Phase 5 live Discord and device checks | TODO | Skipped at the owner's request during this session. |
 | Phase 6 cutover tooling and checklist | DONE | Operator audit, checked visibility switch, regression coverage, and release checklist on `krish`. |
 | Phase 6 CodeRabbit fix | DONE | Fixed the stale deadline comparison and verified the regression. |
-| Phase 6 integration into dev | IN PROGRESS | See [PR #103](https://github.com/KrishJdev/Z-Catchers/pull/103) for checks and merge status. |
-| Phase 6 production cutover and live verification | TODO | Apply the checklist through a separate `dev` → `main` release PR. |
+| Phase 6 integration into dev | DONE | [PR #103](https://github.com/KrishJdev/Z-Catchers/pull/103) merged and dev CI passed at `33f2be5`. |
+| Phase 6 production release PR | DONE | [PR #104](https://github.com/KrishJdev/Z-Catchers/pull/104) merged into `main` at `e72f3f6`. |
+| Phase 6 production cutover and live verification evidence | IN PROGRESS | Production migrations and inactive flags verified. The canonical operator preview, activation, seed, audit, visibility switch and controlled live checks are pending. |
+| Production punishment incident diagnosis and recovery plan | DONE | Read-only production evidence and a seven-task starting backfill are in [the fix plan](PUNISHMENTS_FIX_PLAN.md). |
+| Phased Punishments implementation plan and Git workflow | DONE | [Phases 0–6](PUNISHMENTS_IMPLEMENTATION_PLAN.md) have branch names, dependencies and completion checks. Implementation starts with Phase 0 on `codex/accountability-0-recovery`. |
+| Punishment diagnostics and dated roster corrections | DONE | Shipped with PR #120. The production visibility gate still blocks the dated corrections. |
+| Private My Sleep strike history | DONE | The self-only monthly API and calendar shipped in PR #120. Shared profile history is tracked below. |
+| Dated Metastrike requests and moderator review | DONE | Application code shipped in PR #120. Both production rollout switches remain off. |
+| PR #120 production gate diagnosis | DONE | Verified inactive ledger, hidden screens, zero task records, and a Data API preview timeout. |
+| PR #120 November production cutover | DONE | Operator reported clean scheduled dispatch and confirmed the live feature works. Production readback verified screens visible and eight November tasks awaiting assignment. |
+| Roster strike correction follow-up | TODO | Verify the released Owner and Moderator flows after cutover, clarify the roster action, and test dated corrections and threshold reconciliation. |
+| Shared profile strike and Metastrike calendars | TODO | Add a monthly history view for every signed-in member, with date and status details and coverage for cross-profile access. |
+| Punishments documentation cleanup | DONE | Retired the implementation plan and Phase 0 inventory. The README links to the cutover and recovery checklist. |
 
 ### Phase 126 · Consolidated PR #95 review
 
@@ -3011,9 +3369,15 @@ d:\Projects\Z Catchers\
 
 | Review milestone | Status | Verification |
 |---|---|---|
+| Punishments accountability and roster strike permissions integration | DONE | PRs #112–#119 are merged into `dev` at `8825238`. |
+| November punishments and reviewed Metastrikes production release | IN PROGRESS | [PR #120](https://github.com/KrishJdev/Z-Catchers/pull/120) is open with passing release checks. Confirm a restorable backup, apply pending migrations, and verify the installed-phone preview before merging. |
+| November ledger recovery and reviewed Metastrike activation | TODO | Complete the authorized seed, visibility, scheduler and audit checks before switching to required review. |
+| Merged Punishments branch cleanup | DONE | Verified only `main`, `dev`, and `krish` remain locally and on GitHub. |
+| Passcode-free owner and moderator plan | DONE | [Phased plan](MODERATION_PLAN.md) |
+| Owner bootstrap, moderator assignment and passcode removal | TODO | Implement Phases 0–4 on separate feature branches and verify isolated CI plus desktop and mobile PWA. |
 | Strike and reminder fixes on `krish` | DONE | Dispatcher retry tests, transactional PostgreSQL tests and project checks |
-| Test deployment and device delivery | TODO | Apply the migration, install the scheduler and verify an actual subscribed device |
-| Production rollout | TODO | Requires testing through `dev` before release via `main` |
+| Live device delivery evidence | TODO | Verify a wind-down push on a subscribed physical device and confirm Sleep Shield suppression. |
+| Reminder and strike code release | DONE | [PR #96](https://github.com/KrishJdev/Z-Catchers/pull/96) merged into `main`. |
 
 ### Active Backlog Tasks: Decluttering & PWA Enhancements (Phases 1–4, P0–P3)
 
@@ -3046,15 +3410,19 @@ d:\Projects\Z Catchers\
 | **ZC-25** | **Medium (P2)** | Backend: Remove `wake_time_local` default destructuring to prevent schedule overwrites | `src/app/api/members/update-schedule/route.ts` | [#39](https://github.com/KrishJdev/Z-Catchers/issues/39) | **TODO** |
 | **ZC-26** | **Medium (P3)** | State Machine: Reconcile Sleep Shield active vs `canVoteStrike` in 60-480m overdue window | `src/lib/sleepEngine.ts`, `src/components/MemberCard.tsx` | [#40](https://github.com/KrishJdev/Z-Catchers/issues/40) | **DONE** (Commits `7c0ae88`, `a809952`, `25e1d3e`, PR #78 merged into `dev`, included in PR #79 to `main`) |
 | **ZC-27** | **Low (P3)** | State Machine: Enforce mutual exclusion between `is_in_bed` and `is_woke_up` flags | `src/app/api/auth/me/route.ts`, `src/app/api/members/route.ts` | [#41](https://github.com/KrishJdev/Z-Catchers/issues/41) | **DONE** (Resolved in Phase 111, commit `ee3c809` on `fix/early-wakeup-snapback`) |
-| **ZC-14** | **Low (P3)** | Security / ModDrawer: Avoid storing plaintext moderator passcode in `sessionStorage` | `src/components/ModDrawer.tsx` | [#42](https://github.com/KrishJdev/Z-Catchers/issues/42) | **TODO** |
+| **ZC-14** | **Low (P3)** | Security / ModDrawer: Avoid storing plaintext moderator passcode in `sessionStorage` | `src/components/ModDrawer.tsx` | [#42](https://github.com/KrishJdev/Z-Catchers/issues/42) | **TODO** (Addressed by the planned passcode removal in Phase 3.) |
 | **ZC-15** | **Low (P3)** | PWA / Cache: Implement versioned cache invalidation for `_next/static` assets in Service Worker | `public/sw.js` | [#43](https://github.com/KrishJdev/Z-Catchers/issues/43) | **TODO** |
 
 ### Passcode-free moderation
 
 | Milestone | Status | Next action |
 |---|---|---|
-| Phase 0 · Access inventory | DONE | Owner and zero moderator carryovers verified. Addressed the review on [PR #105](https://github.com/KrishJdev/Z-Catchers/pull/105). See the [rollout checklist](MODERATION_ROLLOUT_CHECKLIST.md). |
-| Phase 1 · Owner and role assignment | TODO | Add the owner role constraint and guarded bootstrap. Implement the owner-only `set_moderator` action and audit tests. |
+| Phase 0 · Access inventory | DONE | Verified the Owner identity and zero moderator carryovers in [PR #105](https://github.com/KrishJdev/Z-Catchers/pull/105). |
+| Phase 1 · Owner and role assignment | DONE | Guarded bootstrap and audited role assignment merged in [PR #106](https://github.com/KrishJdev/Z-Catchers/pull/106). |
+| Phase 2 · Live role authorization | DONE | Role-only authorization and passcode retirement merged in [PR #107](https://github.com/KrishJdev/Z-Catchers/pull/107). |
+| Phase 3 · Roster role management | DONE | Owner role controls merged in [PR #108](https://github.com/KrishJdev/Z-Catchers/pull/108). |
+| Phase 4 · Cutover rehearsal | DONE | Hosted database and installed PWA rehearsal recorded in [PR #109](https://github.com/KrishJdev/Z-Catchers/pull/109). |
+| Production release and live verification | IN PROGRESS | [PR #110](https://github.com/KrishJdev/Z-Catchers/pull/110) merged and the live Owner badge was confirmed. Reopen and verify the public domain, then finish the [live checks](https://github.com/KrishJdev/Z-Catchers/blob/3c0d55aee8fbede6259acaf34517f9ae708f6f50/MODERATION_ROLLOUT_CHECKLIST.md#switch-to-the-role-only-release). |
 
 ### Historical Implementation Milestones (Completed & Verified)
 
@@ -3078,198 +3446,9 @@ d:\Projects\Z Catchers\
 
 ## 7. Immediate Next Steps (For the Next Agent / Session)
 
-**Moderation Phase 1.** After [PR #105](https://github.com/KrishJdev/Z-Catchers/pull/105) merges, branch `codex/moderation-1-owner-and-roles` from the latest `krish`. Use the private checklist’s verified UUID and Discord ID for the guarded owner bootstrap. Follow the [Phase 1 plan](MODERATION_PLAN.md#phase-1--store-the-owner-and-support-moderator-assignment) for the role constraint, service-role transaction and `POST /api/mod` `set_moderator` action. Rehearse with isolated data and open the Phase 1 PR into `krish`.
+**Moderation production release.** [PR #110](https://github.com/KrishJdev/Z-Catchers/pull/110) is merged and the production Owner badge was verified. Ensure only the new deployment serves the public domain, then use Vercel Standard Protection and verify that old direct URLs and previews remain gated. Finish the live member and moderator checks, installed PWA verification, retired moderation variable cleanup, and scheduler HTTP 200 check. Follow the [live checklist](https://github.com/KrishJdev/Z-Catchers/blob/3c0d55aee8fbede6259acaf34517f9ae708f6f50/MODERATION_ROLLOUT_CHECKLIST.md#switch-to-the-role-only-release).
 
-**Punishments rollout.** Record live production verification against the [November cutover checklist](PUNISHMENTS_RELEASE_CHECKLIST.md).
-
-1. **Review PR #95 and prepare the production rollout separately.**
-   - PR #95 uses the isolated `Supabase Cron and push smoke test` check for the `dev` integration. Review the PR and merge to `dev` when approved.
-   - For production, apply `supabase/migrations/20261113_add_weekly_schedule.sql` if the weekly columns are missing. If `sleep_logs.member_id` is text, run `supabase/migrations/20261118_sleep_logs_member_uuid.sql` first and reconcile any invalid or orphan IDs it reports. Then apply `supabase/migrations/20261119_dispatch_accountability.sql` and `supabase/migrations/20261120_cron_stage_completion.sql` in order before deploying the updated routes. Set the Vercel `CRON_SECRET` and matching Vault values from the README.
-   - Confirm the hosted dispatcher accepts an authenticated `GET /api/cron/dispatch-notifications?dry_run=true` before installing `supabase/schedule_dispatch.sql`. Compare recent `pg_net` responses with the cron job history and confirm the app receives consecutive HTTP 200 responses.
-   - Verify delivery to a subscribed physical device and Sleep Shield suppression with a controlled test bedtime during the production rollout.
-
-2. **Sprint 1 & Sprint 2 (Completed & Merged to `dev`, PR #79 to `main`):**
-   * **ZC-28 / GH #62:** **COMPLETED** (PR [#72](https://github.com/KrishJdev/Z-Catchers/pull/72) merged into `dev`).
-   * **ZC-29 / GH #63 (`src/components/MemberCard.tsx`, `scripts/test-compact-member-cards.mjs`):** **COMPLETED** (PR [#74](https://github.com/KrishJdev/Z-Catchers/pull/74) merged into `dev`).
-   * **ZC-30 / GH #64:** **COMPLETED** (PR [#73](https://github.com/KrishJdev/Z-Catchers/pull/73) merged into `dev`).
-   * **ZC-33 / GH #67 (`src/lib/timezone.ts`, `src/app/join/page.tsx`):** **COMPLETED** (PR [#75](https://github.com/KrishJdev/Z-Catchers/pull/75) merged into `dev`).
-   * **ZC-32 / GH #66 (`src/components/UnifiedOnboardingCard.tsx`, `src/components/PwaBanner.tsx`, `src/app/page.tsx`, `src/lib/pushClient.ts`):** **COMPLETED** (PR [#77](https://github.com/KrishJdev/Z-Catchers/pull/77) merged into `dev`, included in PR #79 to `main`).
-   * **ZC-26 / GH #40 (`src/app/api/members/strikes`, `src/lib/strikes.ts`, `src/components/MemberCard.tsx`):** **COMPLETED** (PR [#78](https://github.com/KrishJdev/Z-Catchers/pull/78) merged into `dev`, included in PR #79 to `main`).
-
-3. **Sprint 2 — Phase 2 (P1) Navigation Consolidation:**
-   * **ZC-31 / GH #65 (`src/components/Header.tsx`, `src/components/BottomNav.tsx`):** **[START HERE]**
-     - Consolidated Profile & Settings Drawer (`SettingsDrawer.tsx`), keeping `ModDrawer.tsx` strictly isolated.
-
-3. **Sprint 3 — Phase 3 (P2) Native-Grade PWA Lock-Screen & Home Screen Features:**
-   * **ZC-34 / GH #68 (`src/lib/pushServer.ts`, `public/sw.js`):** Interactive lock-screen push notification action buttons (`in-bed`, `wake-up`, `nag-assist`).
-   * **ZC-35 / GH #69 (`public/manifest.json`, `src/app/page.tsx`):** Home screen app icon shortcuts (`/?action=in-bed`, `/?action=wake-up`).
-   * **ZC-36 / GH #70 (`public/sw.js`, `src/lib/pushClient.ts`):** App icon badging (`navigator.setAppBadge`) and auto-clearing on app focus (`navigator.clearAppBadge`).
-
-4. **Sprint 4 — Phase 4 (P3) Offline Resilience:**
-   * **ZC-37 / GH #71 (`public/sw.js`, `src/app/page.tsx`):** Offline check-in queue via Background Sync API and IndexedDB persistence.
-
-5. **Historical Sprint 1 & 2 Completed / Backlog Tasks:**
-   * **ZC-16 / GH #30:** [DONE in Phase 76] Removed fallback secrets in production.
-   * **ZC-17 / GH #31:** [DONE in Phase 80] Unauthenticated push unsubscribe fixed.
-   * **ZC-22 / GH #36:** [DONE in Phase 80] Added Bearer header to push requests.
-   * **ZC-18 / GH #32:** [DONE in Phase 81 / PR #54] Database-backed persistent rate limiting.
-   * **ZC-19 / GH #33:** [DONE in Phase 81 / PR #55] Sanitized x-forwarded-host.
-   * **ZC-20 / GH #34:** [DONE in Phase 86] Mod rate limit IDOR prevention.
-   * **ZC-21 / GH #35:** [DONE in Phase 90 on branch feat/zc-21] Atomic nag deduplication.
-   * Note: Production release PR [#28 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/28) was successfully merged into `main`.
-
-5. **Historical database migration excerpt**
-   * Use the versioned migrations listed in Step 1 for production. The bootstrap schema inserts demo profiles, and the archived SQL below can delete invalid legacy sleep-history rows.
-
-   <details>
-   <summary>Archived SQL from the previous rollout</summary>
-
-     ```sql
-     -- Members table columns
-     ALTER TABLE members ADD COLUMN IF NOT EXISTS discord_id TEXT;
-     ALTER TABLE members ADD COLUMN IF NOT EXISTS is_moderator BOOLEAN DEFAULT FALSE;
-     ALTER TABLE members ADD COLUMN IF NOT EXISTS onboarding_completed BOOLEAN DEFAULT FALSE;
-     ALTER TABLE members ALTER COLUMN passcode_hash DROP NOT NULL;
-     DO $$ BEGIN
-       IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'members_discord_id_key') THEN
-         ALTER TABLE members ADD CONSTRAINT members_discord_id_key UNIQUE (discord_id);
-       END IF;
-     END $$;
-     CREATE INDEX IF NOT EXISTS idx_members_discord_id ON members(discord_id);
-
-     -- 7-Day Variable Sleep Schedule Migration & Backfill (Phase 63)
-     ALTER TABLE public.members ADD COLUMN IF NOT EXISTS weekly_schedule JSONB;
-     ALTER TABLE public.members ADD COLUMN IF NOT EXISTS pending_weekly_schedule JSONB;
-
-     -- Backfill existing members from their current weekday and weekend columns
-     UPDATE public.members
-     SET weekly_schedule = jsonb_build_object(
-       'mon', jsonb_build_object('bedtime', bedtime_local, 'wake_time', wake_time_local),
-       'tue', jsonb_build_object('bedtime', bedtime_local, 'wake_time', wake_time_local),
-       'wed', jsonb_build_object('bedtime', bedtime_local, 'wake_time', wake_time_local),
-       'thu', jsonb_build_object('bedtime', bedtime_local, 'wake_time', wake_time_local),
-       'fri', jsonb_build_object('bedtime', COALESCE(weekend_bedtime_local, bedtime_local), 'wake_time', COALESCE(weekend_wake_time_local, wake_time_local)),
-       'sat', jsonb_build_object('bedtime', COALESCE(weekend_bedtime_local, bedtime_local), 'wake_time', COALESCE(weekend_wake_time_local, wake_time_local)),
-       'sun', jsonb_build_object('bedtime', bedtime_local, 'wake_time', wake_time_local)
-     )
-     WHERE weekly_schedule IS NULL;
-
-     -- Backfill pending schedules for members with active cooldown
-     UPDATE public.members
-     SET pending_weekly_schedule = jsonb_build_object(
-       'mon', jsonb_build_object('bedtime', COALESCE(pending_bedtime_local, bedtime_local), 'wake_time', COALESCE(pending_wake_time_local, wake_time_local)),
-       'tue', jsonb_build_object('bedtime', COALESCE(pending_bedtime_local, bedtime_local), 'wake_time', COALESCE(pending_wake_time_local, wake_time_local)),
-       'wed', jsonb_build_object('bedtime', COALESCE(pending_bedtime_local, bedtime_local), 'wake_time', COALESCE(pending_wake_time_local, wake_time_local)),
-       'thu', jsonb_build_object('bedtime', COALESCE(pending_bedtime_local, bedtime_local), 'wake_time', COALESCE(pending_wake_time_local, wake_time_local)),
-       'fri', jsonb_build_object('bedtime', COALESCE(pending_weekend_bedtime_local, pending_bedtime_local, weekend_bedtime_local, bedtime_local), 'wake_time', COALESCE(pending_weekend_wake_time_local, pending_wake_time_local, weekend_wake_time_local, wake_time_local)),
-       'sat', jsonb_build_object('bedtime', COALESCE(pending_weekend_bedtime_local, pending_bedtime_local, weekend_bedtime_local, bedtime_local), 'wake_time', COALESCE(pending_weekend_wake_time_local, pending_wake_time_local, weekend_wake_time_local, wake_time_local)),
-       'sun', jsonb_build_object('bedtime', COALESCE(pending_bedtime_local, bedtime_local), 'wake_time', COALESCE(pending_wake_time_local, wake_time_local))
-     )
-     WHERE pending_effective_at IS NOT NULL AND pending_weekly_schedule IS NULL;
-
-     -- Persistent Rate Limiting Table
-     CREATE TABLE IF NOT EXISTS public.rate_limits (
-       key TEXT PRIMARY KEY,
-       count INTEGER NOT NULL DEFAULT 1,
-       window_start TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-       expires_at TIMESTAMPTZ NOT NULL
-     );
-     CREATE INDEX IF NOT EXISTS idx_rate_limits_expires_at ON public.rate_limits (expires_at);
-
-     -- Cron Execution & Notification Idempotency Locks
-     CREATE TABLE IF NOT EXISTS public.cron_locks (
-       lock_key TEXT PRIMARY KEY,
-       locked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-       expires_at TIMESTAMPTZ NOT NULL,
-       metadata JSONB DEFAULT '{}'::jsonb
-     );
-     CREATE INDEX IF NOT EXISTS idx_cron_locks_expires_at ON public.cron_locks (expires_at);
-
-     -- Row Level Security & Service Role Policies
-     ALTER TABLE public.rate_limits ENABLE ROW LEVEL SECURITY;
-     ALTER TABLE public.cron_locks ENABLE ROW LEVEL SECURITY;
-
-     DROP POLICY IF EXISTS "Service role full access on rate_limits" ON public.rate_limits;
-     CREATE POLICY "Service role full access on rate_limits" ON public.rate_limits
-       FOR ALL USING (auth.role() = 'service_role');
-
-     DROP POLICY IF EXISTS "Service role full access on cron_locks" ON public.cron_locks;
-     CREATE POLICY "Service role full access on cron_locks" ON public.cron_locks
-       FOR ALL USING (auth.role() = 'service_role');
-
-     -- Fast Wake-Up State Resolution & Sleep Logs Migration
-     ALTER TABLE public.members
-       ADD COLUMN IF NOT EXISTS last_woke_up_at TIMESTAMPTZ,
-       ADD COLUMN IF NOT EXISTS last_wake_cycle_date TEXT;
-
-     CREATE TABLE IF NOT EXISTS public.sleep_logs (
-       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-       member_id UUID NOT NULL REFERENCES public.members(id) ON DELETE CASCADE,
-       cycle_date TEXT NOT NULL,
-       timezone TEXT NOT NULL DEFAULT 'UTC',
-       target_bedtime TEXT,
-       target_wake_time TEXT,
-       in_bed_at TIMESTAMPTZ,
-       in_bed_local_time TEXT,
-       woke_up_at TIMESTAMPTZ,
-       woke_up_local_time TEXT,
-       wake_source TEXT CHECK (wake_source IN ('button', 'manual')),
-       duration_minutes INTEGER,
-       status TEXT NOT NULL DEFAULT 'on_time' CHECK (status IN ('on_time', 'late', 'missed', 'metastrike')),
-       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-       UNIQUE (member_id, cycle_date)
-     );
-
-     -- Guarded migration: Convert sleep_logs.member_id from TEXT to UUID and link foreign key if upgrading existing table
-     DO $$
-     BEGIN
-       IF EXISTS (
-         SELECT 1 FROM information_schema.columns
-         WHERE table_schema = 'public' AND table_name = 'sleep_logs'
-           AND column_name = 'member_id' AND data_type = 'text'
-       ) THEN
-         DELETE FROM public.sleep_logs
-         WHERE member_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-            OR member_id::uuid NOT IN (SELECT id FROM public.members);
-
-         ALTER TABLE public.sleep_logs
-           ALTER COLUMN member_id TYPE UUID USING member_id::uuid;
-
-         IF NOT EXISTS (
-           SELECT 1 FROM information_schema.table_constraints
-           WHERE constraint_schema = 'public'
-             AND table_name = 'sleep_logs'
-             AND constraint_name = 'sleep_logs_member_id_fkey'
-         ) THEN
-           ALTER TABLE public.sleep_logs
-             ADD CONSTRAINT sleep_logs_member_id_fkey
-             FOREIGN KEY (member_id) REFERENCES public.members(id) ON DELETE CASCADE;
-         END IF;
-       END IF;
-     END $$;
-
-     CREATE INDEX IF NOT EXISTS idx_sleep_logs_member_cycle
-       ON public.sleep_logs (member_id, cycle_date DESC);
-
-     ALTER TABLE public.sleep_logs ENABLE ROW LEVEL SECURITY;
-     DROP POLICY IF EXISTS "Public read sleep_logs" ON public.sleep_logs;
-     DROP POLICY IF EXISTS "Public can view sleep logs" ON public.sleep_logs;
-     DROP POLICY IF EXISTS "Service role full access sleep_logs" ON public.sleep_logs;
-     DROP POLICY IF EXISTS "Service role full access on sleep_logs" ON public.sleep_logs;
-     CREATE POLICY "Service role full access on sleep_logs" ON public.sleep_logs FOR ALL USING (auth.role() = 'service_role');
-     ALTER PUBLICATION supabase_realtime ADD TABLE public.sleep_logs;
-     ```
-   </details>
-
-6. **Configure Discord Application & Environment Variables in Hosting Provider (Vercel):**
-   * Set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `NEXT_PUBLIC_APP_URL`, and `MOD_DISCORD_IDS` in Vercel project environment settings.
-   * Add `${NEXT_PUBLIC_APP_URL}/api/auth/discord/callback` to OAuth2 Redirects in Discord Developer Portal.
-
-7. **Verify Production Deployment Following Release Merges (`main`):**
-   * Production releases up to PR #26 successfully merged into `main`.
-   * Verify deployment logs and Discord login flow in Vercel following merge to production `main`.
-   * **Mandatory Environment Configuration & Security Precondition:**
-     * `SESSION_SECRET` (random 32+ char string) and `PIN_SALT` must be explicitly configured in Vercel Project Settings > Environment Variables. Do not treat `SESSION_SECRET` as optional.
-     * Note that configuring `SESSION_SECRET` alone does **not** secure authentication: production deployments must **not** be considered secure while fallback-secret verification remains active in `src/lib/auth.ts`.
-     * **ZC-16 / GH #30** is resolved in Phase 76: hardcoded fallback session secrets and dev PIN salts are stripped in production with fail-closed validation enforced.
+1. **Restore production punishments.** Confirm a restorable backup and check that the target has the [release migrations](https://github.com/KrishJdev/Z-Catchers/blob/e910312c4da6e2e6ba23c30be59804dcb6e317e6/PUNISHMENTS_RELEASE_CHECKLIST.md#apply-and-preview) through `20261202_roster_strike_permissions.sql`. Run the November preview in the Supabase SQL Editor and verify the dispatcher target and dry run. Resolve any preview timeout or unexplained discrepancies before activation. In the authorized cutover, activate with screens hidden, seed and reconcile dated November evidence, verify the live dispatcher, and open the screens with `show_verified_november_punishments()`. Verify the Owner, Moderator, and member views and complete the existing Metastrike review cutover checks.
+2. **Make strike correction clear in the roster.** Verify the existing `/api/mod` dated correction flow against production with a controlled Owner and Moderator after the visibility gate opens. Relabel the roster action to **Edit strikes** and label the separate Metastrike controls. Use the existing dated add and remove form, required reason, audit, and retry handling. Test Owner access across the roster, Moderators editing other profiles, regular member denial, and punishment creation or cancellation when a correction crosses a three-strike threshold.
+3. **Show strike and Metastrike history on member profiles.** Reuse the calendar markers and day inspector from `SleepCalendarModal` and add a monthly history read for signed-in members viewing an active profile. Reuse the ledger history query with a restricted response containing cycle dates, event status and available display timestamps. Keep reasons, request decisions and punishment details private. Test cross-profile access, redaction, legacy nights, replacements, removals and timezone or month boundaries. Open follow-up implementation PRs from the latest `origin/dev` into `dev`.
+4. **Use the open Jira and GitHub issues in Section 6 for follow-up development.** ZC-31 ([#65](https://github.com/KrishJdev/Z-Catchers/issues/65)) tracks the remaining profile and settings consolidation in the header and bottom navigation.
