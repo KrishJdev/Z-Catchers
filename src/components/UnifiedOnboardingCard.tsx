@@ -12,6 +12,7 @@ import {
   X,
   Sparkles,
   AlertCircle,
+  ChevronRight,
 } from 'lucide-react';
 import {
   getExistingSubscription,
@@ -39,6 +40,8 @@ export interface UnifiedOnboardingCardProps {
   currentUser?: Member | null;
   onPushStateChanged?: (enabled: boolean) => void;
   onDismiss?: () => void;
+  onContinueToTour?: () => void;
+  onResolved?: () => void;
 }
 
 export const STORAGE_KEY_PWA_DISMISSED = 'zcatchers_pwa_banner_dismissed_at';
@@ -59,6 +62,8 @@ export function UnifiedOnboardingCard({
   currentUser,
   onPushStateChanged,
   onDismiss,
+  onContinueToTour,
+  onResolved,
 }: UnifiedOnboardingCardProps) {
   const [isDismissed, setIsDismissed] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
@@ -73,6 +78,7 @@ export function UnifiedOnboardingCard({
   // and maintain an inspection token so stale async checks never overwrite newer states.
   const inspectionTokenRef = useRef(0);
   const pushGrantedRef = useRef(isPushGranted);
+  const hasReportedResolutionRef = useRef(false);
 
   useEffect(() => {
     pushGrantedRef.current = isPushGranted;
@@ -187,6 +193,16 @@ export function UnifiedOnboardingCard({
     };
   }, [onPushStateChanged]);
 
+  const isPushActive = isPushGranted || isPushSubscribed;
+  const isAutomaticallyDismissed = shouldAutoDismissOnboarding(isStandalone, isPushActive);
+  const isResolved = isDismissed || isAutomaticallyDismissed;
+
+  useEffect(() => {
+    if (!isResolved || hasReportedResolutionRef.current) return;
+    hasReportedResolutionRef.current = true;
+    onResolved?.();
+  }, [isResolved, onResolved]);
+
   // User dismissal handler with local storage persistence
   const handleDismiss = useCallback(() => {
     setIsDismissed(true);
@@ -292,11 +308,9 @@ export function UnifiedOnboardingCard({
     onEnablePush?.();
   };
 
-  const isPushActive = isPushGranted || isPushSubscribed;
-
   // Auto-dismiss permanently when BOTH standalone mode and push notifications are active,
   // or if dismissed by user within cooldown window.
-  if (shouldAutoDismissOnboarding(isStandalone, isPushActive) || isDismissed) {
+  if (isResolved) {
     return null;
   }
 
@@ -479,6 +493,22 @@ export function UnifiedOnboardingCard({
           </div>
         )}
       </div>
+
+      {onContinueToTour && (
+        <div className="mt-3 flex justify-end border-t border-night-border/70 pt-3">
+          <button
+            type="button"
+            onClick={() => {
+              handleDismiss();
+              onContinueToTour();
+            }}
+            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-status-amber px-4 text-sm font-semibold text-night-bg transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream-primary focus-visible:ring-offset-2 focus-visible:ring-offset-night-surface"
+          >
+            Continue to guided tour
+            <ChevronRight className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
     </section>
   );
 }

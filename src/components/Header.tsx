@@ -72,7 +72,7 @@ export function Header({
     <header className="sticky top-0 z-40 border-b border-night-border bg-night-bg/95 backdrop-blur-md pt-[env(safe-area-inset-top,0px)]">
       <div className="mx-auto flex min-h-14 max-w-7xl items-center justify-between px-4 py-1.5 sm:px-6 md:py-3 lg:px-8">
         {/* Left side: Fox icon + "Z Catchers" with detected timezone as tiny muted subtitle directly underneath */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div data-tour="tour-header-brand" className="flex items-center gap-2.5 shrink-0">
           <FoxMascot state="logo" size={32} className="shrink-0 transition-transform hover:scale-105" />
           <div className="flex flex-col">
             <span className="whitespace-nowrap text-lg font-bold leading-tight tracking-tight text-cream-primary">
@@ -85,7 +85,7 @@ export function Header({
         </div>
 
         {/* Live clock and Sleep Shield status */}
-        <div className="hidden items-center gap-3 md:flex">
+        <div data-tour="tour-clock-shield" className="hidden items-center gap-3 md:flex">
           {/* Live Clock & Timezone Pill */}
           <div className="flex items-center gap-1.5 whitespace-nowrap text-xs text-cream-secondary lg:gap-2 lg:rounded-full lg:border lg:border-night-border lg:bg-night-surface lg:px-3 lg:py-1.5">
             <Clock className="h-3.5 w-3.5 text-status-amber" />
@@ -121,12 +121,12 @@ export function Header({
 
           {currentUser ? (
             <>
-              <button type="button" onClick={onOpenMySleep} aria-haspopup="dialog" aria-expanded={activeTab === 'sleep'}
+              <button type="button" onClick={onOpenMySleep} aria-haspopup="dialog" aria-expanded={activeTab === 'sleep'} data-tour="tour-my-sleep-desktop"
                 className="hidden min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-night-border bg-night-surface px-3 text-xs font-semibold text-cream-primary hover:bg-night-elevated focus-visible:ring-2 focus-visible:ring-status-amber aria-expanded:border-status-amber/40 aria-expanded:text-status-amber md:inline-flex">
                 <Moon className="h-4 w-4 text-status-amber" aria-hidden="true" />
                 My Sleep
               </button>
-              <button type="button" onClick={onOpenPush} aria-haspopup="dialog"
+              <button type="button" onClick={onOpenPush} aria-haspopup="dialog" data-tour="tour-push-bell"
                 aria-label={`Notification settings. Push notifications ${isPushEnabled ? 'on' : 'off'} for this device`}
                 className={`relative grid h-11 w-11 place-items-center rounded-xl border bg-night-surface ${isPushEnabled ? 'border-status-sage/50 text-status-sage' : 'border-night-border text-cream-secondary'}`}>
                 {isPushEnabled ? <Bell className="h-5 w-5" /> : <BellOff className="h-5 w-5" />}
