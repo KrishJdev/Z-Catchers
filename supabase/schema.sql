@@ -39,7 +39,6 @@ CREATE TABLE IF NOT EXISTS members (
   role TEXT NOT NULL DEFAULT 'member',      -- 'member' | 'moderator' | 'owner'
   is_moderator BOOLEAN NOT NULL DEFAULT FALSE, -- Flag identifying server moderators
   onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE, -- True once initial schedule and journal are setup
-  first_tour_status BOOLEAN NOT NULL DEFAULT FALSE, -- True once first-login guided tour is completed/skipped or seeded for existing members
   passcode_hash TEXT,                       -- Legacy hashed 4-digit PIN (nullable, deprecated for OAuth)
   is_active BOOLEAN NOT NULL DEFAULT true,
 
@@ -64,7 +63,7 @@ CREATE TABLE IF NOT EXISTS members (
 ALTER TABLE members ADD COLUMN IF NOT EXISTS discord_id TEXT;
 ALTER TABLE members ADD COLUMN IF NOT EXISTS is_moderator BOOLEAN DEFAULT FALSE;
 ALTER TABLE members ADD COLUMN IF NOT EXISTS onboarding_completed BOOLEAN DEFAULT FALSE;
-ALTER TABLE public.members ADD COLUMN IF NOT EXISTS first_tour_status BOOLEAN NOT NULL DEFAULT FALSE;
+
 ALTER TABLE members ALTER COLUMN passcode_hash DROP NOT NULL;
 
 DO $$

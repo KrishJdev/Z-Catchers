@@ -77,7 +77,6 @@ export interface Member {
   role: 'member' | 'moderator' | 'owner';
   is_moderator?: boolean;
   onboarding_completed?: boolean;
-  first_tour_status?: boolean;
   passcode_hash?: string | null;
   has_pin?: boolean;
   is_active: boolean;
@@ -406,7 +405,6 @@ export async function getExistingMemberColumns(forceRefresh = false): Promise<Se
     'role',
     'is_moderator',
     'onboarding_completed',
-    'first_tour_status',
     'passcode_hash',
     'is_active',
     'strikes_used',

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
@@ -19,11 +19,12 @@ const {
 const { GuidedTour } = await import('../src/components/GuidedTour.tsx');
 const { RosterIntro } = await import('../src/components/RosterIntro.tsx');
 const { MyScheduleModal } = await import('../src/components/MyScheduleModal.tsx');
-const { setInMemoryMember, getInMemoryMember, clearInMemoryMembers } = await import('../src/lib/db.ts');
-const { createFixtureSession } = await import('./fixtures/member-session.mjs');
-const { sharedRosterMember, privateMemberFields } = await import('../src/lib/rosterPrivacy.ts');
-const { POST: postTourDone } = await import('../src/app/api/members/tour/route.ts');
-const { seedFirstTourStatus } = await import('./seed-first-tour-done.mjs');
+const {
+  getGuidedTourCompletionKey,
+  hasCompletedGuidedTour,
+  markGuidedTourCompleted,
+  shouldAutoStartGuidedTour,
+} = await import('../src/lib/guidedTourProgress.ts');
 
 // 1. Step copywriting & metadata integrity
 assert.ok(ZC_GUIDED_TOUR_STEPS.length >= 6, 'Guided tour defines a complete multi-step walkthrough');
@@ -147,7 +148,6 @@ const accountUser = {
   pending_effective_at: null,
   role: 'member',
   is_active: true,
-  first_tour_status: true,
   created_at: '2026-12-01T00:00:00Z',
   updated_at: '2026-12-01T00:00:00Z',
 };
@@ -165,175 +165,53 @@ const accountMarkup = renderToStaticMarkup(
 );
 assert.match(accountMarkup, /Sleep schedule[\s\S]*Guided tour[\s\S]*Walk through the roster, check-ins, and alerts[\s\S]*Sign out/);
 
-// 6. POST /api/members/tour persistence & auth guards
-clearInMemoryMembers();
-try {
-  const newMember = {
-    ...accountUser,
-    id: 'mem_new_tour_user',
-    discord_id: '900000000000001234',
-    first_tour_status: false,
-  };
-  setInMemoryMember(newMember);
+// 6. Member-scoped completion and card-before-tour sequence
+const storageRows = new Map();
+const memoryStorage = {
+  getItem(key) {
+    return storageRows.has(key) ? storageRows.get(key) : null;
+  },
+  setItem(key, value) {
+    storageRows.set(key, value);
+  },
+};
+const memberAKey = getGuidedTourCompletionKey('mem/alpha');
+assert.equal(memberAKey, 'zcatchers_guided_tour_completed:mem%2Falpha');
+assert.equal(hasCompletedGuidedTour('member-a', memoryStorage), false);
+markGuidedTourCompleted('member-a', memoryStorage);
+assert.equal(hasCompletedGuidedTour('member-a', memoryStorage), true);
+assert.equal(hasCompletedGuidedTour('member-b', memoryStorage), false, 'Completion is scoped to a member');
 
-  const crossOriginRes = await postTourDone(
-    new Request('http://localhost:3000/api/members/tour', {
-      method: 'POST',
-      headers: { origin: 'https://evil.example', host: 'localhost:3000' },
-    })
-  );
-  assert.equal(crossOriginRes.status, 403, 'Rejects cross-origin tour updates');
+const unavailableStorage = {
+  getItem() {
+    throw new Error('Storage unavailable');
+  },
+  setItem() {
+    throw new Error('Storage unavailable');
+  },
+};
+assert.equal(hasCompletedGuidedTour('member-a', unavailableStorage), false);
+assert.doesNotThrow(() => markGuidedTourCompleted('member-a', unavailableStorage));
 
-  const unauthRes = await postTourDone(
-    new Request('http://localhost:3000/api/members/tour', {
-      method: 'POST',
-      headers: { origin: 'http://localhost:3000', host: 'localhost:3000' },
-    })
-  );
-  assert.equal(unauthRes.status, 401, 'Rejects unauthenticated tour updates');
+assert.equal(shouldAutoStartGuidedTour(false, 'member-a', null), false, 'Tour waits for onboarding card resolution');
+assert.equal(shouldAutoStartGuidedTour(true, 'member-a', null), false, 'Tour waits for member progress to load');
+assert.equal(
+  shouldAutoStartGuidedTour(true, 'member-a', { memberId: 'member-a', completed: false }),
+  true,
+  'Uncompleted tour starts after onboarding is resolved'
+);
+assert.equal(
+  shouldAutoStartGuidedTour(true, 'member-a', { memberId: 'member-a', completed: true }),
+  false,
+  'Completed tour does not auto-start'
+);
+assert.equal(
+  shouldAutoStartGuidedTour(true, 'member-a', { memberId: 'member-b', completed: false }),
+  false,
+  'Stale progress for another member cannot start the tour'
+);
 
-  const token = createFixtureSession({
-    memberId: newMember.id,
-    discordId: newMember.discord_id,
-    role: 'member',
-  });
-  const okRes = await postTourDone(
-    new Request('http://localhost:3000/api/members/tour', {
-      method: 'POST',
-      headers: {
-        origin: 'http://localhost:3000',
-        host: 'localhost:3000',
-        cookie: `zcatchers_session=${token}`,
-      },
-    })
-  );
-  assert.equal(okRes.status, 200);
-  const okJson = await okRes.json();
-  assert.equal(okJson.success, true);
-  assert.equal(okJson.first_tour_status, true);
-  assert.equal(okJson.member.first_tour_status, true);
-  assert.equal(getInMemoryMember(newMember.id)?.first_tour_status, true);
-
-  // Idempotent repeat call
-  const repeatRes = await postTourDone(
-    new Request('http://localhost:3000/api/members/tour', {
-      method: 'POST',
-      headers: {
-        origin: 'http://localhost:3000',
-        host: 'localhost:3000',
-        cookie: `zcatchers_session=${token}`,
-      },
-    })
-  );
-  assert.equal(repeatRes.status, 200);
-  const repeatJson = await repeatRes.json();
-  assert.equal(repeatJson.first_tour_status, true);
-
-  // Privacy: privateMemberFields exposes first_tour_status to viewer, sharedRosterMember hides it from peers
-  const privateViewer = privateMemberFields(newMember);
-  assert.equal(privateViewer.first_tour_status, false);
-  const sharedPeer = sharedRosterMember(newMember);
-  assert.equal('first_tour_status' in sharedPeer, false);
-} finally {
-  clearInMemoryMembers();
-}
-
-// 7. Existing users backfill seed script (dry-run + chunked idempotent update)
-function createMockSupabase(initialRows) {
-  const rows = initialRows.map((r) => ({ ...r }));
-  let updateCalls = 0;
-  return {
-    getRows: () => rows,
-    getUpdateCalls: () => updateCalls,
-    from(table) {
-      assert.equal(table, 'members');
-      return {
-        select() {
-          return {
-            order() {
-              return {
-                async range(from, to) {
-                  return { data: rows.slice(from, to + 1).map((r) => ({ ...r })), error: null };
-                },
-              };
-            },
-          };
-        },
-        update(patch) {
-          updateCalls += 1;
-          return {
-            in(col, ids) {
-              assert.equal(col, 'id');
-              const updated = [];
-              for (const row of rows) {
-                if (ids.includes(row.id)) {
-                  Object.assign(row, patch);
-                  updated.push({ id: row.id });
-                }
-              }
-              return {
-                async select() {
-                  return { data: updated, error: null };
-                },
-              };
-            },
-          };
-        },
-      };
-    },
-  };
-}
-
-const mockDb = createMockSupabase([
-  { id: 'u1', discord_username: 'OldA', first_tour_status: false },
-  { id: 'u2', discord_username: 'OldB', first_tour_status: null },
-  { id: 'u3', discord_username: 'OldC', first_tour_status: true },
-]);
-
-const drySummary = await seedFirstTourStatus(mockDb, { dryRun: true });
-assert.deepEqual(drySummary, {
-  dryRun: true,
-  totalMembers: 3,
-  alreadyDoneCount: 1,
-  pendingCount: 2,
-  updatedCount: 0,
-});
-assert.equal(mockDb.getUpdateCalls(), 0, 'Dry run must not mutate rows');
-
-const applySummary = await seedFirstTourStatus(mockDb, { dryRun: false });
-assert.deepEqual(applySummary, {
-  dryRun: false,
-  totalMembers: 3,
-  alreadyDoneCount: 1,
-  pendingCount: 2,
-  updatedCount: 2,
-});
-assert.ok(mockDb.getRows().every((r) => r.first_tour_status === true), 'All existing members marked true');
-
-const secondRun = await seedFirstTourStatus(mockDb, { dryRun: false });
-assert.equal(secondRun.updatedCount, 0, 'Second run is idempotent');
-
-// Verify chunked batching for > 100 pending users
-const manyRows = Array.from({ length: 105 }, (_, i) => ({
-  id: `bulk-${i}`,
-  discord_username: `Fox${i}`,
-  first_tour_status: false,
-}));
-const bulkDb = createMockSupabase(manyRows);
-const bulkSummary = await seedFirstTourStatus(bulkDb, { dryRun: false });
-assert.equal(bulkSummary.updatedCount, 105);
-assert.equal(bulkDb.getUpdateCalls(), 2, 'Chunks updates into batches of 100');
-
-// 8. Migration, schema, API, prototype, and live dashboard wiring checks
-const migrationSql = readFileSync(new URL('../supabase/migrations/20261211_guided_tour_flag.sql', import.meta.url), 'utf8');
-assert.match(migrationSql, /first_tour_status\s+BOOLEAN\s+NOT\s+NULL\s+DEFAULT\s+FALSE/i);
-
-const schemaSql = readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8');
-assert.match(schemaSql, /first_tour_status\s+BOOLEAN\s+NOT\s+NULL\s+DEFAULT\s+FALSE/i);
-
-const rosterPrivacySource = readFileSync(new URL('../src/lib/rosterPrivacy.ts', import.meta.url), 'utf8');
-assert.match(rosterPrivacySource, /first_tour_status:\s*member\.first_tour_status/);
-
+// 7. Account Settings replay, card-first wiring, and absence of database migration
 const rosterIntroMarkup = renderToStaticMarkup(
   createElement(RosterIntro, { foxState: 'lantern', summary: '2 winding down' })
 );
@@ -341,13 +219,30 @@ assert.match(rosterIntroMarkup, /data-tour="tour-roster-intro"/);
 assert.match(rosterIntroMarkup, />Roster<\/h1>/);
 assert.match(rosterIntroMarkup, />2 winding down<\/p>/);
 
+const onboardingCardSource = readFileSync(new URL('../src/components/UnifiedOnboardingCard.tsx', import.meta.url), 'utf8');
+assert.match(onboardingCardSource, /Continue to guided tour/);
+assert.match(onboardingCardSource, /onContinueToTour\(\)/);
+assert.match(onboardingCardSource, /onResolved\?\.\(\)/);
+assert.match(onboardingCardSource, /const isResolved = isDismissed \|\| isAutomaticallyDismissed/);
+
+const schemaSql = readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8');
+assert.doesNotMatch(schemaSql, /first_tour_status/);
+assert.equal(existsSync(new URL('../supabase/migrations/20261211_guided_tour_flag.sql', import.meta.url)), false);
+assert.equal(existsSync(new URL('../scripts/seed-first-tour-done.mjs', import.meta.url)), false);
+assert.equal(existsSync(new URL('../src/app/api/members/tour/route.ts', import.meta.url)), false);
+
+const rosterPrivacySource = readFileSync(new URL('../src/lib/rosterPrivacy.ts', import.meta.url), 'utf8');
+assert.doesNotMatch(rosterPrivacySource, /first_tour_status/);
+
 const livePage = readFileSync(new URL('../src/app/page.tsx', import.meta.url), 'utf8');
-assert.match(livePage, /currentUser\.first_tour_status\s*!==\s*false/);
-assert.match(livePage, /fetch\(['"]\/api\/members\/tour['"]/);
+assert.match(livePage, /shouldAutoStartGuidedTour\(isOnboardingResolved, currentUser\.id, tourProgress\)/);
+assert.match(livePage, /onContinueToTour=\{handleContinueToGuidedTour\}/);
+assert.match(livePage, /onResolved=\{handleOnboardingResolved\}/);
 assert.match(livePage, /onStartTour=\{startGuidedTour\}/);
+assert.doesNotMatch(livePage, /first_tour_status|\/api\/members\/tour/);
 assert.match(livePage, /<RosterIntro\b/);
 assert.match(livePage, /<GuidedTour\b/);
 assert.match(livePage, /data-tour="tour-quick-checkin"/);
 assert.match(livePage, /data-tour="tour-roster-filter"/);
 
-console.log('✅ Guided tour rollout, API, seed script, Account settings, and UI checks passed.');
+console.log('✅ Guided tour card sequence, local progress, Account Settings replay, and no-migration checks passed.');

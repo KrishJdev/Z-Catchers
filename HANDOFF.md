@@ -1,8 +1,8 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-12-11T14:30:12Z
-> **Active working branch:** `feat/guided-tour` rebased onto `origin/dev` (`82a411c`).
-> **Verification:** `npx tsc --noEmit`, all 62 of 62 `npm run test:unit` suites, and isolated `npm run build` (33/33 routes) passed cleanly after removing `/tour-prototype` and polishing guided tour accessibility and backfill pagination.
+> **Last Updated:** 2026-12-12T18:14:35Z
+> **Active working branch:** `feat/guided-tour` (`80e0d677f0afa256278b922f45121bff0af243f1`), 3 commits ahead of `origin/dev`.
+> **Verification:** `npx tsc --noEmit` passed; `node --import tsx scripts/test-guided-tour.mjs` passed; the full unit run reported 50/62 suites passed before timing out as `test-private-strike-history.mjs` started. `test-unified-pwa-push-onboarding.mjs` passed in that run. `git diff --check` passed.
 > **Target Integration Branch:** `dev`  
 > **Production Branch:** `main`  
 > **Merged Integration Pull Requests:** [#14 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/14), [#16 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/16), [#17 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/17), [#18 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/18), [#19 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/19), [#21 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/21), [#23 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/23), [#25 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/25), [#27 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/27), [#44 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/44), [#49 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/49), [#51 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/51), [#53 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/53), [#54 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/54), [#55 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/55), [#56 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/56), [#57 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/57), [#58 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/58), [#60 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/60), [#72 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/72), [#73 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/73), [#74 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/74), [#75 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/75), [#77 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/77), [#78 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/78), [#80 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/80), [#82 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/82), [#84 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/84), [#85 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/85), [#86 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/86), [#87 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/87), [#89 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/89), [#90 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/90), [#91 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/91), [#92 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/92), [#93 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/93)  
@@ -12,6 +12,27 @@
 > **Phase 3 build status:** `npx tsc --noEmit`, `npm run build`, and all 56 `npm run test:unit` suites passed in [hosted CI](https://github.com/KrishJdev/Z-Catchers/actions/runs/45826268313/job/139931099005). The [dispatcher integration](https://github.com/KrishJdev/Z-Catchers/actions/runs/45826268250/job/139931098953) also passed.
 > **Phase 2 build status:** `npx tsc --noEmit`, `npm run test:unit` (56 suites), and `npm run build` passed in [hosted verification](https://github.com/KrishJdev/Z-Catchers/actions/runs/45821428341/job/139914385187). The [seeded Chromium run](https://github.com/KrishJdev/Z-Catchers/actions/runs/45822195353/job/139917029268) passed.
 > **Prior build status:** GitHub CI passed TypeScript, the build, and all 56 `npm run test:unit` suites on `e9e1115`. The dispatcher smoke run reached the shared strike-history fixture and exposed a PostgREST schema reload race. The smoke test now requests the reload and waits for that RPC before exercising the history route. Hosted checks on the follow-up are pending. [PR #123 checks](https://github.com/KrishJdev/Z-Catchers/pull/123/checks)
+
+---
+
+## December 12 — Guided Tour + Unified Onboarding Card Implementation
+
+**Goal:** Present the Unified Onboarding Card first, then launch the Guided Tour without overlapping UI or a production database migration.
+
+- Added **Continue to guided tour** to `src/components/UnifiedOnboardingCard.tsx`; dismissing the card, continuing, a recent saved dismissal, or complete PWA + push setup resolves the onboarding stage. Users do not have to install the PWA or enable push to proceed.
+- Gated first-run tour startup in `src/app/page.tsx` until onboarding resolves and member completion state is loaded. Done, Skip, and Escape persist completion in member-scoped `localStorage`. Account Settings replay remains available through `src/components/MyScheduleModal.tsx`.
+- Added `src/lib/guidedTourProgress.ts` for safe browser-storage access and testable member-scoped completion/gating. Completion is browser/device-local; existing production users without a marker see the tour once per browser.
+- Removed the unshipped `first_tour_status` field from `supabase/schema.sql`, `src/lib/db.ts`, and `src/lib/rosterPrivacy.ts`; deleted `supabase/migrations/20261211_guided_tour_flag.sql`, `src/app/api/members/tour/route.ts`, and `scripts/seed-first-tour-done.mjs`. No add-column or compensating drop migration was created or applied.
+- Updated `scripts/test-guided-tour.mjs` and `scripts/test-unified-pwa-push-onboarding.mjs` for card-first gating, local completion, storage failures, Account Settings replay, and absence of the retired DB path.
+- Files changed: `HANDOFF.md`, `scripts/test-guided-tour.mjs`, `scripts/test-unified-pwa-push-onboarding.mjs`, `src/app/page.tsx`, `src/components/UnifiedOnboardingCard.tsx`, `src/lib/db.ts`, `src/lib/rosterPrivacy.ts`, `supabase/schema.sql`.
+- File created: `src/lib/guidedTourProgress.ts`.
+- Files deleted: `scripts/seed-first-tour-done.mjs`, `src/app/api/members/tour/route.ts`, `supabase/migrations/20261211_guided_tour_flag.sql`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Card-first onboarding and guided-tour sequence | DONE | Run the full suite to completion, then verify the flow on a deployed preview. |
+| Remove unreleased `first_tour_status` schema path | DONE | No production migration is needed; the disposable database may be discarded/reset. |
+| Automated regression coverage | IN PROGRESS | Focused tour tests pass; full `npm run test:unit` timed out during suite 51 of 62. Ask before rerunning with a longer timeout. |
 
 ---
 
@@ -26,8 +47,8 @@
 
 | Milestone | Status | Next action |
 | --- | --- | --- |
-| Guided tour tooltip UI & production wiring | DONE | Verify end-to-end onboarding and replay flow on deployed preview. |
-| `first_tour_status` migration, API, Account settings trigger, and backfill script | DONE | Apply `supabase/migrations/20261211_guided_tour_flag.sql` and run `node --env-file=.env scripts/seed-first-tour-done.mjs` against production Supabase before deploying. |
+| Guided tour tooltip UI & card-first production wiring | IN PROGRESS | Implementation is in place; finish the full unit run and verify onboarding/replay on a deployed preview. |
+| Unreleased `first_tour_status` migration, API, and backfill path | DONE | Removed from this branch before production; no add-column or compensating drop migration was created. |
 
 ---
 
@@ -3607,7 +3628,9 @@ d:\Projects\Z Catchers\
 
 ## 7. Immediate Next Steps (For the Next Agent / Session)
 
-**Privilege hardening.** Review [PR #148](https://github.com/KrishJdev/Z-Catchers/pull/148) into `dev`. For the separately authorized dev-to-main release, use the [Phase 4 checklist](PUNISHMENTS_RELEASE_CHECKLIST.md#verify-privilege-hardening-phase-4) to repeat the live legacy binding inventory, apply migrations in order, and record the Owner task, Discord, push, scheduler, ledger, and installed PWA evidence.
+**Current task — onboarding sequence on `feat/guided-tour`.** The card-first flow and local completion storage are implemented, Account Settings replay remains intact, and the unreleased DB/API/backfill path plus its migration have been removed without creating a replacement migration. TypeScript and both changed feature suites passed, but the full unit runner timed out after 50/62 suites when `test-private-strike-history.mjs` started. Ask the user before rerunning `npm run test:unit` with a longer timeout; then verify card-first first-run and replay behavior on a deployed preview.
+
+**Privilege hardening (existing separate work).** Review [PR #148](https://github.com/KrishJdev/Z-Catchers/pull/148) into `dev`. For the separately authorized dev-to-main release, use the [Phase 4 checklist](PUNISHMENTS_RELEASE_CHECKLIST.md#verify-privilege-hardening-phase-4) to repeat the live legacy binding inventory, apply migrations in order, and record the Owner task, Discord, push, scheduler, ledger, and installed PWA evidence.
 
 After Phase 2 merges into `dev`, start the [Phase 3 moderator drawer](UI_UX_IMPLEMENTATION_PLAN.md#phase-3---moderator-drawer) on `codex/ui-3-moderator-drawer`. Update `ModDrawer.tsx`, `ModeratorStrikeReview.tsx`, and `RosterRoleAction.tsx` for a searchable roster, member details, and clearer approvals. Check the existing Owner and Moderator target permissions, dated strike corrections, and accessibility when returning to the list.
 

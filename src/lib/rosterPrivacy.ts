@@ -51,7 +51,6 @@ export function privateMemberFields(member: Member): Member {
     pending_weekend_bedtime_local: member.pending_weekend_bedtime_local,
     pending_weekend_wake_time_local: member.pending_weekend_wake_time_local,
     onboarding_completed: member.onboarding_completed,
-    first_tour_status: member.first_tour_status,
     created_at: member.created_at,
     updated_at: member.updated_at,
     in_bed_at: member.in_bed_at,

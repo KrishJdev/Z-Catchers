@@ -17,6 +17,12 @@ import { PinnedSelfActionBar } from '@/components/PinnedSelfActionBar';
 import { RosterIntro } from '@/components/RosterIntro';
 import { GuidedTour } from '@/components/GuidedTour';
 import { ZC_GUIDED_TOUR_STEPS } from '@/lib/guidedTourSteps';
+import {
+  hasCompletedGuidedTour,
+  markGuidedTourCompleted,
+  shouldAutoStartGuidedTour,
+  type GuidedTourProgress,
+} from '@/lib/guidedTourProgress';
 import { computeMemberState, hasRosterSleepShield, MemberState } from '@/lib/sleepEngine';
 import { formatGmtOffset } from '@/lib/timezone';
 import {
@@ -118,7 +124,9 @@ export default function HomePage() {
   const [activeModal, setActiveModal] = useState<'profile' | 'schedule' | 'mod' | 'push' | null>(null);
   const [isTourOpen, setIsTourOpen] = useState(false);
   const [tourStepIndex, setTourStepIndex] = useState(0);
-  const hasAutoStartedTourRef = useRef(false);
+  const [isOnboardingResolved, setIsOnboardingResolved] = useState(false);
+  const [tourProgress, setTourProgress] = useState<GuidedTourProgress | null>(null);
+  const autoStartedTourForMemberRef = useRef<string | null>(null);
   const [calendarView, setCalendarView] = useState<{
     memberId: string;
     tab: 'calendar' | 'timetable' | 'punishments';
@@ -205,41 +213,63 @@ export default function HomePage() {
   const refreshModerationAccess = useCallback(() => retrySessionCheck(attempt => attempt + 1), []);
 
   useEffect(() => {
-    if (hasAutoStartedTourRef.current) return;
-    if (!showRoster || loading || !currentUser) return;
-    if (currentUser.first_tour_status !== false) return;
+    const memberId = currentUser?.id;
+    if (!memberId) {
+      setTourProgress(null);
+      autoStartedTourForMemberRef.current = null;
+      return;
+    }
+    setTourProgress({
+      memberId,
+      completed: hasCompletedGuidedTour(memberId),
+    });
+  }, [currentUser?.id]);
+
+  useEffect(() => {
+    if (!showRoster || loading || !currentUser || !isOnboardingResolved) return;
+    if (autoStartedTourForMemberRef.current === currentUser.id) return;
+    if (!shouldAutoStartGuidedTour(isOnboardingResolved, currentUser.id, tourProgress)) return;
     if (activeModal || calendarView || metastrikeRequest) return;
-    hasAutoStartedTourRef.current = true;
+    autoStartedTourForMemberRef.current = currentUser.id;
     setTourStepIndex(0);
     setIsTourOpen(true);
-  }, [showRoster, loading, currentUser, activeModal, calendarView, metastrikeRequest]);
+  }, [
+    showRoster,
+    loading,
+    currentUser,
+    isOnboardingResolved,
+    tourProgress,
+    activeModal,
+    calendarView,
+    metastrikeRequest,
+  ]);
 
-  const completeFirstTour = useCallback(async () => {
+  const completeFirstTour = useCallback(() => {
     setIsTourOpen(false);
-    hasAutoStartedTourRef.current = true;
-    setCurrentUser((prev) => (prev ? { ...prev, first_tour_status: true } : prev));
-    try {
-      const res = await fetch('/api/members/tour', {
-        method: 'POST',
-        credentials: 'include',
-        keepalive: true,
-      });
-      if (!res.ok) {
-        console.warn('Failed to persist guided tour status:', res.status);
-      }
-    } catch (err) {
-      console.warn('Failed to persist guided tour status:', err);
-    }
-  }, []);
+    const memberId = currentUser?.id;
+    if (!memberId) return;
+    autoStartedTourForMemberRef.current = memberId;
+    markGuidedTourCompleted(memberId);
+    setTourProgress({ memberId, completed: true });
+  }, [currentUser?.id]);
 
   const startGuidedTour = useCallback(() => {
-    hasAutoStartedTourRef.current = true;
+    if (currentUser?.id) autoStartedTourForMemberRef.current = currentUser.id;
     setActiveModal(null);
     setCalendarView(null);
     setMetastrikeRequest(null);
     setTourStepIndex(0);
     setIsTourOpen(true);
+  }, [currentUser?.id]);
+
+  const handleOnboardingResolved = useCallback(() => {
+    setIsOnboardingResolved(true);
   }, []);
+
+  const handleContinueToGuidedTour = useCallback(() => {
+    setIsOnboardingResolved(true);
+    startGuidedTour();
+  }, [startGuidedTour]);
 
   useEffect(() => {
     if (activeModal === 'mod' && !currentUser?.is_moderator) setActiveModal(null);
@@ -295,7 +325,6 @@ export default function HomePage() {
               ...ownRow,
               role: previous.role,
               is_moderator: previous.is_moderator,
-              first_tour_status: ownRow.first_tour_status ?? previous.first_tour_status,
             }
           : previous;
       });
@@ -903,6 +932,8 @@ export default function HomePage() {
           isPushGranted={isPushEnabled}
           currentUser={currentUser}
           onPushStateChanged={setIsPushEnabled}
+          onContinueToTour={handleContinueToGuidedTour}
+          onResolved={handleOnboardingResolved}
         />
 
         <div className="mb-2 md:flex md:items-center md:justify-between md:gap-6">
