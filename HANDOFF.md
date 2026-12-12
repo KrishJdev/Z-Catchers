@@ -13,6 +13,7 @@
 > **Phase 2 build status:** `npx tsc --noEmit`, `npm run test:unit` (56 suites), and `npm run build` passed in [hosted verification](https://github.com/KrishJdev/Z-Catchers/actions/runs/45821428341/job/139914385187). The [seeded Chromium run](https://github.com/KrishJdev/Z-Catchers/actions/runs/45822195353/job/139917029268) passed.
 > **Prior build status:** GitHub CI passed TypeScript, the build, and all 56 `npm run test:unit` suites on `e9e1115`. The dispatcher smoke run reached the shared strike-history fixture and exposed a PostgREST schema reload race. The smoke test now requests the reload and waits for that RPC before exercising the history route. Hosted checks on the follow-up are pending. [PR #123 checks](https://github.com/KrishJdev/Z-Catchers/pull/123/checks)
 
+
 ---
 
 ## December 12 — Guided Tour + Unified Onboarding Card Implementation
