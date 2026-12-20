@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { ResponsiveDialog } from '@/components/ResponsiveDialog';
 import { computeMemberState } from '@/lib/sleepEngine';
+import { pendingScheduleSnapshot } from '@/lib/pendingSchedule';
 import { FoxMascot } from './FoxMascot';
 import { Member } from '@/lib/db';
 import { DateTime } from 'luxon';
@@ -332,12 +333,14 @@ export function MyScheduleModal({
         body: JSON.stringify({
           member_id: activeMember.id,
           action: 'schedule',
+          expected_pending: pendingScheduleSnapshot(activeMember),
         }),
       });
 
       const data = await res.json();
 
       if (!res.ok) {
+        if (res.status === 409) await onRefreshRoster();
         setErrorMessage(data.error || 'Failed to cancel pending schedule change.');
         return;
       }

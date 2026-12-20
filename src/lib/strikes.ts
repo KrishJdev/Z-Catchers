@@ -75,7 +75,7 @@ export function getStrikeLogKey(targetMemberId: string, sleepCycleDate: string):
 export async function resolveMemberStrikeCounts(
   member: Member,
   nowUtc = DateTime.utc(),
-  loggedCounts?: { loggedStrikes?: number; loggedMetas?: number }
+  loggedCounts?: { loggedStrikes?: number; loggedMetas?: number; readOnly?: boolean }
 ): Promise<{
   strikes_used: number;
   metastrikes_used: number;
@@ -85,7 +85,8 @@ export async function resolveMemberStrikeCounts(
   const currentMonth = getCurrentStrikeMonth(member, nowUtc);
   // A projection moved by a read must take the same database lock as the ledger writers.
   if (isSupabaseConfigured && member.strike_cycle_month && member.strike_cycle_month !== currentMonth) {
-    const { data, error } = await supabaseAdmin.rpc('refresh_member_strike_projection', {
+    const { data, error } = await supabaseAdmin.rpc(loggedCounts?.readOnly
+      ? 'read_member_strike_projection' : 'refresh_member_strike_projection', {
       p_member_id: member.id, p_now: nowUtc.toISO(),
     });
     if (error || !data) throw new Error(error?.message || 'Could not refresh the member strike projection.');
@@ -158,7 +159,7 @@ export async function resolveMemberStrikeCounts(
 
   if (!isSupabaseConfigured && reset && strike_cycle_month < currentMonth) {
     const nextCycleMonth = activeMember.strike_cycle_month || currentMonth;
-    await updateMemberStrikeCounts(member.id, 0, 0, nextCycleMonth);
+    if (!loggedCounts?.readOnly) await updateMemberStrikeCounts(member.id, 0, 0, nextCycleMonth);
     return { strikes_used: 0, metastrikes_used: 0, strike_cycle_month: nextCycleMonth, reset: true };
   }
 
@@ -191,7 +192,8 @@ export async function resolveMemberStrikeCounts(
   }
 
   // Keep fallback counters repaired without overwriting the database projection.
-  if (!isSupabaseConfigured && (strikes_used > memberStrikes || metastrikes_used > memberMetas || !member.strike_cycle_month)) {
+  if (!isSupabaseConfigured && !loggedCounts?.readOnly &&
+      (strikes_used > memberStrikes || metastrikes_used > memberMetas || !member.strike_cycle_month)) {
     await updateMemberStrikeCounts(member.id, strikes_used, metastrikes_used, strike_cycle_month);
   }
 
@@ -1175,7 +1177,8 @@ export async function modAdjustPasses(
   memberId: string,
   passes: number,
   relative: boolean,
-  actor: StaffActor
+  actor: StaffActor,
+  reason = 'Moderator pass balance correction'
 ): Promise<{ success: true; strikesUsed: number; metastrikesUsed: number } | { success: false; error: string; status?: number }> {
   if (!isSupabaseConfigured) {
     const member = getInMemoryMember(memberId) || { id: memberId } as Member;
@@ -1187,7 +1190,7 @@ export async function modAdjustPasses(
   }
 
   const { data, error } = await supabaseAdmin.rpc('moderate_strike_counts', {
-    ...staffIdentity(actor), p_member_id: memberId, p_strikes: null, p_passes: passes, p_relative: relative,
+    ...staffIdentity(actor), p_member_id: memberId, p_strikes: null, p_passes: passes, p_relative: relative, p_reason: reason,
   });
   if (error || !data) return { success: false, error: error?.message || 'Could not update the Metastrike balance.', status: moderationErrorStatus(error) };
   return { success: true, strikesUsed: data.strikesUsed, metastrikesUsed: data.metastrikesUsed };
@@ -1203,7 +1206,8 @@ export async function modAdjustPasses(
 export async function modClearMetastrikeLog(
   memberId: string,
   sleepCycleDate: string,
-  moderator: StaffActor
+  moderator: StaffActor,
+  reason = 'Moderator cleared nightly Metastrike'
 ): Promise<{ success: boolean; cleared?: boolean; error?: string; status?: number }> {
   try {
     const existingLog = await getNightlyStrikeLog(memberId, sleepCycleDate, { requireFresh: isSupabaseConfigured });
@@ -1217,7 +1221,7 @@ export async function modClearMetastrikeLog(
     if (isSupabaseConfigured) {
       if (!rawMember) return { success: false, error: 'Member not found.' };
       const result = await applyNightlyStrike(rawMember, sleepCycleDate, existingLog.record_type, 'clear',
-        'Moderator cleared nightly Metastrike', DateTime.utc(), moderator);
+        reason, DateTime.utc(), moderator);
       if (result.success) memoryStore.logs.delete(getStrikeLogKey(memberId, sleepCycleDate));
       return { success: result.success, cleared: result.success, error: result.error, status: result.status };
     }

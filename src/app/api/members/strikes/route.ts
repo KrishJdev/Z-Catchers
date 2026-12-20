@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getMemberByIdSafe, isSupabaseConfigured, safeDatabaseErrorCode, supabaseAdmin } from '@/lib/db';
 import { resolveMemberStrikeCounts, getNightlyStrikeLog, activeStrikeLog } from '@/lib/strikes';
-import { getSleepCycleDate } from '@/lib/sleepEngine';
+import { checkCooldownPromotion, getSleepCycleDate } from '@/lib/sleepEngine';
 import { DateTime } from 'luxon';
 import { getRequestSession, ownsDiscordProfile } from '@/lib/auth';
 import { punishmentResponse, UUID_PATTERN } from '@/lib/punishments';
@@ -11,7 +11,7 @@ const MONTH_PATTERN = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 /** Monthly self or profile history, otherwise the signed-in member’s current cycle and counters. */
 export async function GET(request: Request) {
   try {
-    const session = getRequestSession(request);
+    const session = await getRequestSession(request);
     if (!session?.discordId) return punishmentResponse({ error: 'Sign in with Discord.' }, 401);
     const { searchParams } = new URL(request.url);
     const memberId = searchParams.get('memberId') ?? session.memberId;
@@ -57,11 +57,11 @@ export async function GET(request: Request) {
 
     const { data: member, error } = await getMemberByIdSafe(memberId, { requireFresh: true });
     if (error) return punishmentResponse({ error: 'Could not verify your session. Try again.' }, 503);
-    if (!member || !ownsDiscordProfile(request, member)) {
+    if (!member || !ownsDiscordProfile(session, member)) {
       return punishmentResponse({ error: 'Sign in with the Discord account linked to this profile.' }, 403);
     }
     const nowUtc = DateTime.utc();
-    const cycleDate = getSleepCycleDate(member, nowUtc);
+    const cycleDate = getSleepCycleDate(checkCooldownPromotion(member, nowUtc).activeMember, nowUtc);
 
     const counts = await resolveMemberStrikeCounts(member, nowUtc);
     const tonightLog = activeStrikeLog(await getNightlyStrikeLog(member.id, cycleDate));

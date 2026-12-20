@@ -38,8 +38,9 @@ async function readQueue(status: QueueStatus, offset: number, signal: AbortSigna
   return { failure: 'unavailable' };
 }
 
-export function ModeratorPunishmentQueue({ memberHandles, onTaskChanged, onAccessChanged }: {
+export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged, onAccessChanged }: {
   memberHandles: ReadonlyMap<string, string | null>;
+  actorId?: string;
   onAccessChanged?: () => void;
   onTaskChanged: () => Promise<void>;
 }) {
@@ -219,6 +220,7 @@ export function ModeratorPunishmentQueue({ memberHandles, onTaskChanged, onAcces
               <ul className="space-y-2">
                 {page.items.map(item => (
                   <PunishmentDetails key={item.id} item={item} memberName={item.member_name} memberHandle={memberHandles.get(item.member_id)}>
+                    {item.member_id === actorId && <p className="text-sm text-status-amber">Your punishment</p>}
                     {editor?.item.id === item.id ? (
                       <form key={editor.action} className="space-y-3 pt-2" onSubmit={save}>
                         {editor.action === 'complete' ? (

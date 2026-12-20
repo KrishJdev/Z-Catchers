@@ -1,5 +1,4 @@
-import fs from 'fs';
-import path from 'path';
+import { createFixtureSession } from './fixtures/member-session.mjs';
 import assert from 'assert';
 import { DateTime } from 'luxon';
 
@@ -13,30 +12,6 @@ process.env.SESSION_SECRET = process.env.SESSION_SECRET || 'test-session-secret-
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://placeholder.supabase.co';
 process.env.SUPABASE_SERVICE_ROLE_KEY = '';
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'placeholder-anon-key';
-
-// Auto-load non-Supabase local secrets from .env.local if present (e.g. PIN_SALT)
-try {
-  const envPath = path.resolve(process.cwd(), '.env.local');
-  if (fs.existsSync(envPath)) {
-    const envContent = fs.readFileSync(envPath, 'utf8');
-    for (const line of envContent.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eqIdx = trimmed.indexOf('=');
-      if (eqIdx > 0) {
-        const key = trimmed.slice(0, eqIdx).trim();
-        const val = trimmed.slice(eqIdx + 1).trim();
-        // Skip Supabase credentials to enforce strict offline test isolation
-        if (key.includes('SUPABASE')) continue;
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-} catch {
-  // Ignore
-}
 
 import {
   computeMemberState,
@@ -60,7 +35,7 @@ import {
 } from '../src/lib/strikes.ts';
 import { POST as handleInBedPost } from '../src/app/api/members/in-bed/route.ts';
 import { POST as handleWakeUpPost } from '../src/app/api/members/wake-up/route.ts';
-import { createSessionToken, hashPin } from '../src/lib/auth.ts';
+import { hashPin } from '../src/lib/auth.ts';
 
 console.log('🧪 Starting Cron Dispatcher & Manual-Only Sleep State Transitions Suite...\n');
 
@@ -269,7 +244,7 @@ async function run() {
   // -------------------------------------------------------------
   console.log('\n--- Test Case 4: Member manually clicks "I\'m in Bed" -> moves to Asleep ---');
 
-  const sessionToken = createSessionToken({
+  const sessionToken = createFixtureSession({
     memberId: baseMember.id,
     discordId: baseMember.discord_id,
     isModerator: false,
@@ -285,7 +260,7 @@ async function run() {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${sessionToken}`,
+      Cookie: `zcatchers_session=${sessionToken}`,
     },
     body: JSON.stringify({ memberId: baseMember.id, action: 'check_in' }),
   });
@@ -312,7 +287,7 @@ async function run() {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${sessionToken}`,
+      Cookie: `zcatchers_session=${sessionToken}`,
     },
     body: JSON.stringify({ memberId: baseMember.id, mode: 'button' }),
   });

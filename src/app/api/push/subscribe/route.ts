@@ -24,9 +24,15 @@ function endpointIsValid(endpoint: unknown): endpoint is string {
 }
 
 export async function POST(request: Request) {
-  const session = getRequestSession(request);
   const payload = await request.json().catch(() => null);
-  const background = payload?.background === true || (!session && payload?.old_endpoint != null);
+  const deviceRequest = payload?.background === true;
+  let session;
+  try {
+    session = deviceRequest ? null : await getRequestSession(request);
+  } catch {
+    return NextResponse.json({ code: 'storage_error', error: 'Unable to verify your session. Please try again.' }, { status: 503 });
+  }
+  const background = deviceRequest || (!session && payload?.old_endpoint != null);
   const fail = (code: string, status: number, error: string, confirmedEndpoint?: string) => {
     if (background) console.warn('[push-rotation]', code);
     return NextResponse.json({ code, error, confirmedEndpoint }, { status });
@@ -52,6 +58,10 @@ export async function POST(request: Request) {
     return fail('invalid_payload', 400, 'Invalid push subscription or rotation credential.');
   }
 
+  if (!rotation_credential) {
+    return fail('credential_required', 401, failures.credential_required.message);
+  }
+
   try {
     const { data, error } = await supabaseAdmin.rpc('bind_push_subscription', {
       p_member_id: background ? null : session!.memberId,
@@ -60,14 +70,13 @@ export async function POST(request: Request) {
       p_previous: old_endpoint ?? null,
       p_p256dh: subscription.keys.p256dh,
       p_auth: subscription.keys.auth,
-      p_digest: rotation_credential ? createHash('sha256').update(rotation_credential).digest('hex') : null,
+      p_digest: createHash('sha256').update(rotation_credential).digest('hex'),
       p_personal: typeof notify_personal === 'boolean' ? notify_personal : null,
       p_community: typeof notify_community === 'boolean' ? notify_community : null,
       p_user_agent: typeof user_agent === 'string' ? user_agent.slice(0, 500) : null,
     });
 
-    if (!error && (data?.code === 'ok' || data?.code === 'legacy_rotation')) {
-      if (data.code === 'legacy_rotation') console.info('[push-rotation]', 'legacy_rotation');
+    if (!error && data?.code === 'ok') {
       return NextResponse.json({
         success: true,
         notifyPersonal: data.notify_personal,

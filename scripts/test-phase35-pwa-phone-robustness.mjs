@@ -76,9 +76,9 @@ assert(manifest.shortcuts.some((s) => s.url === '/?action=schedule'), 'Manifest 
 
 // 7. Offline Roster Caching, Connectivity Banner & App Badging API
 console.log('\n--- 7. Offline Roster Caching, Connectivity Banner & App Badging ---');
-assert(pageContent.includes('zcatchers_cached_roster'), 'page.tsx implements localStorage cached roster snapshot');
+assert(!pageContent.includes('zcatchers_cached_roster'), 'Dashboard never restores a persisted roster');
 assert(pageContent.includes('isOffline'), 'page.tsx tracks offline network status');
-assert(pageContent.includes('Showing cached Fox Den times'), 'page.tsx renders Warm Dark offline notification banner');
+assert(pageContent.includes('Updates will resume when you reconnect'), 'Dashboard renders an offline notice');
 assert(pageContent.includes('setAppBadge'), 'page.tsx integrates mobile Home Screen App Badging API');
 assert(pageContent.includes('action === \'schedule\''), 'page.tsx handles deep-link shortcut for schedule modal');
 

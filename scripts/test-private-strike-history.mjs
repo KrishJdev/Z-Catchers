@@ -190,6 +190,7 @@ try {
   await db.query('UPDATE public.members SET pending_timezone = NULL, pending_effective_at = NULL WHERE id = $1', [member.id]);
 
   let failHistory = false;
+  let failMemberLookup = false;
   server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
     const url = new URL(req.url, 'http://localhost');
@@ -212,6 +213,9 @@ try {
         }
         case '/rest/v1/members': {
           const id = url.searchParams.get('id')?.slice(3);
+          if (id && failMemberLookup) {
+            return res.writeHead(503).end(JSON.stringify({ code: '57014', message: 'member read unavailable' }));
+          }
           const { rows } = id ? await db.query('SELECT * FROM public.members WHERE id = $1', [id])
             : await db.query('SELECT * FROM public.members WHERE is_active');
           for (const profile of rows) {
@@ -261,14 +265,15 @@ try {
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'fake-service-key';
   process.env.SESSION_SECRET = 'test-secret-strike-history';
 
-  const { createSessionToken } = await import('../src/lib/auth.ts');
+  const { createFixtureSession } = await import('./fixtures/member-session.mjs');
   const { GET: getStrikes } = await import('../src/app/api/members/strikes/route.ts');
   const { GET: getSleep } = await import('../src/app/api/members/sleep-history/route.ts');
   const { GET: getRoster } = await import('../src/app/api/members/route.ts');
+  const { GET: getAssist, POST: postAssist } = await import('../src/app/api/members/nag-assist/route.ts');
   const { getSleepCycleDate } = await import('../src/lib/sleepEngine.ts');
   const request = (who, extra = '', discordId = who?.discord_id) => new Request(
     'http://localhost/api/members/strikes?month=2026-11' + extra,
-    who ? { headers: { Cookie: 'zcatchers_session=' + createSessionToken({ memberId: who.id, discordId }) } } : {});
+    who ? { headers: { Cookie: 'zcatchers_session=' + createFixtureSession({ memberId: who.id, discordId }) } } : {});
   async function expectHistory(req, status) {
     const response = await getStrikes(req);
     assert.equal(response.status, status);
@@ -322,8 +327,10 @@ try {
   const shared = await getSleep(new Request('http://localhost/api/members/sleep-history?month=2026-11&memberId=' + member.id,
     request(other)));
   assert.equal(shared.status, 200);
+  assert.equal(shared.headers.get('Cache-Control'), 'private, no-store');
   const sharedBody = await shared.json();
-  assert.equal(sharedBody.logs.find(log => log.cycle_date === '2026-11-06').status, 'late');
+  assert.deepEqual(sharedBody.logs.find(log => log.cycle_date === '2026-11-06'), { cycle_date: '2026-11-06', status: 'late' });
+  assert.equal(sharedBody.summary, undefined);
   assert.equal(privateRead.entries.some(e => e.cycle_date === '2026-11-06'), false);
   assert.doesNotMatch(JSON.stringify(sharedBody), /source_id|issued_at|changed_at|replacement_until|private staff evidence|private legacy reason/);
 
@@ -334,14 +341,38 @@ try {
     DO UPDATE SET record_type = EXCLUDED.record_type, reason = EXCLUDED.reason`, [other.id, cycle]);
   for (const viewer of [null, other, member, mod]) {
     const roster = await getRoster(new Request('http://localhost/api/members', request(viewer)));
-    assert.equal(roster.status, 200);
+    assert.equal(roster.status, viewer ? 200 : 401);
     assert.equal(roster.headers.get('Cache-Control'), 'private, no-store');
     const body = await roster.json();
+    if (!viewer) {
+      assert.equal(body.members, undefined);
+      continue;
+    }
     const row = body.members.find(profile => profile.id === other.id);
     assert.equal(row.is_metastrike_active, true);
-    assert.equal(row.tonight_strike_log.record_type, 'metastrike');
-    assert.equal('reason' in row.tonight_strike_log, false);
+    if (viewer.id === other.id) {
+      assert.equal(row.tonight_strike_log.record_type, 'metastrike');
+      assert.equal('reason' in row.tonight_strike_log, false);
+    } else {
+      for (const field of ['discord_id', 'pending_weekly_schedule', 'pending_effective_at', 'in_bed_at',
+        'last_woke_up_at', 'tonight_strike_log', 'convertible_strike_log', 'open_punishment_count']) {
+        assert.equal(field in row, false, field);
+      }
+    }
     assert.doesNotMatch(JSON.stringify(body), /metastrike_reason|roster secret/i);
+  }
+
+  const assistUrl = 'http://localhost/api/members/nag-assist';
+  const assistHeaders = request(other).headers;
+  // A dependency failure must remain distinguishable from an unknown UUID.
+  failMemberLookup = true;
+  try {
+    assert.equal((await getAssist(new Request(`${assistUrl}?sleeper_id=${member.id}`, { headers: assistHeaders }))).status, 503);
+    assert.equal((await postAssist(new Request(assistUrl, {
+      method: 'POST', headers: assistHeaders, body: JSON.stringify({ sleeper_id: member.id }),
+    }))).status, 503);
+  } finally {
+    failMemberLookup = false;
   }
 
   await db.query('DELETE FROM public.members WHERE id = $1', [member.id]);

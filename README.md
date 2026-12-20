@@ -39,10 +39,17 @@ Detailed blueprints are available in this repository:
 - [Design System & UI Specification](./DESIGN_SYSTEM.md)
 - [Moderation Cutover and Owner Recovery](./MODERATION_ROLLOUT_CHECKLIST.md)
 - [Punishments Cutover and Recovery](./PUNISHMENTS_RELEASE_CHECKLIST.md)
+- [Privilege Hardening and Environment Isolation](./PRIVILEGE_HARDENING_PLAN.md#phase-0--isolate-environments)
 
 ---
 
 ## 🚀 Getting Started
+
+### Local development and Preview
+
+- Run `npm ci` and `npm run dev` with Node.js 22 for an offline fixture. For local sign-in, use a local Supabase stack, its API keys, a separate Discord application with a localhost callback, and test delivery credentials. Use [.env.example](./.env.example) as the starting point.
+- For a data-enabled Vercel Preview, use a separate Supabase project with synthetic data. Set `ZC_ISOLATED_SUPABASE_URL` to its exact HTTPS API origin and enable Vercel system environment variables. Set `NEXT_PUBLIC_APP_URL` and the Discord callback to the same dedicated Preview origin. Scope database, Discord, VAPID, cron, webhook, session and PIN settings to the matching environment. A Preview without database or delivery settings runs offline. Hosted production values belong in Vercel's Production scope.
+- `npm run test:unit` uses offline fixtures. To run `npm run test:all`, explicitly export the disposable Supabase credentials and, for a hosted disposable project, its `ZC_ISOLATED_SUPABASE_URL`. The dispatcher workflow starts its own Supabase with generated credentials and synthetic Discord, Vault and push fixtures.
 
 ### Discord sign-in and push subscription rollout
 
@@ -58,4 +65,4 @@ The same dispatcher sends wind-down reminders and evaluates missed bedtimes. It 
    For a protected Vercel preview, use an isolated Supabase test database and store its Vercel automation bypass secret in the test database's Vault as `zcatchers_vercel_bypass`.
 4. Verify several consecutive HTTP 200 responses at `/api/cron/dispatch-notifications` in deployment logs. At a test bedtime, verify the wind-down push on the subscribed device and the nightly record at or after +10 minutes for a missed check-in. An authenticated GET with `?dry_run=true` previews the evaluation.
 
-The checked-in Vercel schedule runs once daily at 00:00 UTC. The GitHub Actions fallback requests a run every five minutes. Scheduled runs skip dispatch until the repository Actions secrets `APP_URL` and `CRON_SECRET` are set. Manual runs report missing secrets as errors. The actual cadence can leave entire reminder windows uncovered.
+The checked-in Vercel schedule runs once daily at 00:00 UTC. The GitHub Actions fallback requests a run every five minutes from the default branch. Scheduled runs skip dispatch until `APP_URL` and `CRON_SECRET` are set in the `production-dispatcher` GitHub environment. If enabling the fallback, restrict that environment to the default branch. Manual runs report missing secrets as errors. The actual cadence can leave entire reminder windows uncovered.

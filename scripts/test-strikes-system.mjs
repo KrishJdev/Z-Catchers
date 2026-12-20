@@ -1,28 +1,5 @@
-import fs from 'fs';
-import path from 'path';
 import { DateTime } from 'luxon';
-
-// Auto-load .env.local if present
-try {
-  const envPath = path.resolve(process.cwd(), '.env.local');
-  if (fs.existsSync(envPath)) {
-    const envContent = fs.readFileSync(envPath, 'utf8');
-    for (const line of envContent.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eqIdx = trimmed.indexOf('=');
-      if (eqIdx > 0) {
-        const key = trimmed.slice(0, eqIdx).trim();
-        const val = trimmed.slice(eqIdx + 1).trim();
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-} catch {
-  // Ignore missing .env.local
-}
+import { assertIsolatedSupabase } from '../src/lib/environmentIsolation.mjs';
 import {
   computeMemberState,
   checkMonthlyStrikeReset,
@@ -45,6 +22,7 @@ import {
   saveNightlyStrikeLog,
 } from '../src/lib/strikes.ts';
 
+assertIsolatedSupabase(process.env);
 console.log('🧪 Starting Monthly Strikes & Metastrikes Accountability System Verification...\n');
 
 let failed = false;

@@ -12,7 +12,6 @@ import { ModDrawer } from '@/components/ModDrawer';
 import { PushModal } from '@/components/PushModal';
 import { BottomNav, type MobileNavTab } from '@/components/BottomNav';
 import { MetastrikeModal } from '@/components/MetastrikeModal';
-import { withoutMetastrikeReasons } from '@/lib/rosterPrivacy';
 import { SleepCalendarModal } from '@/components/SleepCalendarModal';
 import { PinnedSelfActionBar } from '@/components/PinnedSelfActionBar';
 import { computeMemberState, hasRosterSleepShield, MemberState } from '@/lib/sleepEngine';
@@ -21,10 +20,10 @@ import {
   registerServiceWorker,
   syncPushSubscriptionHealth,
   isPushSupported,
-  setStoredAuthMember,
-  setStoredAuthToken,
-  getStoredAuthToken,
+  setStoredMemberId,
+  STORAGE_KEY_MEMBER_ID,
   clearAuthSession,
+  clearLegacyPrivateStorage,
 } from '@/lib/pushClient';
 import type { Member } from '@/lib/db';
 import {
@@ -39,32 +38,7 @@ import {
 
 const STORAGE_KEY_STARRED = 'zcatchers_starred_members';
 const STORAGE_KEY_ROSTER_FILTER = 'zcatchers_roster_filter';
-const STORAGE_KEY_CACHED_ROSTER = 'zcatchers_cached_roster';
 type RosterFilter = 'all' | 'buddies';
-
-function rosterWithoutPrivateCounts(members: Member[]): Member[] {
-  return members.map(({ open_punishment_count: _privateCount, ...member }) => withoutMetastrikeReasons(member));
-}
-
-function readCachedRoster(): Member[] {
-  try {
-    const snapshot = JSON.parse(localStorage.getItem(STORAGE_KEY_CACHED_ROSTER) ?? 'null');
-    if (!Array.isArray(snapshot)) return [];
-    const roster = rosterWithoutPrivateCounts(snapshot);
-    if (snapshot.some(member => 'open_punishment_count' in member || 'metastrike_reason' in member ||
-      (member.tonight_strike_log && 'reason' in member.tonight_strike_log) ||
-      (member.convertible_strike_log && 'reason' in member.convertible_strike_log))) {
-      try {
-        localStorage.setItem(STORAGE_KEY_CACHED_ROSTER, JSON.stringify(roster));
-      } catch {
-        // Keep the sanitized roster usable when storage cannot be written.
-      }
-    }
-    return roster;
-  } catch {
-    return [];
-  }
-}
 
 /**
  * Main dashboard page for Z Catchers.
@@ -95,7 +69,8 @@ export default function HomePage() {
   const [buddyFilter, setBuddyFilter] = useState<RosterFilter>('all');
   const rosterContentRef = useRef<HTMLDivElement>(null);
   const rosterFooterRef = useRef<HTMLDivElement>(null);
-  const showRoster = isSessionChecked || (sessionCheckFailed && members.length > 0);
+  const signedInId = useRef<string | null>(null);
+  const showRoster = Boolean(currentUser && isSessionChecked);
 
   useLayoutEffect(() => {
     const content = rosterContentRef.current;
@@ -161,26 +136,51 @@ export default function HomePage() {
     router.push('/join');
   };
 
+  const clearPrivateView = useCallback(() => {
+    signedInId.current = null;
+    setCurrentUser(null);
+    setIsSessionChecked(false);
+    setMembers([]);
+    setLoading(true);
+    setIsPushEnabled(false);
+    setIsSleepShieldActive(false);
+    setActiveModal(null);
+    setCalendarView(null);
+    setMetastrikeRequest(null);
+    setToastMessage(null);
+    setStarredMembers([]);
+  }, []);
+
+  const acceptSession = useCallback((member: Member) => {
+    if (signedInId.current !== member.id) {
+      clearPrivateView();
+      signedInId.current = member.id;
+    }
+    setStoredMemberId(member.id);
+    setCurrentUser(member);
+    setSessionCheckFailed(false);
+    setIsSessionChecked(true);
+  }, [clearPrivateView]);
+
+  const loseSession = useCallback(() => {
+    clearPrivateView();
+    clearAuthSession();
+    router.replace('/join');
+  }, [clearPrivateView, router]);
+
   const handleLogout = async () => {
     try {
-      await fetch('/api/auth/logout', {
+      const response = await fetch('/api/auth/logout', {
         method: 'POST',
         credentials: 'include',
       });
-    } catch (err) {
-      console.warn('Logout request error:', err);
-    } finally {
-      clearAuthSession();
-      setCurrentUser(null);
-      setActiveModal(null);
-      setCalendarView(null);
-      setMetastrikeRequest(null);
-      setToastMessage({
-        text: 'Logged out of Fox Den successfully.',
-        type: 'info',
-      });
-      router.replace('/join');
+      if (!response.ok) throw new Error('Sign-out request failed');
+    } catch {
+      setToastMessage({ text: 'Could not sign out. Try again when you’re connected.', type: 'error' });
+      return;
     }
+
+    loseSession();
   };
 
   const handleMobileTabChange = (tab: MobileNavTab) => {
@@ -199,50 +199,8 @@ export default function HomePage() {
   const refreshModerationAccess = useCallback(() => retrySessionCheck(attempt => attempt + 1), []);
 
   useEffect(() => {
-    let isMounted = true;
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 8000);
-    fetch('/api/auth/me', { signal: controller.signal, cache: 'no-store' })
-      .then((res) => {
-        if (!res.ok) throw new Error('Session verification unavailable');
-        return res.json();
-      })
-      .then((data) => {
-        if (!isMounted) return;
-        if (data.authenticated && data.member) {
-          setCurrentUser(data.member);
-          setStoredAuthMember(data.member);
-          if (data.token) setStoredAuthToken(data.token);
-          setSessionCheckFailed(false);
-          setIsSessionChecked(true);
-        } else if (data.authenticated === false) {
-          clearAuthSession();
-          router.replace('/join');
-        } else {
-          throw new Error('Unexpected session response');
-        }
-      })
-      .catch(() => {
-        if (isMounted) setSessionCheckFailed(true);
-      })
-      .finally(() => window.clearTimeout(timeout));
-    return () => {
-      isMounted = false;
-      window.clearTimeout(timeout);
-      controller.abort();
-    };
-  }, [router, sessionCheckAttempt]);
-
-  useEffect(() => {
     if (activeModal === 'mod' && !currentUser?.is_moderator) setActiveModal(null);
   }, [activeModal, currentUser?.is_moderator]);
-
-  useEffect(() => {
-    if (!sessionCheckFailed) return;
-    const retry = () => retrySessionCheck(attempt => attempt + 1);
-    window.addEventListener('online', retry);
-    return () => window.removeEventListener('online', retry);
-  }, [sessionCheckFailed]);
 
   // Detect viewer's local timezone (formatted as GMT offset to prevent disclosing physical location)
   useEffect(() => {
@@ -255,88 +213,119 @@ export default function HomePage() {
     }
   }, []);
 
-  // Load starred buddies from localStorage
+  const signedInMemberId = currentUser?.id;
   useEffect(() => {
+    if (!signedInMemberId) return;
     try {
-
-      const storedStarred = localStorage.getItem(STORAGE_KEY_STARRED);
-      if (storedStarred) {
-        setStarredMembers(JSON.parse(storedStarred));
-      }
-    } catch (err) {
-      console.warn('Failed to load local settings:', err);
+      const stored = JSON.parse(localStorage.getItem(`${STORAGE_KEY_STARRED}:${signedInMemberId}`) ?? '[]');
+      if (Array.isArray(stored)) setStarredMembers(stored);
+    } catch {
+      setStarredMembers([]);
     }
-  }, [activeModal]);
+  }, [signedInMemberId]);
 
-  // Fetch roster with offline localStorage snapshot caching and fallback
   const fetchRoster = useCallback(async () => {
+    const viewer = signedInId.current;
+    if (!viewer) return;
     try {
-      const token = getStoredAuthToken();
-      const headers: Record<string, string> = {};
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-
-      const res = await fetch('/api/members', { headers });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.members) {
-          setMembers(json.members);
-          setCurrentUser((prev) => {
-            if (!prev) return null;
-            const updated = json.members.find((m: Member) => m.id === prev.id);
-            return updated ? { ...prev, ...updated, role: prev.role, is_moderator: prev.is_moderator } : prev;
-          });
-          try {
-            localStorage.setItem(STORAGE_KEY_CACHED_ROSTER, JSON.stringify(rosterWithoutPrivateCounts(json.members)));
-          } catch {
-            // Ignore quota errors
-          }
-        }
+      const res = await fetch('/api/members', { cache: 'no-store' });
+      if (signedInId.current !== viewer) return;
+      if (res.status === 401 || res.status === 403) {
+        clearPrivateView();
+        retrySessionCheck(attempt => attempt + 1);
+        return;
       }
+      if (!res.ok) throw new Error('The roster is unavailable.');
+      const json = await res.json();
+      if (signedInId.current !== viewer) return;
+      if (json.viewerId !== viewer) {
+        clearPrivateView();
+        retrySessionCheck(attempt => attempt + 1);
+        return;
+      }
+      setMembers(json.members);
+      setCurrentUser(previous => {
+        const ownRow = json.members.find((member: Member) => member.id === viewer);
+        return previous?.id === viewer && ownRow
+          ? { ...previous, ...ownRow, role: previous.role, is_moderator: previous.is_moderator }
+          : previous;
+      });
     } catch (err) {
       console.error('Failed to load roster:', err);
-      const cached = readCachedRoster();
-      if (cached.length) setMembers(prev => prev.length === 0 ? cached : prev);
     } finally {
-      setLoading(false);
+      if (signedInId.current === viewer) setLoading(false);
     }
-  }, []);
+  }, [clearPrivateView]);
 
-  // Preload cached roster snapshot on initial mount & track online/offline connectivity
-  useEffect(() => {
-    const cached = readCachedRoster();
-    if (cached.length) {
-      setMembers(prev => prev.length === 0 ? cached : prev);
-      setLoading(false);
-    }
-
-    if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
-      setIsOffline(!navigator.onLine);
-    }
-
-    const handleOnline = () => {
-      setIsOffline(false);
-      fetchRoster();
-      syncPushSubscriptionHealth().catch(() => {});
-    };
-
-    const handleOffline = () => {
-      setIsOffline(true);
-    };
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
+  const refreshVerifiedRoster = useCallback(async (memberId: string, refreshPushHealth: boolean) => {
+    if (signedInId.current !== memberId) return;
+    await fetchRoster();
+    if (!refreshPushHealth || signedInId.current !== memberId) return;
+    const synced = await syncPushSubscriptionHealth().catch(() => false);
+    if (signedInId.current === memberId) setIsPushEnabled(synced);
   }, [fetchRoster]);
 
   useEffect(() => {
-    if (isSessionChecked) {
-      fetchRoster();
-    }
-  }, [fetchRoster, isSessionChecked]);
+    clearLegacyPrivateStorage();
+    let isMounted = true;
+    const viewer = signedInId.current;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
+    fetch('/api/auth/me', { signal: controller.signal, cache: 'no-store' })
+      .then((res) => {
+        if (!res.ok) throw new Error('Session verification unavailable');
+        return res.json();
+      })
+      .then((data) => {
+        if (!isMounted || signedInId.current !== viewer) return;
+        if (data.authenticated && data.member) {
+          acceptSession(data.member);
+          void refreshVerifiedRoster(data.member.id, viewer === data.member.id);
+        } else if (data.authenticated === false) {
+          loseSession();
+        } else {
+          throw new Error('Unexpected session response');
+        }
+      })
+      .catch(() => {
+        if (isMounted && signedInId.current === viewer) setSessionCheckFailed(true);
+      })
+      .finally(() => window.clearTimeout(timeout));
+    return () => {
+      isMounted = false;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [acceptSession, loseSession, refreshVerifiedRoster, sessionCheckAttempt]);
+
+  useEffect(() => {
+    setIsOffline(!navigator.onLine);
+    const handleOnline = () => {
+      setIsOffline(false);
+      retrySessionCheck(attempt => attempt + 1);
+    };
+    const handleOffline = () => setIsOffline(true);
+    const handleAccountChange = (event: StorageEvent) => {
+      if (event.key !== STORAGE_KEY_MEMBER_ID || event.newValue === signedInId.current) return;
+      clearPrivateView();
+      retrySessionCheck(attempt => attempt + 1);
+    };
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      clearPrivateView();
+      retrySessionCheck(attempt => attempt + 1);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('storage', handleAccountChange);
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('storage', handleAccountChange);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [clearPrivateView]);
 
   // "I'm in Bed" Check-In Safe Button handler
   const handleCheckIn = useCallback(async (memberId: string): Promise<boolean> => {
@@ -350,9 +339,7 @@ export default function HomePage() {
       setCurrentUser((prev) => (prev && prev.id === memberId ? { ...prev, is_in_bed: true, is_woke_up: false } : prev));
       setIsSleepShieldActive(true);
 
-      const token = getStoredAuthToken();
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
 
       const res = await fetch('/api/members/in-bed', {
         method: 'POST',
@@ -409,8 +396,6 @@ export default function HomePage() {
       try {
         setIsCheckingIn(true);
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        const token = getStoredAuthToken();
-        if (token) headers['Authorization'] = `Bearer ${token}`;
 
         const res = await fetch('/api/members/wake-up', {
           method: 'POST',
@@ -472,9 +457,7 @@ export default function HomePage() {
   const handleCancelInBed = useCallback(async (memberId: string): Promise<boolean> => {
     try {
       setIsCheckingIn(true);
-      const token = getStoredAuthToken();
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
 
       const res = await fetch('/api/members/in-bed', {
         method: 'POST',
@@ -591,46 +574,26 @@ export default function HomePage() {
     // 1. Recalculate local countdown timers
     setTick((prev) => prev + 1);
 
-    // 2. Re-fetch roster and current member session in parallel
+    const viewer = signedInId.current;
     try {
-      const token = getStoredAuthToken();
-      const headers: Record<string, string> = {};
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-
-      const [rosterRes, authRes] = await Promise.all([
-        fetch('/api/members', { headers }),
-        fetch('/api/auth/me', { headers, cache: 'no-store' }),
-      ]);
-
-      if (rosterRes.ok) {
-        const json = await rosterRes.json();
-        if (json.members) setMembers(json.members);
+      const authRes = await fetch('/api/auth/me', { cache: 'no-store' });
+      if (!authRes.ok || signedInId.current !== viewer) return;
+      const auth = await authRes.json();
+      if (signedInId.current !== viewer) return;
+      if (auth.authenticated === false) {
+        loseSession();
+        return;
       }
-
-      if (authRes.ok) {
-        const authJson = await authRes.json();
-        if (authJson.authenticated && authJson.member) {
-          setCurrentUser(authJson.member);
-          setStoredAuthMember(authJson.member);
-          if (authJson.token) setStoredAuthToken(authJson.token);
-          processDeepLinkAction(authJson.member);
-        } else if (authJson.authenticated === false) {
-          clearAuthSession();
-          setCurrentUser(null);
-          router.replace('/join');
-          return;
-        }
+      if (auth.authenticated && auth.member) {
+        acceptSession(auth.member);
+        await refreshVerifiedRoster(auth.member.id, viewer === auth.member.id);
       }
     } catch (err) {
       console.warn('Foreground sync failed:', err);
     }
-
-    // 3. Silent push subscription health-check
-    syncPushSubscriptionHealth().then(setIsPushEnabled);
-  }, [processDeepLinkAction, router]);
+  }, [acceptSession, loseSession, refreshVerifiedRoster]);
 
   // Wait for the Discord session before enrolling or repairing this device.
-  const signedInMemberId = currentUser?.id;
   useEffect(() => {
     if (!signedInMemberId || !isPushSupported()) return;
     let active = true;
@@ -722,7 +685,7 @@ export default function HomePage() {
         ? prev.filter((id) => id !== memberId)
         : [...prev, memberId];
       try {
-        localStorage.setItem(STORAGE_KEY_STARRED, JSON.stringify(next));
+        if (signedInMemberId) localStorage.setItem(`${STORAGE_KEY_STARRED}:${signedInMemberId}`, JSON.stringify(next));
       } catch (err) {
         console.warn('Failed to save starred buddies:', err);
       }
@@ -868,7 +831,7 @@ export default function HomePage() {
           <div className="mb-4 flex items-center justify-between rounded-xl border border-night-border bg-night-surface px-4 py-2.5 text-xs text-cream-secondary shadow-md animate-fade-in">
             <div className="flex items-center gap-2.5">
               <span className="h-2 w-2 rounded-full bg-status-amber animate-pulse shrink-0" />
-              <span>You are offline • Showing cached Fox Den times</span>
+              <span>You are offline. Updates will resume when you reconnect.</span>
             </div>
             <button
               onClick={() => fetchRoster()}

@@ -17,7 +17,7 @@ if (!process.env.SESSION_SECRET) {
 }
 
 const { supabaseAdmin } = await import('../src/lib/db.ts');
-const { createSessionToken } = await import('../src/lib/auth.ts');
+const { createFixtureSession } = await import('./fixtures/member-session.mjs');
 const { POST: handleUnsubscribePost, DELETE: handleUnsubscribeDelete } = await import('../src/app/api/push/unsubscribe/route.ts');
 
 console.log('🧪 Starting Push Unsubscribe Security & Authorization Verification Suite...\n');
@@ -80,8 +80,8 @@ async function run() {
   try {
     const memberAliceId = 'mem_alice_secure_001';
     const memberMalloryId = 'mem_mallory_attacker_002';
-    const aliceToken = createSessionToken({ memberId: memberAliceId, discordId: '100000000000000111' });
-    const malloryToken = createSessionToken({ memberId: memberMalloryId, discordId: '100000000000000222' });
+    const aliceToken = createFixtureSession({ memberId: memberAliceId, discordId: '100000000000000111' });
+    const malloryToken = createFixtureSession({ memberId: memberMalloryId, discordId: '100000000000000222' });
     const aliceEndpoint = 'https://fcm.googleapis.com/fcm/send/alice-device-token-123';
 
     // -------------------------------------------------------------
@@ -135,12 +135,12 @@ async function run() {
     console.log('\n--- 2. Authenticated Endpoint Unsubscription Scoping ---');
     installQueryStub();
 
-    // 2.1 Legitimate owner (Alice) unsubscribes specific endpoint via Bearer header
+    // 2.1 Signed-in owner unsubscribes a specific endpoint
     const aliceAuthReq = new Request('http://localhost:3000/api/push/unsubscribe', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${aliceToken}`,
+        Cookie: `zcatchers_session=${aliceToken}`,
       },
       body: JSON.stringify({ endpoint: aliceEndpoint }),
     });
@@ -188,7 +188,7 @@ async function run() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${malloryToken}`,
+        Cookie: `zcatchers_session=${malloryToken}`,
       },
       body: JSON.stringify({ endpoint: aliceEndpoint }),
     });
@@ -217,7 +217,7 @@ async function run() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${aliceToken}`,
+        Cookie: `zcatchers_session=${aliceToken}`,
       },
       body: JSON.stringify({ endpoint: '   ' }),
     });
@@ -230,7 +230,7 @@ async function run() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${aliceToken}`,
+        Cookie: `zcatchers_session=${aliceToken}`,
       },
       body: JSON.stringify({ endpoint: 12345 }),
     });
@@ -243,7 +243,7 @@ async function run() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${aliceToken}`,
+        Cookie: `zcatchers_session=${aliceToken}`,
       },
       body: '{"endpoint": "incomplete_json_payload...',
     });
@@ -256,7 +256,7 @@ async function run() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${aliceToken}`,
+        Cookie: `zcatchers_session=${aliceToken}`,
       },
       body: JSON.stringify(['malicious', 'array']),
     });
@@ -275,7 +275,7 @@ async function run() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${aliceToken}`,
+        Cookie: `zcatchers_session=${aliceToken}`,
       },
       body: JSON.stringify({}),
     });
@@ -299,7 +299,7 @@ async function run() {
       method: 'DELETE',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${aliceToken}`,
+        Cookie: `zcatchers_session=${aliceToken}`,
       },
       body: JSON.stringify({ endpoint: aliceEndpoint }),
     });
@@ -312,7 +312,7 @@ async function run() {
     const queryDeleteReq = new Request(`http://localhost:3000/api/push/unsubscribe?endpoint=${encodeURIComponent(aliceEndpoint)}`, {
       method: 'DELETE',
       headers: {
-        Authorization: `Bearer ${aliceToken}`,
+        Cookie: `zcatchers_session=${aliceToken}`,
       },
     });
     const queryDeleteRes = await handleUnsubscribeDelete(queryDeleteReq);
@@ -334,17 +334,16 @@ async function run() {
 
     const pushModalContent = fs.readFileSync(path.resolve('src/components/PushModal.tsx'), 'utf8');
     testAssert(
-      pushModalContent.includes('getStoredAuthToken') &&
-      pushModalContent.includes("headers['Authorization'] = `Bearer ${token}`;") &&
+      !pushModalContent.includes('getStoredAuthToken') &&
       pushModalContent.includes("fetch('/api/push/test'"),
-      'PushModal.tsx injects Authorization Bearer header into /api/push/test'
+      'Push settings uses the same-origin session cookie for push tests'
     );
 
     // A retry for a revoked credential may only fall back to unprovisioned rows.
     installQueryStub(null, [[], []]);
     const retriedUnlink = await handleUnsubscribePost(new Request('http://localhost:3000/api/push/unsubscribe', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${aliceToken}` },
+      headers: { Cookie: `zcatchers_session=${aliceToken}` },
       body: JSON.stringify({ endpoint: aliceEndpoint, rotation_credential: 'ab'.repeat(32) }),
     }));
     assert.equal(retriedUnlink.status, 200);
@@ -361,7 +360,7 @@ async function run() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${aliceToken}`,
+        Cookie: `zcatchers_session=${aliceToken}`,
       },
       body: JSON.stringify({ endpoint: aliceEndpoint }),
     });

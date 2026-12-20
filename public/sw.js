@@ -1,7 +1,7 @@
 // Z Catchers Service Worker
 // Versioned Shell, Offline Fallback, Multi-Device Push & Deep-Link Actions
 
-const CACHE_NAME = 'z-catchers-shell-v3';
+const CACHE_NAME = 'z-catchers-shell-v4';
 
 const PRECACHE_ASSETS = [
   '/manifest.json',
@@ -463,7 +463,7 @@ self.addEventListener('message', event => {
     }
     if (!subscription) return { success: false };
 
-    // Commit the credential in worker storage before the server disables legacy rotation.
+    // Commit the credential in worker storage before linking it on the server.
     await save(staged);
     const details = { member_id: memberId, notify_personal: notifyPersonal, notify_community: notifyCommunity };
     let result = await sendPushBinding(subscription.toJSON(), staged, details);
@@ -524,12 +524,12 @@ self.addEventListener('pushsubscriptionchange', event => {
     // A queued event may already have been superseded by a foreground sync.
     const browserSubscription = await self.registration.pushManager.getSubscription();
     if (browserSubscription && browserSubscription.endpoint !== subscription.endpoint) return;
-    let usedCredential = Boolean(staged.credential);
-    let result = await sendPushBinding(subscription.toJSON(), staged, { background: true });
-    if (usedCredential && !staged.credentialConfirmed && result.code === 'credential_required') {
-      usedCredential = false;
-      result = await sendPushBinding(subscription.toJSON(), { ...staged, credential: undefined }, { background: true });
+    if (!staged.credential) {
+      await save({ ...staged, repair: 'sign_in' });
+      await notifyPushBindingChanged(false);
+      return;
     }
+    const result = await sendPushBinding(subscription.toJSON(), staged, { background: true });
     if (!result.success) {
       await save({ ...staged, repair: result.repair });
       await notifyPushBindingChanged(false);
@@ -538,7 +538,7 @@ self.addEventListener('pushsubscriptionchange', event => {
     const { repair, ...confirmed } = staged;
     await save({
       ...confirmed,
-      credentialConfirmed: usedCredential,
+      credentialConfirmed: true,
       endpoint: subscription.endpoint,
       notifyPersonal: result.notifyPersonal,
       notifyCommunity: result.notifyCommunity,

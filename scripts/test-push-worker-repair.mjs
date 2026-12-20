@@ -59,7 +59,6 @@ runInNewContext(readFileSync('public/sw.js', 'utf8'), {
       init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
     });
     if (nextResponse === 'missing' && body.old_endpoint) return Response.json({ code: 'binding_missing' }, { status: 409 });
-    if (nextResponse === 'legacy' && body.rotation_credential) return Response.json({ code: 'credential_required' }, { status: 401 });
     if (nextResponse === 'offline') throw new TypeError('Network unavailable');
     if (nextResponse === 'unauthorized') return Response.json({}, { status: 401 });
     if (nextResponse === 'server_error') return Response.json({}, { status: 503 });
@@ -148,14 +147,20 @@ assert.equal(device.endpoint, replacement.endpoint);
 assert.equal(requests.at(-1).body.old_endpoint, undefined);
 assert.equal(requests.at(-1).body.notify_personal, false);
 
-// A previously staged credential must not block legacy rotation.
+// An unconfirmed credential may need signed-in repair. Never retry without it.
 device.credentialConfirmed = false;
-nextResponse = 'legacy';
+nextResponse = 'unauthorized';
+const beforeRotation = requests.length;
 await change(replacement, later);
-assert.equal(device.credentialConfirmed, false);
+assert.equal(requests.length, beforeRotation + 1);
+assert.equal(device.endpoint, replacement.endpoint);
+assert.equal(requests.at(-1).body.rotation_credential, credential);
+assert.equal(device.repair, 'sign_in');
+
+nextResponse = 'ok';
+assert.equal((await action('sync')).success, true);
 assert.equal(device.endpoint, later.endpoint);
-assert.equal(requests.at(-2).body.rotation_credential, credential);
-assert.equal(requests.at(-1).body.rotation_credential, undefined);
+assert.equal(device.credentialConfirmed, true);
 
 browserSubscription = null;
 await dispatch('pushsubscriptionchange', { oldSubscription: later });

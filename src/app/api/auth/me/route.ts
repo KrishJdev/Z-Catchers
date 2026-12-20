@@ -2,27 +2,19 @@ import { NextResponse } from 'next/server';
 import { supabaseAdmin, Member, getInMemorySleepLogs } from '@/lib/db';
 import {
   getRequestSession,
-  createSessionToken,
-  setSessionCookie,
+  SessionUnavailableError,
   sanitizeMember,
-  hasDatabaseModeratorRole,
 } from '@/lib/auth';
 import { DateTime } from 'luxon';
-import { getSleepCycleDate, toValidLuxonZone } from '@/lib/sleepEngine';
+import { checkCooldownPromotion, getSleepCycleDate, toValidLuxonZone } from '@/lib/sleepEngine';
 
-/**
- * GET: Retrieve the authenticated session member's profile and perform rolling session renewal.
- * Refreshes the 90-day session cookie and synchronizes moderator status from the active database profile.
- *
- * @param request - Incoming HTTP request with session cookie or Authorization header
- * @returns JSON response with authentication status and member entity, plus renewed Set-Cookie
- */
+/** Returns the linked member with their current sleep state. */
 export async function GET(request: Request) {
   try {
-    const session = getRequestSession(request);
+    const session = await getRequestSession(request);
 
-    if (!session?.discordId) {
-      return NextResponse.json({ authenticated: false, member: null }, { status: 200 });
+    if (!session) {
+      return NextResponse.json({ authenticated: false, member: null }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
 
     const { data: memberData, error } = await supabaseAdmin
@@ -37,28 +29,17 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Could not verify your session. Try again.' }, { status: 503 });
     }
     if (!memberData) {
-      return NextResponse.json({ authenticated: false, member: null }, { status: 200 });
+      return NextResponse.json({ authenticated: false, member: null }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
 
-    const currentMember = memberData as Member;
-
-    const effectiveIsMod = hasDatabaseModeratorRole(currentMember.role);
-
-    // Rolling 90-Day Session Renewal: Generate fresh token and extend expiration
-    const renewedToken = createSessionToken(
-      {
-        memberId: currentMember.id,
-        discordId: currentMember.discord_id || session.discordId || null,
-        isModerator: effectiveIsMod,
-      },
-      90
-    );
+    const nowUtc = DateTime.utc();
+    const currentMember = checkCooldownPromotion(memberData as Member, nowUtc).activeMember;
 
     const sanitized = sanitizeMember(currentMember);
 
     // Hydrate active sleep cycle in_bed and woke_up flags
     const sleeperZone = toValidLuxonZone(currentMember.timezone);
-    const sleeperNow = DateTime.utc().setZone(sleeperZone);
+    const sleeperNow = nowUtc.setZone(sleeperZone);
     const yesterdayDate = sleeperNow.minus({ days: 1 }).startOf('day').toISODate()!;
     const todayDate = sleeperNow.startOf('day').toISODate()!;
 
@@ -94,7 +75,7 @@ export async function GET(request: Request) {
       sanitized.in_bed_at = activeInBedAt;
     }
 
-    const localDate = getSleepCycleDate(currentMember, DateTime.utc(), hasOpenYesterday || Boolean(currentMember.is_in_bed));
+    const localDate = getSleepCycleDate(currentMember, nowUtc, hasOpenYesterday || Boolean(currentMember.is_in_bed));
     const cycleTypes = (logs || [])
       .filter((l: any) => l.local_date === localDate)
       .map((l: any) => l.notification_type);
@@ -115,18 +96,13 @@ export async function GET(request: Request) {
       sanitized.in_bed_at = null;
     }
 
-    const response = NextResponse.json({
-      authenticated: true,
-      member: sanitized,
-      token: renewedToken,
+    return NextResponse.json({ authenticated: true, member: sanitized }, {
+      headers: { 'Cache-Control': 'private, no-store' },
     });
-
-    // Refresh rolling 90-day HttpOnly cookie
-    setSessionCookie(response, renewedToken);
-
-    return response;
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unknown server error';
-    return NextResponse.json({ error: message }, { status: 500 });
+    const unavailable = err instanceof SessionUnavailableError;
+    return NextResponse.json({ error: 'Could not verify your session. Try again.' }, {
+      status: unavailable ? 503 : 500, headers: { 'Cache-Control': 'private, no-store' },
+    });
   }
 }

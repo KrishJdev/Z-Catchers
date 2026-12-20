@@ -1,69 +1,23 @@
 import { NextResponse } from 'next/server';
-import { SESSION_COOKIE_NAME } from '@/lib/auth';
+import { isSameOriginMutation, revokeRequestSession, SESSION_COOKIE_NAME } from '@/lib/auth';
 
-/**
- * Constructs a logout response clearing authentication and claim cookies.
- *
- * @returns NextResponse with expired session cookies
- */
-function createLogoutResponse() {
-  const response = NextResponse.json({
-    success: true,
-    message: 'Logged out successfully.',
-  });
+export async function POST(request: Request) {
+  const headers = { 'Cache-Control': 'private, no-store' };
+  if (!isSameOriginMutation(request)) {
+    return NextResponse.json({ error: 'Use a same-origin request.' }, { status: 403, headers });
+  }
+  try {
+    await revokeRequestSession(request);
+  } catch {
+    return NextResponse.json({ error: 'Could not finish signing out. Try again.' }, { status: 503, headers });
+  }
 
-  // Clear session cookie
-  response.cookies.set({
-    name: 'zcatchers_session',
-    value: '',
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    path: '/',
-    maxAge: 0,
-    expires: new Date(0),
-  });
-
-  // Clear claim and state cookies
-  response.cookies.set({
-    name: 'zcatchers_claim_token',
-    value: '',
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    path: '/',
-    maxAge: 0,
-    expires: new Date(0),
-  });
-
-  response.cookies.set({
-    name: 'zcatchers_oauth_state',
-    value: '',
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    path: '/',
-    maxAge: 0,
-    expires: new Date(0),
-  });
-
+  const response = NextResponse.json({ success: true }, { headers });
+  for (const name of [SESSION_COOKIE_NAME, 'zcatchers_claim_token', 'zcatchers_oauth_state']) {
+    response.cookies.set({
+      name, value: '', httpOnly: true, secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax', path: '/', maxAge: 0, expires: new Date(0),
+    });
+  }
   return response;
-}
-
-/**
- * POST: Terminate member session by clearing authentication cookies.
- *
- * @returns NextResponse confirming logout
- */
-export async function POST() {
-  return createLogoutResponse();
-}
-
-/**
- * GET: Terminate member session by clearing authentication cookies (browser fallback).
- *
- * @returns NextResponse confirming logout
- */
-export async function GET() {
-  return createLogoutResponse();
 }

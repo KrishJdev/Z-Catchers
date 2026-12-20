@@ -1,3 +1,4 @@
+import { POST as logout } from '../src/app/api/auth/logout/route.ts';
 import fs from 'fs';
 import path from 'path';
 
@@ -40,27 +41,18 @@ async function run() {
   // 5. Auth API Logout Route Verification
   console.log('\n--- 5. API Auth Logout Route (/api/auth/logout) ---');
   const routeContent = fs.readFileSync(path.resolve('src/app/api/auth/logout/route.ts'), 'utf8');
-  assert(routeContent.includes('zcatchers_session'), 'Route targets zcatchers_session cookie');
+  assert(routeContent.includes('SESSION_COOKIE_NAME'), 'Route targets zcatchers_session cookie');
   assert(routeContent.includes('maxAge: 0'), 'Cookie maxAge set to 0 to invalidate');
   assert(routeContent.includes('expires: new Date(0)'), 'Cookie expires set to epoch for universal browser deletion');
-  assert(routeContent.includes('export async function POST') && routeContent.includes('export async function GET'), 'Route supports both POST and GET methods');
+  assert(routeContent.includes('export async function POST') && !routeContent.includes('export async function GET'), 'Only POST can sign out');
 
-  // 6. Live Local API Endpoint Check (if server running and responsive)
-  console.log('\n--- 6. Live API Endpoint Verification ---');
-  try {
-    const res = await fetch('http://localhost:3000/api/auth/logout', { method: 'POST' });
-    if (res.status === 200) {
-      assert(res.status === 200, 'POST /api/auth/logout returns HTTP 200 OK');
-      const setCookie = res.headers.get('set-cookie') || '';
-      assert(setCookie.includes('zcatchers_session=') && (setCookie.includes('Max-Age=0') || setCookie.includes('Expires=Thu, 01 Jan 1970')), 'Response issues Set-Cookie clearing session cookie');
-      const json = await res.json();
-      assert(json.success === true, 'Response JSON confirms success: true');
-    } else {
-      console.log(`ℹ️ Local dev server returned status ${res.status} (dev server cache rebuild required after next build). Verified statically.`);
-    }
-  } catch {
-    console.log('ℹ️ Local server test skipped (server offline or non-blocking).');
+  const res = await logout(new Request('https://session.test/api/auth/logout', { method: 'POST' }));
+  assert(res.status === 200, 'POST /api/auth/logout returns HTTP 200 OK');
+  for (const name of ['zcatchers_session', 'zcatchers_oauth_state', 'zcatchers_claim_token']) {
+    const cookie = res.headers.getSetCookie().find(value => value.startsWith(name + '='));
+    assert(cookie?.includes('Max-Age=0'), 'Response clears ' + name);
   }
+  assert((await res.json()).success === true, 'Response confirms sign-out');
 
   if (failed) {
     console.error('\n❌ SOME VERIFICATIONS FAILED.');

@@ -27,8 +27,9 @@ function strikeEvidence(item: StaffMetastrikeRequest) {
   return 'No nightly strike recorded yet';
 }
 
-export function ModeratorMetastrikeQueue({ memberHandles, onReviewed, onAccessChanged }: {
+export function ModeratorMetastrikeQueue({ memberHandles, actorId, onReviewed, onAccessChanged }: {
   memberHandles: ReadonlyMap<string, string | null>;
+  actorId?: string;
   onReviewed: () => void;
   onAccessChanged?: () => void;
 }) {
@@ -173,6 +174,7 @@ export function ModeratorMetastrikeQueue({ memberHandles, onReviewed, onAccessCh
                       <li key={item.id} className="space-y-2 rounded-xl border border-night-border bg-night-elevated/65 p-3 [overflow-wrap:anywhere]">
                         <div className="flex flex-wrap gap-x-3 gap-y-1 text-sm font-semibold">
                           <ModerationMemberName name={item.member_name} handle={memberHandles.get(item.member_id)} />
+                          {item.member_id === actorId && <span className="text-status-amber">Your request</span>}
                           <time dateTime={item.cycle_date}>{metastrikeDate(item.cycle_date)}</time>
                           <span className="text-status-amber">{metastrikeOutcome(item)}</span>
                         </div>
@@ -211,7 +213,9 @@ export function ModeratorMetastrikeQueue({ memberHandles, onReviewed, onAccessCh
                           </form>
                         ) : filter === 'pending' && (
                           <div className="flex flex-wrap gap-2">
-                            <button type="button" className={button} disabled={busy || Boolean(editor)} onClick={() => void decide(item, 'approve')}>Approve</button>
+                            <button type="button" className={button} disabled={busy || Boolean(editor)} onClick={() => void decide(item, 'approve')}>
+                              {item.member_id === actorId ? 'Approve your request' : 'Approve'}
+                            </button>
                             <button type="button" className={button} disabled={busy || Boolean(editor)} onClick={() => startDecline(item)}>Decline</button>
                           </div>
                         )}

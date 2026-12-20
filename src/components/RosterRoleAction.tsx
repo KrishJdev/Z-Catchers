@@ -7,6 +7,8 @@ import { formatDiscordHandle } from './ModerationMemberName';
 export type ModeratorRoleChange = {
   member_id: string;
   expected_role: 'member' | 'moderator';
+  expected_discord_id: string | null;
+  expected_access_version: string;
   new_role: 'member' | 'moderator';
 };
 
@@ -25,12 +27,13 @@ export function RosterRoleAction({ member, isOwner, confirming, busy, onToggle, 
     if (confirming) cancel.current?.focus();
   }, [confirming]);
   const role = member.role;
-  if (!isOwner || role === 'owner') return null;
+  const accessVersion = member.access_version;
+  if (!isOwner || role === 'owner' || !accessVersion) return null;
   if (role === 'member' && (!member.is_active || !/^[0-9]+$/.test(member.discord_id ?? ''))) return null;
 
   const granting = role === 'member';
   const label = granting ? 'Make moderator' : 'Remove moderator';
-  const account = formatDiscordHandle(member.discord_handle) ?? member.discord_id;
+  const account = formatDiscordHandle(member.verified_discord_handle ?? null);
   return (
     <div>
       <button
@@ -52,6 +55,7 @@ export function RosterRoleAction({ member, isOwner, confirming, busy, onToggle, 
             {account && <span className="text-cream-secondary"> ({account})</span>}
             {granting ? ' a moderator?' : '?'}
           </p>
+          {member.discord_id && <p className="mt-1 break-all text-cream-secondary">Discord ID {member.discord_id}</p>}
           <div className="mt-2 flex flex-wrap gap-2">
             <button
               type="button"
@@ -59,6 +63,8 @@ export function RosterRoleAction({ member, isOwner, confirming, busy, onToggle, 
               onClick={() => onConfirm({
                 member_id: member.id,
                 expected_role: role,
+                expected_discord_id: member.discord_id ?? null,
+                expected_access_version: accessVersion,
                 new_role: granting ? 'moderator' : 'member',
               })}
               className="min-h-[44px] rounded-lg bg-status-amber px-3 font-bold text-night-bg hover:bg-status-amber/90 disabled:opacity-50"

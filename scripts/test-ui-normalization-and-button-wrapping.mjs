@@ -59,7 +59,8 @@ assert(
   modDrawerContent.includes('min-h-[44px] items-center justify-center gap-2 rounded-xl border border-status-sage/40 bg-status-sage/15 px-3.5 text-xs font-bold text-status-sage transition-colors hover:bg-status-sage/25 disabled:opacity-50 whitespace-nowrap shadow-sm'),
   'Webhook digest button must have min-h-[44px] and whitespace-nowrap'
 );
-assert.match(modDrawerContent, /className=\{secondaryButton \+ ' min-w-\[44px\]'\}/);
+assert.match(modDrawerContent, /const secondaryButton = 'inline-flex min-h-\[44px\] min-w-\[44px\]/);
+assert.match(modDrawerContent, /disabled=\{busy \|\| unavailable \|\| \(needsReason && !confirmation.reason.trim\(\)\)\}/);
 
 // 11. SleepCalendarModal: Edit Schedule button normalized with min-h-[44px] and whitespace-nowrap shrink-0
 const sleepCalendarModalPath = path.resolve('src/components/SleepCalendarModal.tsx');

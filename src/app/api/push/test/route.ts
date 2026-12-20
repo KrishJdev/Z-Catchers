@@ -13,7 +13,7 @@ import { getRequestSession } from '@/lib/auth';
  */
 export async function POST(request: Request) {
   try {
-    const session = getRequestSession(request);
+    const session = await getRequestSession(request);
     if (!session?.discordId) {
       return NextResponse.json(
         { error: 'Unauthorized. You must be logged in to send a test notification.' },

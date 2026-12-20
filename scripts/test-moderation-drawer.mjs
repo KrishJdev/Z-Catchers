@@ -12,7 +12,9 @@ const member = {
   is_active: true,
   discord_id: '1005',
   discord_username: 'Night Fox',
-  discord_handle: 'nightfox',
+  discord_handle: 'editable',
+  verified_discord_handle: 'nightfox',
+  access_version: 'reviewed-access-version',
 };
 const render = (Component, props) => renderToStaticMarkup(createElement(Component, props));
 const memberName = handle => render(ModerationMemberName, { name: member.discord_username, handle });
@@ -32,7 +34,9 @@ assert.match(roleAction(), /Make moderator for Night Fox/);
 assert.doesNotMatch(roleAction(), />Confirm<|>Cancel</);
 const confirmation = roleAction({}, { confirming: true });
 assert.match(confirmation, /Make <strong>Night Fox<\/strong>.*@nightfox.* a moderator\?/);
-assert.equal(roleAction({ discord_handle: '@nightfox' }, { confirming: true }), confirmation);
+assert.equal(roleAction({ discord_handle: '@other' }, { confirming: true }), confirmation);
+assert.match(confirmation, /Discord ID 1005/);
+assert.doesNotMatch(confirmation, /@editable/);
 assert.match(confirmation, /aria-expanded="true"/);
 assert.match(confirmation, />Confirm<\/button>.*>Cancel<\/button>/);
 assert.equal((confirmation.match(/min-h-\[44px\]/g) || []).length, 3);

@@ -11,9 +11,10 @@ import {
   isTestMemberFixture,
 } from '@/lib/db';
 import { DateTime } from 'luxon';
-import { authorizeProfileAction, cancelOwnSleepCheckIn, staffIdentity, staffWriteError } from '@/lib/moderation';
+import { authorizeProfileAction, cancelOwnSleepCheckIn, checkStaffSleepVersion, staffCorrectionReason, staffIdentity, staffWriteError } from '@/lib/moderation';
 import {
   calculateSleepStreak,
+  checkCooldownPromotion,
   getSleepCycleDate,
   resolveActiveSleepCycle,
   resolveActiveSleepCycleWindow,
@@ -36,17 +37,19 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Missing memberId query parameter' }, { status: 400 });
     }
 
-    const { data: member, error: memberErr } = await supabaseAdmin
+    const { data: rawMember, error: memberErr } = await supabaseAdmin
       .from('members')
       .select('*')
       .eq('id', memberId)
       .single();
 
-    if (memberErr || !member) {
+    if (memberErr || !rawMember) {
       return NextResponse.json({ error: 'Member not found' }, { status: 404 });
     }
 
-    const sleeperNow = DateTime.utc().setZone(toValidLuxonZone(member.timezone));
+    const nowUtc = DateTime.utc();
+    const member = checkCooldownPromotion(rawMember, nowUtc).activeMember;
+    const sleeperNow = nowUtc.setZone(toValidLuxonZone(member.timezone));
     const yesterdayDate = sleeperNow.minus({ days: 1 }).startOf('day').toISODate()!;
 
     // Fetch member's recent check-ins and woke-up logs
@@ -70,7 +73,7 @@ export async function GET(request: Request) {
 
     const activeCycle = resolveActiveSleepCycleWindow(
       member,
-      DateTime.utc(),
+      nowUtc,
       hasOpenYesterday || Boolean(member.is_in_bed)
     );
     const cycleDate = activeCycle.cycleAnchorDate;
@@ -113,12 +116,16 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Member not found' }, { status: 404 });
     }
 
-    const member = rawMember;
-
-    const staff = await authorizeProfileAction(request, member);
+    const explicitStaffAction = body.staff_action === true;
+    const staff = await authorizeProfileAction(request, rawMember, explicitStaffAction);
     if (staff instanceof Response) return staff;
 
     const nowUtc = DateTime.utc();
+    const member = checkCooldownPromotion(rawMember, nowUtc).activeMember;
+    if (staff) {
+      const stale = checkStaffSleepVersion(member, body.expected_updated_at);
+      if (stale) return stale;
+    }
     const sleeperNow = nowUtc.setZone(toValidLuxonZone(member.timezone));
     
     // Standardized Active Sleep Cycle Window Resolution
@@ -135,6 +142,8 @@ export async function POST(request: Request) {
     }
 
     if (staff) {
+      const reason = staffCorrectionReason(body.reason);
+      if (reason instanceof Response) return reason;
       if (!['cancel', 'wake_up', 'check_in'].includes(action)) {
         return NextResponse.json({ error: 'Unknown check-in action.' }, { status: 400 });
       }
@@ -158,7 +167,7 @@ export async function POST(request: Request) {
       const { data, error } = await supabaseAdmin.rpc('moderate_sleep', {
         ...staffIdentity(staff), p_target_id: member.id,
         p_action: action === 'cancel' ? 'cancel_checkin' : action,
-        p_cycle: localDate, p_now: nowUtc.toISO(), p_expected_updated_at: member.updated_at, p_entry: entry,
+        p_cycle: localDate, p_now: nowUtc.toISO(), p_expected_updated_at: body.expected_updated_at, p_entry: { ...entry, staff_reason: reason },
       });
       if (error || !data) return staffWriteError(error);
       if (data.sleep_log) setInMemorySleepLog(data.sleep_log);

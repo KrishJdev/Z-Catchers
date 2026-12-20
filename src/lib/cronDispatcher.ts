@@ -30,6 +30,7 @@ import { pushTtlBefore, sendPushNotification } from '@/lib/pushServer';
 import { pushActionsFor, type PushAction } from '@/lib/pushActions';
 import { sendBedtimeDiscordWebhook, sendStrikeDiscordWebhook } from '@/lib/discordWebhook';
 import { issueAutomaticBedtimeStrike, getNightlyStrikeLog, getStrikeAlertTotal } from '@/lib/strikes';
+import { pendingScheduleSnapshot } from '@/lib/pendingSchedule';
 
 // Preserve in-memory fallback cron locks on globalThis across module reloads and chunks
 const globalForCronLocks = globalThis as unknown as {
@@ -417,13 +418,13 @@ export async function executeNotificationDispatcher(options: {
     rawMembers = getAllInMemoryMembers().filter((m) => m.is_active);
   }
 
-  // 2. Perform self-healing 48-hour cooldown promotions
+  // 2. Promote due schedules in the dispatcher. Dry runs use the read projection.
   const activeMembers: Member[] = [];
   for (const rawM of rawMembers as Member[]) {
     const m = hydrateMemberWeekendHours(rawM);
     const { promoted, activeMember } = checkCooldownPromotion(m, nowUtc);
     if (promoted && !options.dryRun) {
-      const promotion = await updateMemberSafe(m.id, {
+      const updates = {
         bedtime_local: activeMember.bedtime_local,
         wake_time_local: activeMember.wake_time_local,
         timezone: activeMember.timezone,
@@ -438,21 +439,29 @@ export async function executeNotificationDispatcher(options: {
         pending_weekly_schedule: null,
         pending_effective_at: null,
         updated_at: nowUtc.toISO(),
-      }, { conditions: { pending_effective_at: m.pending_effective_at } })
-        .catch(error => ({ data: null, error }));
+      };
+      const promotion = isSupabaseConfigured
+        ? await supabaseAdmin.rpc('promote_due_schedule', {
+          p_member_id: m.id,
+          p_expected_revision: rawM.strike_schedule_revision,
+          p_expected_pending: pendingScheduleSnapshot(rawM),
+          p_as_of: nowUtc.toISO(),
+        })
+        : await updateMemberSafe(m.id, updates, { conditions: { is_active: true, pending_effective_at: m.pending_effective_at } });
       if (promotion.error) {
         results.details.errors.push(`Could not promote the pending schedule for ${m.id}. It will be rechecked on the next run.`);
         continue;
       }
       if (promotion.data) {
         results.promotionsCount++;
-        if (promotion.data.is_active) activeMembers.push(promotion.data);
+        if (promotion.data.is_active) activeMembers.push(hydrateMemberWeekendHours(promotion.data));
       } else {
         const stored = await getMemberByIdSafe(m.id, { requireFresh: true });
         if (stored.error || !stored.data) {
           results.details.errors.push(`Could not verify the stored schedule for ${m.id} after a concurrent update.`);
         } else if (stored.data.is_active) {
-          activeMembers.push(stored.data);
+          const refreshed = checkCooldownPromotion(hydrateMemberWeekendHours(stored.data), nowUtc);
+          if (!refreshed.promoted) activeMembers.push(refreshed.activeMember);
         }
       }
       continue;

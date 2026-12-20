@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { verifyModeratorSession, isSameOriginMutation } from '@/lib/auth';
+import { verifyModeratorSession, isSameOriginMutation, requireRecentStaffSignIn } from '@/lib/auth';
 import { staffIdentity, staffWriteError } from '@/lib/moderation';
 import { supabaseAdmin, Member } from '@/lib/db';
 import {
@@ -58,6 +58,9 @@ export async function POST(request: Request) {
     const auth = await verifyModeratorSession(request);
     if (!auth.authorized) return NextResponse.json({ error: auth.error }, { status: auth.status });
     if (auth.actor.role !== 'owner') return NextResponse.json({ error: 'Owner access is required.' }, { status: 403 });
+
+    const reauthenticate = requireRecentStaffSignIn(auth.actor);
+    if (reauthenticate) return reauthenticate;
 
     const { action, webhook_url } = await request.json().catch(() => ({}));
     const audit = () => supabaseAdmin.rpc('record_moderation_webhook_action', {

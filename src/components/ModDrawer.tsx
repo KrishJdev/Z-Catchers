@@ -13,6 +13,7 @@ import { ModeratorPunishmentQueue } from '@/components/ModeratorPunishmentQueue'
 import { ModeratorMetastrikeQueue } from '@/components/ModeratorMetastrikeQueue';
 import { ModeratorStrikeReview } from '@/components/ModeratorStrikeReview';
 import { ResponsiveDialog } from '@/components/ResponsiveDialog';
+import { CommunityAdmissionControls } from '@/components/CommunityAdmissionControls';
 import { RosterRoleAction, type ModeratorRoleChange } from '@/components/RosterRoleAction';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { FoxMascot } from './FoxMascot';
@@ -69,9 +70,9 @@ const moderationTabs = [
   ['punishments', 'Punishments'],
   ['metastrikes', 'Metastrikes'],
 ] as const;
-const secondaryButton = 'inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-night-border px-3 py-1.5 text-sm font-semibold text-cream-primary hover:bg-night-elevated focus-visible:outline focus-visible:outline-status-amber disabled:opacity-50';
+const secondaryButton = 'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-lg border border-night-border px-3 py-1.5 text-sm font-semibold text-cream-primary hover:bg-night-elevated focus-visible:outline focus-visible:outline-status-amber disabled:opacity-50';
 const primaryButton = 'inline-flex min-h-[44px] items-center justify-center rounded-lg bg-status-amber px-3 py-1.5 text-sm font-bold text-night-bg focus-visible:outline focus-visible:outline-status-amber disabled:opacity-50';
-type MemberAction = 'active' | 'clear' | 'wake';
+type MemberAction = 'active' | 'clear' | 'wake' | 'pass_decrease' | 'pass_increase';
 
 const memberRoleLabel = (member: Member) => member.role === 'owner' ? 'Owner' : member.role === 'moderator' ? 'Moderator' : 'Member';
 const strikeTotal = (member: Member) => Math.max(member.strikes_used ?? 0, member.strikes_count ?? 0);
@@ -128,7 +129,8 @@ export function ModDrawer({
   const [modMembers, setModMembers] = useState<ModerationRosterMember[]>([]);
   const [rosterStatus, setRosterStatus] = useState<'loading' | 'ready' | 'error' | 'denied'>('loading');
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
-  const [confirmation, setConfirmation] = useState<{ action: MemberAction; member: Member } | null>(null);
+  const [confirmation, setConfirmation] = useState<{ action: MemberAction; member: Member; reason: string } | null>(null);
+  const [purgeReason, setPurgeReason] = useState<string | null>(null);
   const contentPane = useRef<HTMLDivElement>(null);
   const detailPane = useRef<HTMLElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -158,6 +160,7 @@ export function ModDrawer({
   // UI status feedback
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [reauthRequired, setReauthRequired] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const isModUser = Boolean(currentUser?.is_moderator);
@@ -165,8 +168,14 @@ export function ModDrawer({
   const actorRole = currentUser?.role;
   const isOwner = isModUser && actorRole === 'owner';
   const actorId = currentUser?.id;
-  const canManage = useCallback((member: Member) => isModUser && member.id !== actorId &&
-    (member.role === 'member' || (isOwner && member.role === 'moderator')), [isModUser, actorId, isOwner]);
+  const canManage = useCallback((member: Member) => isModUser && (member.id === actorId
+    ? isOwner && member.is_active
+    : member.role === 'member' || (isOwner && member.role === 'moderator')), [isModUser, actorId, isOwner]);
+  async function readActionResponse(response: Response) {
+    if (response.status === 428) setReauthRequired(true);
+    return response.json();
+  }
+
   const selectedMember = modMembers.find(member => member.id === selectedMemberId);
   const strikeReviewMember = isModUser && selectedMember?.id === strikeReviewMemberId && selectedMember.can_review_strikes
     ? selectedMember : undefined;
@@ -245,6 +254,7 @@ export function ModDrawer({
     setRoleChangeTarget(null);
     setStrikeReviewMemberId(null);
     setConfirmation(null);
+    setPurgeReason(null);
     setModMembers([]);
     setRosterStatus('loading');
     setRosterRefreshFailed(false);
@@ -298,10 +308,16 @@ export function ModDrawer({
     }
     if (roleChangeTarget && (!isOwner || !selectedMember || !canManage(selectedMember) || rosterRefreshFailed ||
       selectedMember.role !== roleChangeTarget.role || selectedMember.is_active !== roleChangeTarget.is_active ||
-      selectedMember.discord_id !== roleChangeTarget.discord_id)) setRoleChangeTarget(null);
+      selectedMember.discord_id !== roleChangeTarget.discord_id ||
+      selectedMember.access_version !== roleChangeTarget.access_version)) setRoleChangeTarget(null);
     if (confirmation && (!selectedMember || !canManage(selectedMember) || rosterRefreshFailed ||
       selectedMember.role !== confirmation.member.role || selectedMember.is_active !== confirmation.member.is_active ||
       selectedMember.is_in_bed !== confirmation.member.is_in_bed ||
+      (confirmation.action === 'active' && selectedMember.access_version !== confirmation.member.access_version) ||
+      ((confirmation.action === 'pass_decrease' || confirmation.action === 'pass_increase') &&
+        passTotal(selectedMember) !== passTotal(confirmation.member)) ||
+      (confirmation.action === 'wake' && (selectedMember.updated_at !== confirmation.member.updated_at ||
+        selectedMember.in_bed_at !== confirmation.member.in_bed_at)) ||
       selectedMember.last_notified_cycle_date !== confirmation.member.last_notified_cycle_date ||
       selectedMember.last_wake_cycle_date !== confirmation.member.last_wake_cycle_date)) setConfirmation(null);
   }, [isOwner, activeTab, selectedMemberId, selectedMember, editingMember, activeEditor, strikeReviewMemberId,
@@ -319,7 +335,7 @@ export function ModDrawer({
         body: JSON.stringify({ action: 'set_moderator', ...change }),
       });
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
-      const data = await res.json();
+      const data = await readActionResponse(res);
       if (!res.ok) {
         if ([401, 403, 404, 409].includes(res.status)) await fetchModRoster(true);
         setErrorMessage(data.error || 'Could not change moderator access.');
@@ -365,7 +381,7 @@ export function ModDrawer({
         }),
       });
 
-      const data = await res.json();
+      const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
       if (!res.ok) {
@@ -413,7 +429,7 @@ export function ModDrawer({
         }),
       });
 
-      const data = await res.json();
+      const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
       if (!res.ok) {
@@ -475,7 +491,7 @@ export function ModDrawer({
         }),
       });
 
-      const data = await res.json();
+      const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
       if (!res.ok) {
@@ -512,7 +528,7 @@ export function ModDrawer({
         }),
       });
 
-      const data = await res.json();
+      const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
       if (!res.ok) {
@@ -660,7 +676,7 @@ export function ModDrawer({
         }),
       });
 
-      const data = await res.json();
+      const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404].includes(res.status)) await fetchModRoster(true);
       if (res.status === 409) {
@@ -686,7 +702,7 @@ export function ModDrawer({
     }
   };
 
-  const handleAdjustPasses = async (member: Member, delta: number) => {
+  const handleAdjustPasses = async (member: Member, delta: number, reason: string) => {
     setActionLoadingId(`passes_${member.id}`);
     setErrorMessage(null);
 
@@ -698,10 +714,11 @@ export function ModDrawer({
           action: 'adjust_passes',
           member_id: member.id,
           metastrike_delta: delta,
+          reason,
         }),
       });
 
-      const data = await res.json();
+      const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
       if (!res.ok) {
@@ -720,7 +737,7 @@ export function ModDrawer({
     }
   };
 
-  const handleClearMetastrikeLog = async (member: Member) => {
+  const handleClearMetastrikeLog = async (member: Member, reason: string) => {
     setActionLoadingId(`clear_${member.id}`);
     setErrorMessage(null);
 
@@ -731,10 +748,11 @@ export function ModDrawer({
         body: JSON.stringify({
           action: 'clear_metastrike_log',
           member_id: member.id,
+          reason,
         }),
       });
 
-      const data = await res.json();
+      const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
       if (!res.ok) {
@@ -764,14 +782,15 @@ export function ModDrawer({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'toggle_active',
-
+          action: 'set_member_active',
           member_id: member.id,
           is_active: nextStatus,
+          expected_active: member.is_active,
+          expected_access_version: member.access_version,
         }),
       });
 
-      const data = await res.json();
+      const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
       if (!res.ok) {
@@ -795,13 +814,9 @@ export function ModDrawer({
   }, [modMembers]);
 
   const handlePurgeDemoMembers = async () => {
-    if (
-      !window.confirm(
-        'Are you sure you want to remove the default pre-seeded demo profiles (Aoi, SarahK, Marcus, Arjun)?'
-      )
-    ) {
-      return;
-    }
+    if (!purgeReason?.trim()) return;
+    const reason = purgeReason.trim();
+    setPurgeReason(null);
     setActionLoadingId('purge_demo');
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -811,10 +826,10 @@ export function ModDrawer({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'purge_seed_members',
-
+          reason,
         }),
       });
-      const data = await res.json();
+      const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
       if (!res.ok) {
@@ -846,6 +861,7 @@ export function ModDrawer({
     setStrikeReviewMemberId(null);
     setRoleChangeTarget(null);
     setConfirmation(null);
+    setPurgeReason(null);
   }
 
   function changeTab(tab: typeof activeTab) {
@@ -881,7 +897,7 @@ export function ModDrawer({
     return fetchModRoster(rosterStatus === 'ready');
   }
 
-  async function handleUndoSleep(member: Member) {
+  async function handleUndoSleep(member: Member, reason: string) {
     setActionLoadingId(`wake_${member.id}`);
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -889,7 +905,7 @@ export function ModDrawer({
       const res = await fetch('/api/members/in-bed', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ memberId: member.id, action: 'cancel' }),
+        body: JSON.stringify({ memberId: member.id, action: 'cancel', staff_action: true, expected_updated_at: member.updated_at, reason }),
       });
       if (!res.ok) {
         if (res.status === 401 || res.status === 403) handleDrawerAccessChanged();
@@ -910,33 +926,47 @@ export function ModDrawer({
 
   function renderMemberTools(member: ModerationRosterMember) {
     const allowed = !rosterRefreshFailed && canManage(member);
-    const canManageAccount = isOwner && allowed;
+    const canChangeActive = allowed && member.id !== actorId && Boolean(member.access_version);
+    const canManageAccount = isOwner && allowed && member.id !== actorId;
     const busy = Boolean(actionLoadingId) || savingRoleChange;
     const presentTime = (bedtime: string, wake: string) => (
       <span className="tabular-nums">{bedtime} bedtime · {wake} wake</span>
     );
-    const confirmAction = (action: MemberAction, label: string, prompt: string, run: () => Promise<void>) => {
-      const confirming = confirmation?.action === action && confirmation.member.role === member.role && confirmation.member.is_active === member.is_active;
+    const confirmAction = (action: MemberAction, label: string, prompt: string,
+      run: (reviewed: Member, reason: string) => Promise<void>, unavailable = false) => {
+      const needsReason = action !== 'active';
+      const confirming = confirmation?.action === action && confirmation.member.id === member.id &&
+        confirmation.member.role === member.role && confirmation.member.is_active === member.is_active &&
+        (action !== 'active' || confirmation.member.access_version === member.access_version);
       const id = `mod-member-confirm-${action}`;
       return (
         <div className="space-y-2">
           <button type="button" id={`${id}-trigger`} aria-expanded={confirming} aria-controls={confirming ? id : undefined}
-            disabled={busy} className={secondaryButton + ' !text-status-coral'}
+            disabled={busy || unavailable} className={secondaryButton + ' !text-status-coral'}
             onClick={() => {
               setRoleChangeTarget(null);
-              setConfirmation(confirming ? null : { action, member });
-              if (!confirming) focusControl(`${id}-cancel`);
+              setConfirmation(confirming ? null : { action, member, reason: '' });
+              if (!confirming) focusControl(`${id}-${needsReason ? 'reason' : 'cancel'}`);
             }}>
             {label}
           </button>
           {confirming && (
             <div id={id} className="rounded-lg border border-night-border bg-night-bg p-3 text-sm">
               <p className="break-words">{prompt} <strong><ModerationMemberName name={member.discord_username} handle={member.discord_handle} /></strong>?</p>
+              {needsReason && (
+                <label className="mt-2 block">
+                  Reason for the audit
+                  <textarea id={`${id}-reason`} value={confirmation.reason} maxLength={500} rows={2}
+                    onChange={event => setConfirmation({ ...confirmation, reason: event.target.value })}
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-night-border bg-night-bg px-3 py-2 text-base focus-visible:outline focus-visible:outline-status-amber" />
+                </label>
+              )}
               <div className="mt-2 flex flex-wrap gap-2">
-                <button type="button" className={primaryButton + ' !bg-status-coral'} disabled={busy} onClick={() => {
+                <button type="button" className={primaryButton + ' !bg-status-coral'}
+                  disabled={busy || unavailable || (needsReason && !confirmation.reason.trim())} onClick={() => {
                   setConfirmation(null);
                   focusControl('mod-member-heading');
-                  void run();
+                  void run(confirmation.member, confirmation.reason.trim());
                 }}>Confirm</button>
                 <button type="button" id={`${id}-cancel`} className={secondaryButton} onClick={() => {
                   setConfirmation(null);
@@ -1000,7 +1030,7 @@ export function ModDrawer({
           </div>
           {allowed && member.is_active && (member.is_in_bed || (member.last_notified_stage === 'IN_BED_EARLY' &&
             member.last_notified_cycle_date !== member.last_wake_cycle_date)) &&
-            confirmAction('wake', 'Wake Up / Undo Sleep', 'Undo the sleep check-in for', () => handleUndoSleep(member))}
+            confirmAction('wake', 'Wake Up / Undo Sleep', 'Undo the sleep check-in for', handleUndoSleep)}
         </section>
 
         {(member.can_review_strikes || canManageAccount) && (
@@ -1013,15 +1043,15 @@ export function ModDrawer({
                 <p>Strikes <strong className="tabular-nums text-cream-primary">{strikeTotal(member)}</strong></p>
                 <div className="flex flex-wrap items-center gap-2">
                   <span>Metastrikes <strong className="tabular-nums text-cream-primary">{passTotal(member)}/3</strong></span>
-                  {canManageAccount && (
-                    <div className="flex gap-1">
-                      <button type="button" aria-label="Decrease Metastrikes used" disabled={busy || passTotal(member) <= 0}
-                        className={secondaryButton + ' min-w-[44px]'} onClick={() => void handleAdjustPasses(member, -1)}>−</button>
-                      <button type="button" aria-label="Increase Metastrikes used" disabled={busy || passTotal(member) >= 3}
-                        className={secondaryButton + ' min-w-[44px]'} onClick={() => void handleAdjustPasses(member, 1)}>+</button>
-                    </div>
-                  )}
                 </div>
+              </div>
+            )}
+            {!member.strike_counts_unavailable && canManageAccount && (
+              <div className="flex flex-wrap items-start gap-2">
+                {confirmAction('pass_decrease', 'Decrease Metastrikes used', 'Decrease the Metastrikes used by',
+                  (reviewed, reason) => handleAdjustPasses(reviewed, -1, reason), passTotal(member) <= 0)}
+                {confirmAction('pass_increase', 'Increase Metastrikes used', 'Increase the Metastrikes used by',
+                  (reviewed, reason) => handleAdjustPasses(reviewed, 1, reason), passTotal(member) >= 3)}
               </div>
             )}
             {member.can_review_strikes && !rosterRefreshFailed && (
@@ -1034,7 +1064,7 @@ export function ModDrawer({
                   setStrikeReviewMemberId(member.id);
                 }}>Edit strikes</button>
             )}
-            {canManageAccount && confirmAction('clear', 'Clear tonight’s Metastrike', 'Clear tonight’s Metastrike for', () => handleClearMetastrikeLog(member))}
+            {canManageAccount && confirmAction('clear', 'Clear tonight’s Metastrike', 'Clear tonight’s Metastrike for', handleClearMetastrikeLog)}
           </section>
         )}
 
@@ -1044,8 +1074,7 @@ export function ModDrawer({
             {member.discord_id ? 'Discord linked' : 'Discord not linked'}
           </p>
           {canManageAccount && (
-            <>
-              <RosterRoleAction member={member} isOwner busy={busy}
+            <RosterRoleAction member={member} isOwner busy={busy}
                 confirming={roleChangeTarget?.id === member.id && roleChangeTarget.role === member.role &&
                   roleChangeTarget.is_active === member.is_active && roleChangeTarget.discord_id === member.discord_id}
                 onToggle={() => {
@@ -1053,10 +1082,9 @@ export function ModDrawer({
                   setRoleChangeTarget(target => target?.id === member.id ? null : member);
                 }}
                 onConfirm={change => { focusControl('mod-member-heading'); void handleModeratorRoleChange(change, member); }} />
-              {confirmAction('active', member.is_active ? 'Deactivate member' : 'Reactivate member',
-                member.is_active ? 'Deactivate' : 'Reactivate', () => handleToggleActive(member))}
-            </>
           )}
+          {canChangeActive && confirmAction('active', member.is_active ? 'Deactivate member' : 'Reactivate member',
+            member.is_active ? 'Deactivate' : 'Reactivate', handleToggleActive)}
         </section>
       </>
     );
@@ -1452,7 +1480,7 @@ export function ModDrawer({
           </nav>
         </header>
 
-        {(rosterStatus === 'error' || rosterRefreshFailed || errorMessage || successMessage) && (
+        {(rosterStatus === 'error' || rosterRefreshFailed || errorMessage || successMessage || reauthRequired) && (
           <div className="shrink-0 space-y-1 border-b border-night-border px-3 py-1.5 sm:px-5">
             {(rosterStatus === 'error' || rosterRefreshFailed) && (
               <div className="flex flex-wrap items-center gap-x-2 text-sm text-status-coral">
@@ -1460,6 +1488,9 @@ export function ModDrawer({
                 <button type="button" onClick={() => void refreshRoster()} disabled={loadingMembers}
                   className={secondaryButton}>Retry roster refresh</button>
               </div>
+            )}
+            {reauthRequired && (
+              <a href="/api/auth/discord?prompt=consent" className={secondaryButton}>Sign in again with Discord</a>
             )}
             {errorMessage && <p role="alert" className="break-words text-sm text-status-coral">{errorMessage}</p>}
             {successMessage && <p role="status" className="break-words text-sm text-status-sage">{successMessage}</p>}
@@ -1471,13 +1502,13 @@ export function ModDrawer({
           {activeTab === 'punishments' && (
             <section aria-labelledby="mod-punishments-heading" className="space-y-3">
               <h3 id="mod-punishments-heading" className="text-base font-bold">Punishment queue</h3>
-              <ModeratorPunishmentQueue memberHandles={memberHandles} onTaskChanged={onRosterChanged} onAccessChanged={handleDrawerAccessChanged} />
+              <ModeratorPunishmentQueue memberHandles={memberHandles} actorId={actorId} onTaskChanged={onRosterChanged} onAccessChanged={handleDrawerAccessChanged} />
             </section>
           )}
           {activeTab === 'metastrikes' && (
             <section aria-labelledby="mod-metastrikes-heading" className="space-y-3">
               <h3 id="mod-metastrikes-heading" className="text-base font-bold">Metastrike queue</h3>
-              <ModeratorMetastrikeQueue key={actorId} memberHandles={memberHandles}
+              <ModeratorMetastrikeQueue key={actorId} memberHandles={memberHandles} actorId={actorId}
                 onReviewed={() => void onMetastrikeReviewed()} onAccessChanged={handleDrawerAccessChanged} />
             </section>
           )}
@@ -1508,6 +1539,7 @@ export function ModDrawer({
                           <ModerationMemberName name={member.discord_username} handle={member.discord_handle} />
                         </h4>
                       </div>
+                      {member.id === actorId && <p className="text-sm text-status-amber">Your schedule request</p>}
                       <ModeratorScheduleComparison member={member} />
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-night-border pt-2">
                         {effectiveAt.isValid && (
@@ -1543,13 +1575,29 @@ export function ModDrawer({
                   <button type="button" onClick={() => void refreshRoster()} disabled={loadingMembers || Boolean(actionLoadingId)}
                     className={secondaryButton}>Refresh roster</button>
                 </div>
+                {isOwner && <CommunityAdmissionControls onChanged={async () => { await refreshRoster(); await onRosterChanged(); }} />}
                 {isOwner && hasDemoMembers && (
-                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-night-border p-3 text-sm">
-                    <p className="text-cream-secondary">Demo profiles are still on the roster.</p>
-                    <button type="button" onClick={() => void handlePurgeDemoMembers()}
-                      disabled={Boolean(actionLoadingId)} className={secondaryButton}>
-                      {actionLoadingId === 'purge_demo' ? 'Purging…' : 'Purge Demo Profiles'}
-                    </button>
+                  <div className="space-y-2 rounded-xl border border-night-border p-3 text-sm">
+                    {purgeReason === null ? (
+                      <button type="button" disabled={Boolean(actionLoadingId)} className={secondaryButton}
+                        onClick={() => { setPurgeReason(''); focusControl('demo-purge-reason'); }}>
+                        {actionLoadingId === 'purge_demo' ? 'Purging…' : 'Purge Demo Profiles'}
+                      </button>
+                    ) : (
+                      <>
+                        <label className="block">
+                          Reason for removing the verified demo profiles
+                          <textarea id="demo-purge-reason" rows={2} maxLength={500} value={purgeReason}
+                            onChange={event => setPurgeReason(event.target.value)}
+                            className="mt-1 min-h-[44px] w-full rounded-lg border border-night-border bg-night-bg px-3 py-2 text-base focus-visible:outline focus-visible:outline-status-amber" />
+                        </label>
+                        <div className="flex flex-wrap gap-2">
+                          <button type="button" className={secondaryButton} disabled={!purgeReason.trim() || Boolean(actionLoadingId)}
+                            onClick={() => void handlePurgeDemoMembers()}>Confirm purge</button>
+                          <button type="button" className={secondaryButton} onClick={() => setPurgeReason(null)}>Cancel</button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
                 <div className="relative">

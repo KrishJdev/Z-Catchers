@@ -105,7 +105,6 @@ console.log('✅ B1/B2: service worker pattern matches parseJournalUrl on all fi
 
 const legacyRegexFiles = [
   'src/app/join/page.tsx',
-  'src/app/api/members/route.ts',
   'src/app/api/mod/route.ts',
   'src/app/api/auth/claim-profile/route.ts',
   'src/app/api/members/update-schedule/route.ts',

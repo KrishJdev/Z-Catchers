@@ -1,29 +1,5 @@
-import fs from 'fs';
-import path from 'path';
 import { createClient } from '@supabase/supabase-js';
-import { hashPin, verifyPin, createSessionToken, verifySessionToken } from '../src/lib/auth.ts';
-
-// Auto-load .env.local if present
-try {
-  const envPath = path.resolve(process.cwd(), '.env.local');
-  if (fs.existsSync(envPath)) {
-    const envContent = fs.readFileSync(envPath, 'utf8');
-    for (const line of envContent.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eqIdx = trimmed.indexOf('=');
-      if (eqIdx > 0) {
-        const key = trimmed.slice(0, eqIdx).trim();
-        const val = trimmed.slice(eqIdx + 1).trim();
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-} catch {
-  // Ignore missing .env.local
-}
+import { hashPin, verifyPin } from '../src/lib/auth.ts';
 
 console.log('🧪 Starting Self-Service Profile Signup & Username Login Verification...\n');
 
@@ -103,10 +79,6 @@ async function run() {
     console.log('\n--- 3. Authentication with PIN ---');
     assert(verifyPin(testPin, lookupUser.passcode_hash), 'PIN verification succeeds with correct PIN 8392');
     assert(!verifyPin('0000', lookupUser.passcode_hash), 'PIN verification strictly rejects wrong PIN');
-
-    const sessionToken = createSessionToken(lookupUser.id);
-    const verifiedPayload = verifySessionToken(sessionToken);
-    assert(verifiedPayload && verifiedPayload.memberId === createdMemberId, 'Session token validates and matches created profile');
 
     console.log('\n--- 4. Duplicate Username Prevention ---');
     const { data: existingUser } = await supabaseAdmin

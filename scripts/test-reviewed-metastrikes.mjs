@@ -293,10 +293,9 @@ try {
   await setRollout('metastrike_requests_open = true');
   const lateMember = await addMember('111111111111111120');
   const lateRequest = await submit(lateMember, settleCycle);
-  await db.exec(schema.slice(migrationStart + migration.length));
   const upgrade = readFileSync('supabase/migrations/20261207_single_metastrike_approval.sql', 'utf8');
-  assert.ok(schema.endsWith(upgrade));
-  await db.exec(upgrade);
+  assert.ok(schema.includes(upgrade));
+  await db.exec(schema.slice(migrationStart + migration.length, schema.indexOf(upgrade) + upgrade.length));
   const approveLate = async (profile, item) => decide(mod, item, 'approve', null, null, {
     ...await context(profile, item.cycle_date), cutoff: now().minus({ minutes: 1 }).toISO(),
   });
@@ -379,6 +378,32 @@ try {
   await rejects(sweep(null), '42501');
   await db.exec('RESET ROLE; SET ROLE service_role;');
   await sweep(null);
+
+  await db.exec('RESET ROLE;');
+  for (const name of ['20261208_privilege_schedule_safety.sql', '20261209_privilege_staff_accountability.sql']) {
+    const phaseMigration = readFileSync('supabase/migrations/' + name, 'utf8');
+    assert.ok(schema.includes(phaseMigration));
+    await db.exec(phaseMigration);
+  }
+  const reviewedPeer = await changeRole(await addMember('111111111111111123'), 'moderator');
+  const peerRequest = await submit(reviewedPeer, settleCycle);
+  assert.ok((await queue(mod)).items.some(item => item.id === peerRequest.item.id));
+  await rejects(queue(reviewedPeer, peerRequest.item.id), 'PT404');
+  await rejects(decide(reviewedPeer, peerRequest.item, 'decline', null, 'Self-review'), 'PT403');
+  await rejects(decide(other, peerRequest.item, 'decline', null, 'Member review'), 'PT403');
+  assert.equal((await decide(mod, peerRequest.item, 'decline', null, 'Peer review')).item.reviewer_id, mod.id);
+  const ownerSelfCycle = at(3);
+  const ownerSelfRequest = await submit(owner, ownerSelfCycle);
+  assert.ok((await queue(owner)).items.some(item => item.id === ownerSelfRequest.item.id));
+  assert.equal((await queue(mod, ownerSelfRequest.item.id)).item.member_id, owner.id);
+  const ownerDecision = await decide(owner, ownerSelfRequest.item, 'approve', null, null, await context(owner, ownerSelfCycle));
+  assert.equal(ownerDecision.item.status, 'approved');
+  assert.equal(ownerDecision.item.quota.used, ownerSelfRequest.quota.used + 1);
+  assert.equal(ownerDecision.item.quota.reserved, ownerSelfRequest.quota.reserved - 1);
+  await rejects(decide(mod, ownerSelfRequest.item, 'approve'), 'PT409');
+  assert.equal((await decide(owner, ownerSelfRequest.item, 'approve')).item.reviewer_id, owner.id);
+  assert.equal((await first(`SELECT count(*)::integer AS count FROM public.moderation_actions
+    WHERE actor_id = $1 AND target_id = $1 AND action = 'metastrike_approve'`, [owner.id])).count, 1);
 
   console.log('Reviewed Metastrike date, authorization, quota, dispatch, audit, task and reversal checks passed.');
 } finally {

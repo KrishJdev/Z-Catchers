@@ -8,9 +8,9 @@ import {
   isTestMemberFixture,
 } from '@/lib/db';
 import { sanitizeMember } from '@/lib/auth';
-import { pendingScheduleSnapshot } from '@/lib/pendingSchedule';
-import { authorizeProfileAction, cancelOwnSleepCheckIn, staffIdentity, staffWriteError } from '@/lib/moderation';
-import { calculateSleepStreak, resolveActiveSleepCycleWindow } from '@/lib/sleepEngine';
+import { isPendingScheduleSnapshot, pendingScheduleSnapshot } from '@/lib/pendingSchedule';
+import { authorizeProfileAction, cancelOwnSleepCheckIn, checkStaffSleepVersion, staffCorrectionReason, staffIdentity, staffWriteError } from '@/lib/moderation';
+import { calculateSleepStreak, checkCooldownPromotion, resolveActiveSleepCycleWindow } from '@/lib/sleepEngine';
 import { toValidLuxonZone } from '@/lib/timezone';
 import { DateTime } from 'luxon';
 
@@ -43,12 +43,14 @@ export async function POST(request: Request) {
     }
 
     const member = memberData as Member;
-    const staff = await authorizeProfileAction(request, member);
+    const explicitStaffAction = body.staff_action === true;
+    const staff = await authorizeProfileAction(request, member, explicitStaffAction);
     if (staff instanceof Response) return staff;
 
     const nowUtc = DateTime.utc();
-    const sleeperNow = nowUtc.setZone(toValidLuxonZone(member.timezone));
-    const activeCycle = resolveActiveSleepCycleWindow(member, nowUtc, true);
+    const { activeMember } = checkCooldownPromotion(member, nowUtc);
+    const sleeperNow = nowUtc.setZone(toValidLuxonZone(activeMember.timezone));
+    const activeCycle = resolveActiveSleepCycleWindow(activeMember, nowUtc, true);
     const localDate =
       member.last_notified_stage === 'IN_BED_EARLY' && member.last_notified_cycle_date
         ? member.last_notified_cycle_date
@@ -66,6 +68,21 @@ export async function POST(request: Request) {
     // Only cancel active in-bed check-in session when an explicit in-bed cancellation was requested.
     // Requests that omit action/type retain schedule-only cancellation behavior and preserve active check-in/sleep data.
     const shouldCancelInBed = isCancelInBedRequested;
+    const reviewedPending = isPendingScheduleSnapshot(body.expected_pending) ? body.expected_pending : null;
+    if (body.expected_pending === undefined && member.pending_effective_at) {
+      return NextResponse.json({ error: 'Reload the page, review the pending schedule, and try again.' }, { status: 409 });
+    }
+    if (!reviewedPending && (body.expected_pending != null || member.pending_effective_at)) {
+      return NextResponse.json({ error: 'The pending schedule changed. Refresh and review it again.' }, { status: 409 });
+    }
+    if (staff && shouldCancelInBed) {
+      const stale = checkStaffSleepVersion(member, body.expected_updated_at);
+      if (stale) return stale;
+    }
+    const pending = pendingScheduleSnapshot(reviewedPending ?? member);
+    if (!shouldCancelInBed && !pending.pending_effective_at && !member.pending_effective_at) {
+      return NextResponse.json({ success: true, message: 'There is no pending schedule change.', member: sanitizeMember(activeMember) });
+    }
 
     const updateFields: Record<string, unknown> = {
       pending_bedtime_local: null,
@@ -95,28 +112,49 @@ export async function POST(request: Request) {
     let updatedMember: Member;
     if (staff) {
       const identity = staffIdentity(staff);
+      const reason = shouldCancelInBed ? staffCorrectionReason(body.reason) : null;
+      if (reason instanceof Response) return reason;
       const { data, error } = shouldCancelInBed
-        ? await supabaseAdmin.rpc('moderate_sleep', {
-            ...identity, p_target_id: member.id, p_action: 'cancel_pending_and_checkin', p_cycle: localDate,
-            p_now: nowUtc.toISO(), p_expected_updated_at: member.updated_at,
+        ? await supabaseAdmin.rpc('moderate_cancel_pending_check_in', {
+            ...identity, p_target_id: member.id, p_cycle: localDate,
+            p_now: nowUtc.toISO(), p_expected_updated_at: body.expected_updated_at, p_expected_pending: pending, p_reason: reason,
           })
         : await supabaseAdmin.rpc('moderate_roster_member', {
             ...identity, p_target_id: member.id, p_action: 'cancel_cooldown',
-            p_expected_pending: pendingScheduleSnapshot(member),
+            p_expected_pending: pending,
           });
       if (error || !data) return staffWriteError(error);
       if (shouldCancelInBed) removeInMemorySleepLog(member.id, localDate);
       updatedMember = shouldCancelInBed ? { ...data.member, is_in_bed: false, is_woke_up: false } : data;
-    } else if (shouldCancelInBed && isSupabaseConfigured && !isTestMemberFixture(member.id)) {
-      const result = await cancelOwnSleepCheckIn(member, localDate, true);
+    } else if (isSupabaseConfigured && !isTestMemberFixture(member.id) && shouldCancelInBed &&
+      !pending.pending_effective_at && !member.pending_effective_at) {
+      // This request reviewed an empty queue. A sleep-only cancellation leaves any newer request alone.
+      const result = await cancelOwnSleepCheckIn(member, localDate, false);
       if (result instanceof Response) return result;
       updatedMember = result;
+    } else if (isSupabaseConfigured && !isTestMemberFixture(member.id)) {
+      const { data, error } = await supabaseAdmin.rpc('cancel_own_pending_schedule', {
+        p_member_id: member.id, p_discord_id: member.discord_id, p_expected_pending: pending,
+        p_cycle: shouldCancelInBed ? localDate : null, p_expected_updated_at: member.updated_at,
+      });
+      if (error?.code === 'PT403' || error?.code === 'PT409') return staffWriteError(error);
+      if (error || !data) return NextResponse.json({ error: 'Failed to cancel pending change.' }, { status: 500 });
+      if (shouldCancelInBed) removeInMemorySleepLog(member.id, localDate);
+      updatedMember = shouldCancelInBed ? { ...data, is_in_bed: false, in_bed_at: null, is_woke_up: false } : data;
     } else {
+      const due = activeMember !== member;
+      if (JSON.stringify(pendingScheduleSnapshot(member)) !== JSON.stringify(pending) || (due && !shouldCancelInBed)) {
+        return NextResponse.json({ error: 'The pending schedule changed. Refresh and review it again.' }, { status: 409 });
+      }
+      if (due) {
+        for (const field of Object.keys(pending)) delete updateFields[field];
+      }
       const { data, error } = await updateMemberSafe(targetMemberId, updateFields, {
-        conditions: { is_active: true, discord_id: member.discord_id },
+        conditions: { is_active: true, discord_id: member.discord_id, updated_at: member.updated_at },
       });
       if (error || !data) {
-        return NextResponse.json({ error: error?.message || 'Failed to cancel pending change.' }, { status: 500 });
+        return NextResponse.json({ error: error?.message || 'The pending schedule changed. Refresh and try again.' },
+          { status: error ? 500 : 409 });
       }
       updatedMember = data;
       if (shouldCancelInBed) removeInMemorySleepLog(member.id, localDate);
@@ -137,10 +175,12 @@ export async function POST(request: Request) {
     }
     const streakDays = calculateSleepStreak(checkinDates, sleeperNow);
 
-    const hasSchedulePending = Boolean(member.pending_bedtime_local || member.pending_effective_at);
-    const message = hasSchedulePending
+    const cancelledSchedule = Boolean(member.pending_effective_at && !updatedMember.pending_effective_at);
+    const message = cancelledSchedule && shouldCancelInBed
+      ? 'Pending schedule and check-in cancelled.'
+      : cancelledSchedule
       ? 'Pending schedule change cancelled. Existing schedule remains active.'
-      : 'Pending in-bed state cancelled. Status restored based on current schedule.';
+      : 'Check-in cancelled.';
 
     const resolvedIsInBed = Boolean(updatedMember.is_in_bed);
     const resolvedIsWokeUp = Boolean(updatedMember.is_woke_up);
@@ -149,7 +189,7 @@ export async function POST(request: Request) {
       success: true,
       message,
       member: sanitizeMember({
-        ...(updatedMember as Member),
+        ...checkCooldownPromotion(updatedMember, nowUtc).activeMember,
         streak_days: streakDays,
         is_in_bed: resolvedIsInBed,
         is_woke_up: resolvedIsWokeUp,

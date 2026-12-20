@@ -50,6 +50,7 @@ await db.query(`INSERT INTO public.nightly_strike_logs
 
 // Exercise real route handlers and signed sessions with PGlite behind a small Data API fixture.
 const rpc = {
+  read_member_session: ['p_token_digest', 'p_idle_seconds', 'p_touch'],
   get_member_punishments: ['p_member_id', 'p_discord_id', 'p_details'],
   read_moderation_punishments: ['p_actor_id', 'p_actor_discord_id', 'p_id', 'p_status', 'p_offset'],
   moderate_punishment: ['p_actor_id', 'p_actor_discord_id', 'p_id', 'p_action', 'p_title', 'p_instructions',
@@ -91,16 +92,16 @@ try {
   process.env.SESSION_SECRET = 'test-session-secret-for-punishment-task-apis';
   process.env.MOD_DISCORD_IDS = member.discord_id;
 
-  const { createSessionToken } = await import('../src/lib/auth.ts');
+  const { createDatabaseSession } = await import('./fixtures/member-session.mjs');
   const { GET: getMember } = await import('../src/app/api/members/punishments/route.ts');
   const { GET: getMod, POST: postMod } = await import('../src/app/api/mod/punishments/route.ts');
   const { getOpenPunishmentCount } = await import('../src/lib/punishments.ts');
   const { PUNISHMENT_ROLLOUT_CLOSED, PUNISHMENT_SERVICE_UNAVAILABLE } = await import('../src/lib/punishmentAvailability.ts');
-  const cookie = (row, discordId = row.discord_id, isModerator = false) => 'zcatchers_session=' +
-    createSessionToken({ memberId: row.id, discordId, isModerator });
-  const memberCookie = cookie(member);
-  const dbModCookie = cookie(dbMod);
-  const secondModCookie = cookie(secondMod);
+  const cookie = async (row, discordId = row.discord_id) => 'zcatchers_session=' +
+    await createDatabaseSession(db, row.id, discordId);
+  let memberCookie = await cookie(member);
+  const dbModCookie = await cookie(dbMod);
+  const secondModCookie = await cookie(secondMod);
   const get = (handler, session, query = '') => handler(new Request('http://localhost/punishments' + query,
     { headers: session ? { Cookie: session } : {} }));
   const post = (session, body) => postMod(new Request('http://localhost/punishments', {
@@ -118,8 +119,8 @@ try {
 
   await expect(get(getMember), 401);
   await expect(get(getMember, memberCookie, '?memberId=' + other.id), 403);
-  await expect(get(getMember, cookie(member, other.discord_id)), 403);
-  await expect(get(getMod, cookie(member, member.discord_id, true)), 403);
+  await expect(get(getMember, await cookie(member, other.discord_id)), 401);
+  await expect(get(getMod, await cookie(member)), 403);
   assert.equal((await expect(get(getMod, dbModCookie), 503)).code, PUNISHMENT_ROLLOUT_CLOSED);
   assert.equal((await expect(get(getMember, memberCookie), 503)).code, PUNISHMENT_ROLLOUT_CLOSED);
   const write = { action: 'complete', punishment_id: member.id };
@@ -133,7 +134,7 @@ try {
       ['/rest/v1/rpc/get_member_punishments', () => get(getMember, memberCookie), 'member read'],
       ['/rest/v1/rpc/read_moderation_punishments', () => get(getMod, dbModCookie), 'moderator read'],
       ['/rest/v1/rpc/moderate_punishment', () => post(dbModCookie, write), 'moderator write'],
-      ['/rest/v1/members', () => get(getMod, dbModCookie), 'moderator read'],
+      ['/rest/v1/rpc/read_member_session', () => get(getMod, dbModCookie), 'moderator read'],
     ]) {
       failingDependency = path;
       const body = await expect(request(), 503);
@@ -176,7 +177,7 @@ try {
   assert.deepEqual(summary.history, []);
   assert.equal(ready.status, 'awaiting_assignment');
   assert.equal(pending.status, 'pending');
-  const empty = await expect(get(getMember, cookie(other)));
+  const empty = await expect(get(getMember, await cookie(other)));
   assert.equal(empty.open_count, 0);
   assert.deepEqual(empty.open_items, []);
 
@@ -190,11 +191,13 @@ try {
   assert.equal(detail.verified_strikes.length, 6);
   const assignment = { action: 'assign', punishment_id: ready.id, title: '  Wind-down plan  ' };
   await db.query("UPDATE public.members SET role = 'moderator' WHERE id = $1", [member.id]);
-  await expect(post(dbModCookie, assignment), 403);
-  await expect(get(getMod, dbModCookie, '?punishment_id=' + ready.id), 403);
-  assert.deepEqual((await expect(get(getMod, dbModCookie))).items, []);
-  assert.equal((await expect(get(getMod, cookie(owner), '?punishment_id=' + ready.id))).item.id, ready.id);
+  assert.equal((await expect(get(getMod, dbModCookie, '?punishment_id=' + ready.id))).item.id, ready.id);
+  assert.deepEqual((await expect(get(getMod, dbModCookie))).items.map(item => item.id), [ready.id]);
+  await expect(post(memberCookie, assignment), 401);
+  await expect(post(await cookie(member), assignment), 403);
+  assert.equal((await expect(get(getMod, await cookie(owner), '?punishment_id=' + ready.id))).item.id, ready.id);
   await db.query("UPDATE public.members SET role = 'member' WHERE id = $1", [member.id]);
+  memberCookie = await cookie(member);
   await expect(post(null, assignment), 401);
   await expect(post(memberCookie, assignment), 403);
   await expect(post(dbModCookie, { ...assignment, member_id: other.id }), 400);
@@ -268,6 +271,33 @@ try {
   assert.equal(audit[0].details.due_at, assigned.item.due_at);
   assert.equal(DateTime.fromISO(audit[1].details.previous_due_at).toMillis(), overdueAt.toMillis());
   assert.equal(audit[1].details.due_at, extended.item.due_at);
+
+  for (const cycle of ['2026-11-12', '2026-11-13', '2026-11-14']) {
+    await db.query("SELECT public.moderate_dated_strike($1,$2,$1,'add_strike',$3,NULL,'Verified missed check-in',gen_random_uuid())",
+      [owner.id, owner.discord_id, cycle]);
+  }
+  const { rows: [ownerTask] } = await db.query('SELECT id FROM public.punishments WHERE member_id = $1', [owner.id]);
+  const ownerCookie = await cookie(owner);
+  assert.ok((await expect(get(getMod, ownerCookie))).items.some(item => item.id === ownerTask.id));
+  assert.ok((await expect(get(getMod, dbModCookie))).items.some(item => item.id === ownerTask.id));
+  const ownerAssignment = { ...assignment, punishment_id: ownerTask.id };
+  assert.equal((await expect(post(dbModCookie, ownerAssignment))).item.id, ownerTask.id);
+  assert.equal((await expect(post(ownerCookie, { ...edit, punishment_id: ownerTask.id }))).item.id, ownerTask.id);
+  assert.equal((await expect(post(ownerCookie, { ...completion, punishment_id: ownerTask.id }))).item.status, 'completed');
+  assert.ok((await expect(get(getMember, ownerCookie))).history.some(item => item.id === ownerTask.id));
+
+  for (const [actor, target] of [[dbMod, secondMod], [secondMod, dbMod]]) {
+    for (const cycle of ['2026-11-12', '2026-11-13', '2026-11-14']) {
+      await db.query("SELECT public.moderate_dated_strike($1,$2,$3,'add_strike',$4,NULL,'Verified missed check-in',gen_random_uuid())",
+        [actor.id, actor.discord_id, target.id, cycle]);
+    }
+    const { rows: [task] } = await db.query('SELECT id FROM public.punishments WHERE member_id = $1', [target.id]);
+    const assignedPeerTask = await expect(post(await cookie(actor), { ...assignment, punishment_id: task.id }));
+    assert.equal(assignedPeerTask.item.status, 'assigned');
+    assert.equal(assignedPeerTask.item.member_id, target.id);
+    assert.equal((await expect(post(await cookie(actor), { ...edit, punishment_id: task.id }))).item.title, edit.title);
+    assert.equal((await expect(post(await cookie(actor), { ...completion, punishment_id: task.id }))).item.status, 'completed');
+  }
 
   await db.exec('SET ROLE authenticated');
   await assert.rejects(db.query('SELECT public.get_member_punishments($1, $2, true)', [member.id, member.discord_id]), /permission denied/);

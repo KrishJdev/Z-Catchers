@@ -264,8 +264,12 @@ assert.match(
 );
 assert.match(
   memberCardSource,
-  /if \(!res\.ok\) \{[\s\S]*setHasNagged\(false\);[\s\S]*setLocalNagCount\(\(prev\) => Math\.max\(0, prev - 1\)\);/,
+  /if \(!res\.ok\) \{[\s\S]*setAssistedCycle\(current => current === cycle \? null : current\);\s*undoCount\(\);/,
   'F4: a failed assist rolls the optimistic state back'
+);
+assert.match(memberCardSource,
+  /if \(observation === nagObservation\.current\) \{\s*setLocalNagCount\(result\.totalAssists\)/,
+  'F5: a response only reconciles the same roster observation'
 );
 assert.match(
   memberCardSource,

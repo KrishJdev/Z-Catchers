@@ -348,10 +348,12 @@ Manual push nags require an active member session. A friend can send a bedtime n
 
 ### 5.5 Authentication & Governance
 
-* First-time members use `/join` and Discord OAuth to create a profile. Returning members sign in to the profile already linked to their Discord ID. Member writes require the active profile's linked Discord session.
+* The signed-out app shows Discord sign-in and onboarding without the community roster. First-time members use `/join` and Discord OAuth to verify community guild membership or an Owner-approved exception for their Discord ID before creating a profile. Previously linked profiles retain admission at cutover. Newly enrolled and relinked profiles recheck eligibility at each Discord sign-in. Returning members sign in to the profile already linked to their Discord ID. Member writes require a current cookie session linked to the active Discord profile. Signing out revokes that browser session. Role, activation, and link changes require fresh Discord sign-in.
 * Members can update their display name or journal link immediately. A change to an existing sleep schedule or timezone queues for 48 hours and the member can cancel it before it takes effect.
-* Staff access follows the active Discord-linked profile's database role. The sole Owner appoints Moderators from the roster. Moderators can manage members. The Owner can also manage moderators and retains role changes, account activation, webhook tools, and destructive or bulk operations. The Owner uses the normal self-service cooldown. See the [Owner recovery procedure](MODERATION_ROLLOUT_CHECKLIST.md#owner-recovery).
-* A signed-in member links each device to their profile. The device's service worker uses its own rotation credential to recover updates after the Discord session expires.
+* Staff access follows the active Discord-linked profile's database role. The sole Owner appoints Moderators from the roster. Moderators can manage members. Moderators may activate or deactivate Members. The Owner can also change Moderator account status and retains role changes, webhook tools, and destructive or bulk operations. An admission block prevents reactivation until the Owner lifts it. The Owner uses the normal self-service cooldown. See the [Owner recovery procedure](MODERATION_ROLLOUT_CHECKLIST.md#owner-recovery).
+* Staff actions record the verified actor, target, action, and affected state in the private database audit. Sleep and sensitive accountability corrections, profile removal, and demo purges require a reason. Dated strike corrections can notify the affected member through personal device alerts, subject to Sleep Shield.
+* The Owner manages admission exceptions and blocks by verified Discord ID. An admission block deactivates a linked account and survives account deletion. Lifting a block restores admission eligibility. Reactivating an existing profile uses the separate account-status action.
+* A signed-in member links each device to their profile. The device's service worker uses its own required rotation credential to recover updates after the Discord session expires.
 
 ### 5.6 Monthly Strikes & Metastrikes Accountability Engine
 
@@ -373,7 +375,7 @@ Manual push nags require an active member session. A friend can send a bedtime n
    * My Sleep shows the request action above the calendar on phones and desktop. Opening your own profile leads to My Sleep, and your card’s existing request shortcut opens the form directly. Linked members choose the current sleep cycle or a date up to three cycles away. A past cycle requires a recorded nightly strike. Enter a reason of 1–500 characters and review the used, reserved and remaining slots for the selected cycle's month.
    * A pending request reserves one slot. The dispatcher evaluates the night normally until approval. The My Sleep calendar shows pending, approved, declined, withdrawn and closed requests by month. Members can withdraw a pending request. Decline, withdrawal and closure without use release the reservation.
    * Staff see eligible requests oldest first in **Mod Panel → Metastrikes**. They can approve or decline with a member-facing explanation. Approval protects a cycle before cutoff or replaces its recorded nightly strike. After cutoff, a single approval with an unknown outcome leaves the staff queue as **Approved · Checking this night**. Its slot stays reserved until dispatch excuses the strike or confirms the night was clear. A confirmed no-strike cycle closes and releases the reservation. Only a protected night or an excused strike consumes a pass.
-   * The shared card shows **Protected by Metastrike** for an active pass. Request reasons and decision explanations are available in the linked member's private history and to authorized reviewers. Moderators review Owner requests, and the Owner reviews Moderator requests. Staff can review Member requests. Self-review is blocked.
+   * The shared card shows **Protected by Metastrike** for an active pass. Request reasons and decision explanations are available in the linked member's private history and to authorized reviewers. The Owner can review any active profile's request, including their own. Moderators can review Member requests and requests from other Moderators and the Owner. Each Moderator's own request requires another reviewer.
 
 4. **Punishment status and moderation**
    * At assignment, set a completion deadline that defaults to seven calendar days in the member’s timezone. Staff can edit it. The task stays open when overdue and retains its deadline across months.
@@ -405,12 +407,12 @@ Manual push nags require an active member session. A friend can send a bedtime n
      * **Indigo/Blue:** Checked into bed on time (currently sleeping or wake time pending).
      * **Amber/Purple:** Excused pass or Metastrike used.
      * **Rose/Red:** Late or missed sleep check-in.
-   * **Strike and Metastrike history:** Signed-in members can open dated strike and Metastrike details in My Sleep or on another active member's calendar. A strike stays on its stored sleep-cycle date even if issued after midnight. Details show available times, source, and status, including replacements and removals. Request reasons and decisions remain private.
-   * **3-Pill Monthly Summary Bar:**
+   * **Strike and Metastrike history:** Signed-in members can open dated strike and Metastrike details in My Sleep or on another active member's calendar. A strike stays on its stored sleep-cycle date even if issued after midnight. Shared sleep history shows each night's status. Exact check-in and wake times, duration, and monthly sleep summaries are available in My Sleep. Shared strike history shows dated entries, sources, and status, including replacements and removals. Request reasons and decisions remain private.
+   * **Monthly summary in My Sleep**
      * Average Sleep Duration (e.g., `7h 32m`)
      * Average Bed & Wake Times (e.g., `23:18 → 07:05`, calculated circular across midnight)
      * On-Time Percentage (e.g., `92%`)
-   * **Selected Day Inspector Card:** Shows target vs. actual bedtime and wake-up timestamps, wake source badge (`☀️ Instant Button` vs. `✏️ Manual Entry`), duration, and an inline manual time editor for self-adjustments.
+   * **Day inspector in My Sleep.** Shows target vs. actual bedtime and wake-up timestamps, wake source badge (`☀️ Instant Button` vs. `✏️ Manual Entry`), duration, and an inline manual time editor for self-adjustments.
 
 ## 6. Phased Feature Roadmap
 

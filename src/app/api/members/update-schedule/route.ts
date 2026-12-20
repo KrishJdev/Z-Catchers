@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
-import { supabaseAdmin, Member, updateMemberSafe } from '@/lib/db';
-import { ownsDiscordProfile, sanitizeMember, getRequestSessionMemberId } from '@/lib/auth';
+import { isSupabaseConfigured, isTestMemberFixture, supabaseAdmin, Member, updateMemberSafe } from '@/lib/db';
+import { ownsDiscordProfile, sanitizeMember, getRequestSession } from '@/lib/auth';
 import { isValidTimezone, formatGmtOffset, DAY_KEYS, type DayKey, type WeeklySchedule, type DailySchedule } from '@/lib/timezone';
-import { getScheduleCooldownEffectiveAt } from '@/lib/sleepEngine';
+import { checkCooldownPromotion, getScheduleCooldownEffectiveAt } from '@/lib/sleepEngine';
+import { pendingScheduleSnapshot } from '@/lib/pendingSchedule';
 import { DateTime } from 'luxon';
 
 const DISCORD_JOURNAL_REGEX = /^https:\/\/(ptb\.|canary\.)?discord\.com\/channels\/\d+\/\d+(\/\d+)?$/;
@@ -49,12 +50,13 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Member not found' }, { status: 404 });
     }
 
-    const currentMember = memberData as Member;
-    const sessionMemberId = getRequestSessionMemberId(request);
-    if (!ownsDiscordProfile(request, currentMember)) {
+    const nowUtc = DateTime.utc();
+    const { activeMember: currentMember, promoted: scheduleDue } = checkCooldownPromotion(memberData as Member, nowUtc);
+    const session = await getRequestSession(request);
+    if (!ownsDiscordProfile(session, currentMember)) {
       return NextResponse.json(
         { error: 'Sign in with the Discord account linked to this profile.' },
-        { status: sessionMemberId ? 403 : 401 }
+        { status: session?.memberId ? 403 : 401 }
       );
     }
     // 3. Validate Journal URL
@@ -283,10 +285,9 @@ export async function POST(request: Request) {
     };
 
     let cooldownApplied = false;
-    let pendingEffectiveAt: string | null = null;
 
     if (scheduleHasChanged) {
-      const effectiveAt = getScheduleCooldownEffectiveAt();
+      const effectiveAt = getScheduleCooldownEffectiveAt(nowUtc);
       updates.pending_bedtime_local = syncBedtime;
       updates.pending_wake_time_local = syncWakeTime;
       updates.pending_timezone = targetTimezone;
@@ -295,15 +296,32 @@ export async function POST(request: Request) {
       updates.pending_weekly_schedule = targetWeeklySchedule;
       updates.pending_effective_at = effectiveAt.toISO() as string;
       cooldownApplied = true;
-      pendingEffectiveAt = effectiveAt.toISO() as string;
     }
 
     // 7. Persist to Supabase
-    const { data: updatedMember, error: updateError } = await updateMemberSafe(member_id, updates, {
-      conditions: { is_active: true, discord_id: currentMember.discord_id },
-    });
+    const { data: updatedMember, error: updateError } = cooldownApplied && isSupabaseConfigured && !isTestMemberFixture(member_id)
+      ? await supabaseAdmin.rpc('queue_own_schedule', {
+        p_member_id: member_id, p_discord_id: currentMember.discord_id,
+        p_expected_updated_at: currentMember.updated_at, p_updates: updates,
+        p_expected_revision: currentMember.strike_schedule_revision,
+        p_expected_pending: pendingScheduleSnapshot(memberData as Member), p_reviewed_due: scheduleDue,
+      })
+      : await updateMemberSafe(member_id, cooldownApplied && scheduleDue ? {
+        bedtime_local: currentMember.bedtime_local,
+        wake_time_local: currentMember.wake_time_local,
+        timezone: currentMember.timezone,
+        weekend_bedtime_local: currentMember.weekend_bedtime_local,
+        weekend_wake_time_local: currentMember.weekend_wake_time_local,
+        weekly_schedule: currentMember.weekly_schedule,
+        ...updates,
+      } : updates, {
+        conditions: { is_active: true, discord_id: currentMember.discord_id, updated_at: currentMember.updated_at },
+      });
 
     if (updateError) {
+      if (updateError.code === 'PT403' || updateError.code === 'PT409') {
+        return NextResponse.json({ error: updateError.message }, { status: Number(updateError.code.slice(2)) });
+      }
       return NextResponse.json({ error: 'Failed to update member.' }, { status: 500 });
     }
     if (!updatedMember) {
@@ -313,8 +331,8 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       cooldown_applied: cooldownApplied,
-      pending_effective_at: pendingEffectiveAt,
-      member: sanitizeMember(updatedMember as Member),
+      pending_effective_at: cooldownApplied ? updatedMember.pending_effective_at : null,
+      member: sanitizeMember(checkCooldownPromotion(updatedMember as Member, nowUtc).activeMember),
       message: cooldownApplied
         ? 'Accountability Cooldown Active: Your new bedtime will take effect in 48 hours. Profile links updated immediately.'
         : 'Profile updated successfully!',

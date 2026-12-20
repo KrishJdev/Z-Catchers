@@ -11,7 +11,7 @@ process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'placeholder-anon-key';
 
 // Dynamically import database and route handlers after environment isolation is sealed
 const { setInMemoryMember, syncInMemoryMemberCache } = await import('../src/lib/db.ts');
-const { createSessionToken } = await import('../src/lib/auth.ts');
+const { createFixtureSession } = await import('./fixtures/member-session.mjs');
 const { computeMemberState, getSleepCycleDate } = await import('../src/lib/sleepEngine.ts');
 const { GET: getStrikes, POST: postStrikeVote } = await import('../src/app/api/members/strikes/route.ts');
 const { POST: postMetastrike } = await import('../src/app/api/members/strikes/metastrike/route.ts');
@@ -157,9 +157,9 @@ async function run() {
   setInMemoryMember(targetDaveCheckedIn);
   setInMemoryMember(targetEve90mOverdue);
 
-  const aliceToken = createSessionToken({ memberId: voterAlice.id, discordId: voterAlice.discord_id });
-  const bobToken = createSessionToken({ memberId: voterBob.id, discordId: voterBob.discord_id });
-  const charlieToken = createSessionToken({ memberId: targetCharlie.id, discordId: targetCharlie.discord_id });
+  const aliceToken = createFixtureSession({ memberId: voterAlice.id, discordId: voterAlice.discord_id });
+  const bobToken = createFixtureSession({ memberId: voterBob.id, discordId: voterBob.discord_id });
+  const charlieToken = createFixtureSession({ memberId: targetCharlie.id, discordId: targetCharlie.discord_id });
 
   testAssert(Boolean(aliceToken && bobToken && charlieToken), 'Generated valid session tokens for members');
 
@@ -170,12 +170,12 @@ async function run() {
     testAssert(anonymous.status === 401, 'GET /api/members/strikes requires sign-in');
 
     const otherMember = await getStrikes(new Request('http://localhost:3000/api/members/strikes?memberId=other-member', {
-      headers: { Authorization: 'Bearer ' + charlieToken },
+      headers: { Cookie: 'zcatchers_session=' + charlieToken },
     }));
     testAssert(otherMember.status === 403, 'GET /api/members/strikes rejects cross-account reads');
 
     // Valid existing member
-    const resValid = await getStrikes(new Request(`http://localhost:3000/api/members/strikes?memberId=${targetCharlie.id}`, { headers: { Authorization: 'Bearer ' + charlieToken } }));
+    const resValid = await getStrikes(new Request(`http://localhost:3000/api/members/strikes?memberId=${targetCharlie.id}`, { headers: { Cookie: 'zcatchers_session=' + charlieToken } }));
     testAssert(resValid.status === 200, 'GET /api/members/strikes returns 200 for existing member via safe memory fallback');
     const dataValid = await resValid.json();
     testAssert(dataValid.member_id === targetCharlie.id, 'Response contains target member_id');
@@ -189,7 +189,7 @@ async function run() {
     // Any peer strike vote is strictly rejected with 403 Forbidden
     const resVote = await postStrikeVote(new Request('http://localhost:3000/api/members/strikes', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+      headers: { 'Content-Type': 'application/json', Cookie: `zcatchers_session=${aliceToken}` },
       body: JSON.stringify({ target_member_id: targetCharlie.id }),
     }));
     testAssert(resVote.status === 403, 'POST /api/members/strikes rejects peer strike voting with 403 Forbidden');
@@ -214,7 +214,7 @@ async function run() {
     testAssert(autoStrikeDupe.reason === 'already_issued', 'Reason indicates already_issued');
 
     // Verified by GET endpoint
-    const resGetAfterStrike = await getStrikes(new Request(`http://localhost:3000/api/members/strikes?memberId=${targetCharlie.id}`, { headers: { Authorization: 'Bearer ' + charlieToken } }));
+    const resGetAfterStrike = await getStrikes(new Request(`http://localhost:3000/api/members/strikes?memberId=${targetCharlie.id}`, { headers: { Cookie: 'zcatchers_session=' + charlieToken } }));
     const dataAfterStrike = await resGetAfterStrike.json();
     testAssert(dataAfterStrike.is_strike_issued === true, 'GET reflects is_strike_issued: true for tonight');
     testAssert(!('pending_votes' in dataAfterStrike) && !('voter_ids' in dataAfterStrike.tonight_log), 'Legacy voter state is omitted');
@@ -229,7 +229,7 @@ async function run() {
 
     const resVoteEve = await postStrikeVote(new Request('http://localhost:3000/api/members/strikes', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+      headers: { 'Content-Type': 'application/json', Cookie: `zcatchers_session=${aliceToken}` },
       body: JSON.stringify({ target_member_id: targetEve90mOverdue.id }),
     }));
     testAssert(resVoteEve.status === 403, 'Peer vote against 90m overdue member is rejected with 403 Forbidden');
@@ -246,7 +246,7 @@ async function run() {
     // Charlie retroactively converts the strike to a Metastrike
     const resConvert = await postMetastrike(new Request('http://localhost:3000/api/members/strikes/metastrike', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${charlieToken}` },
+      headers: { 'Content-Type': 'application/json', Cookie: `zcatchers_session=${charlieToken}` },
       body: JSON.stringify({
         member_id: targetCharlie.id,
         action: 'convert_retroactive',
@@ -263,7 +263,7 @@ async function run() {
     testAssert(convertBody.metastrikes_used >= 1, 'Metastrikes count incremented upon conversion');
 
     // Verified by GET endpoint
-    const resGetAfterConvert = await getStrikes(new Request(`http://localhost:3000/api/members/strikes?memberId=${targetCharlie.id}`, { headers: { Authorization: 'Bearer ' + charlieToken } }));
+    const resGetAfterConvert = await getStrikes(new Request(`http://localhost:3000/api/members/strikes?memberId=${targetCharlie.id}`, { headers: { Cookie: 'zcatchers_session=' + charlieToken } }));
     const dataAfterConvert = await resGetAfterConvert.json();
     testAssert(dataAfterConvert.is_metastrike_active === true, 'GET confirms is_metastrike_active: true');
     testAssert(dataAfterConvert.is_strike_issued === false, 'GET confirms strike was cleared/converted');
@@ -271,7 +271,7 @@ async function run() {
     // Peer voting remains disabled
     const resVoteProtected = await postStrikeVote(new Request('http://localhost:3000/api/members/strikes', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+      headers: { 'Content-Type': 'application/json', Cookie: `zcatchers_session=${aliceToken}` },
       body: JSON.stringify({ target_member_id: targetCharlie.id }),
     }));
     testAssert(resVoteProtected.status === 403, 'Peer strike voting remains disabled (403)');

@@ -4,6 +4,7 @@ import { getRequestSessionMemberId } from '@/lib/auth';
 import { getDiscordJournalUrl } from '@/lib/discordJournal';
 import { DateTime } from 'luxon';
 import {
+  checkCooldownPromotion,
   computeMemberState,
   getBedtimeMinutesRemaining,
   getNightScheduleDateTime,
@@ -11,6 +12,7 @@ import {
   isManualBedtimeNagWindow,
   MANUAL_NAG_COOLDOWN_SECONDS,
   resolveActiveSleepCycleWindow,
+  SLEEP_CHECK_IN_STALE_HOURS,
   toValidLuxonZone,
 } from '@/lib/sleepEngine';
 import { pushTtlBefore, sendPushNotification } from '@/lib/pushServer';
@@ -30,16 +32,17 @@ function remainingCooldownSeconds(claimedAt: DateTime): number {
 
 async function readSleepEvidence(memberId: string, cycle: string) {
   const [logs, sleep] = await Promise.all([
-    supabaseAdmin.from('notification_logs').select('notification_type')
+    supabaseAdmin.from('notification_logs').select('notification_type,dispatched_at')
       .eq('member_id', memberId).eq('local_date', cycle)
       .in('notification_type', ['IN_BED_EARLY', 'WOKE_UP']),
     supabaseAdmin.from('sleep_logs').select('in_bed_at,woke_up_at')
       .eq('member_id', memberId).eq('cycle_date', cycle).maybeSingle(),
   ]);
   if (logs.error || sleep.error) return null;
+  const checkInReceipt = logs.data.find(row => row.notification_type === 'IN_BED_EARLY');
   return {
-    checkedIn: Boolean(sleep.data?.in_bed_at || logs.data.some(row => row.notification_type === 'IN_BED_EARLY')),
-    inBedAt: sleep.data?.in_bed_at,
+    checkedIn: Boolean(sleep.data?.in_bed_at || checkInReceipt),
+    inBedAt: sleep.data?.in_bed_at ?? checkInReceipt?.dispatched_at,
     wokeUp: Boolean(sleep.data?.woke_up_at || logs.data.some(row => row.notification_type === 'WOKE_UP')),
   };
 }
@@ -73,7 +76,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const sessionMemberId = getRequestSessionMemberId(request);
+    const sessionMemberId = await getRequestSessionMemberId(request);
     if (!sessionMemberId) {
       return NextResponse.json({ error: 'Sign in to send a push reminder.' }, { status: 401 });
     }
@@ -93,7 +96,8 @@ export async function POST(request: Request) {
       );
     }
 
-    const targetMember = rawTarget as Member;
+    const nowUtc = DateTime.utc();
+    const targetMember = checkCooldownPromotion(rawTarget as Member, nowUtc).activeMember;
 
     // 2. Identify sender and prevent self-nagging
     if (sessionMemberId === targetMember.id) {
@@ -115,7 +119,6 @@ export async function POST(request: Request) {
     const journalUrl = getDiscordJournalUrl(targetMember.journal_url);
 
     // 3. Compute target member's current sleep cycle & status using Luxon
-    const nowUtc = DateTime.utc();
     const activeCycle = resolveActiveSleepCycleWindow(targetMember, nowUtc, targetMember.is_in_bed);
     let cycleDate = activeCycle.cycleAnchorDate;
     let evidence = await readSleepEvidence(targetMember.id, cycleDate);
@@ -143,6 +146,17 @@ export async function POST(request: Request) {
 
     if (!evidence) {
       return NextResponse.json({ error: 'Could not verify the member’s sleep status.' }, { status: 503 });
+    }
+    // The last receipt keeps its original cycle when a new timezone takes effect.
+    let openStoredCheckIn = false;
+    const storedCycle = targetMember.last_notified_stage === 'IN_BED_EARLY' ? targetMember.last_notified_cycle_date : null;
+    if (!isWakeUpNag && storedCycle && storedCycle !== cycleDate && targetMember.last_wake_cycle_date !== storedCycle) {
+      const stored = await readSleepEvidence(targetMember.id, storedCycle);
+      if (!stored) return NextResponse.json({ error: 'Could not verify the member’s sleep status.' }, { status: 503 });
+      const checkedInAt = stored.inBedAt ?? targetMember.in_bed_at;
+      const checkedInTime = checkedInAt ? DateTime.fromISO(checkedInAt, { zone: 'utc' }) : null;
+      openStoredCheckIn = Boolean(stored.checkedIn && !stored.wokeUp && checkedInTime &&
+        checkedInTime <= nowUtc && nowUtc < checkedInTime.plus({ hours: SLEEP_CHECK_IN_STALE_HOURS }));
     }
     const wokeUpThisCycle = evidence.wokeUp || targetMember.last_wake_cycle_date === cycleDate;
     const isInBed = Boolean(evidence.checkedIn ||
@@ -229,7 +243,7 @@ export async function POST(request: Request) {
       // 4B. CRITICAL SLEEP SHIELD GUARDRAIL:
       // If shield is active, NEVER send notifications and notify sender that shield is on.
       const isShieldOn = Boolean(
-        isInBed ||
+        isInBed || openStoredCheckIn ||
         targetState.isSleepShieldActive ||
         targetState.bucket === 'SLEEPING' ||
         isMetastrikeActive

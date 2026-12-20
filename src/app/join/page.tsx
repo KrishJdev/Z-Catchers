@@ -6,8 +6,8 @@ import { FoxMascot } from '@/components/FoxMascot';
 import { detectUserTimezone } from '@/lib/timezone';
 import { TimezoneSelect } from '@/components/TimezoneSelect';
 import {
-  setStoredAuthToken,
-  setStoredAuthMember,
+  clearLegacyPrivateStorage,
+  setStoredMemberId,
 } from '@/lib/pushClient';
 import {
   AlertTriangle,
@@ -40,13 +40,15 @@ function JoinPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  const urlClaimToken = searchParams.get('claim_token');
-  const urlError = searchParams.get('error');
+  const claimRequested = searchParams.get('claim') === '1';
+  const urlError = searchParams.get('error') || (searchParams.get('identity_changed') === '1'
+    ? 'The Discord account changed. Review the current account before continuing.'
+    : null);
 
   // Claim Mode State
-  const [claimToken, setClaimToken] = useState<string | null>(urlClaimToken);
+  const [isClaiming, setIsClaiming] = useState(claimRequested);
   const [discordUser, setDiscordUser] = useState<DiscordProfileDetails | null>(null);
-  const [loadingClaim, setLoadingClaim] = useState<boolean>(Boolean(urlClaimToken));
+  const [loadingClaim, setLoadingClaim] = useState<boolean>(claimRequested);
 
   // New Profile Form State
   const [regUsername, setRegUsername] = useState('');
@@ -76,15 +78,17 @@ function JoinPageContent() {
 
   // Route Guard: If already authenticated and not claiming, redirect to dashboard
   useEffect(() => {
-    if (claimToken) return;
+    clearLegacyPrivateStorage();
+    if (isClaiming) return;
 
+    if (urlError) return;
     let isMounted = true;
-    fetch('/api/auth/me')
+    fetch('/api/auth/me', { cache: 'no-store' })
       .then((res) => res.json())
       .then((data) => {
         if (!isMounted) return;
         if (data.authenticated && data.member) {
-          setStoredAuthMember(data.member);
+          setStoredMemberId(data.member.id);
           router.replace('/');
         }
       })
@@ -93,7 +97,7 @@ function JoinPageContent() {
     return () => {
       isMounted = false;
     };
-  }, [router, claimToken]);
+  }, [router, isClaiming, urlError]);
 
   // Auto-detect viewer timezone silently using IANA validation
   useEffect(() => {
@@ -101,12 +105,12 @@ function JoinPageContent() {
     setRegTimezone(detected);
   }, []);
 
-  // Fetch claim details if claimToken is present
+  // Fetch claim details if isClaiming is present
   useEffect(() => {
-    if (!claimToken) return;
+    if (!isClaiming) return;
 
     setLoadingClaim(true);
-    fetch(`/api/auth/claim-profile?claim_token=${encodeURIComponent(claimToken)}`)
+    fetch('/api/auth/claim-profile', { cache: 'no-store' })
       .then((res) => res.json())
       .then((data) => {
         if (data.valid && data.discordUser) {
@@ -114,20 +118,21 @@ function JoinPageContent() {
           setRegUsername(data.discordUser.username || '');
         } else {
           setErrorMessage(data.error || 'Invalid or expired claim token. Please log in with Discord again.');
-          setClaimToken(null);
+          setIsClaiming(false);
         }
       })
       .catch((err) => {
         console.error('Failed to resolve claim token:', err);
         setErrorMessage('Network error resolving Discord claim session.');
-        setClaimToken(null);
+        setIsClaiming(false);
       })
       .finally(() => setLoadingClaim(false));
-  }, [claimToken]);
+  }, [isClaiming]);
 
   // Create the Discord-linked profile
   const handleCreateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!discordUser) return;
     triggerHaptic(20);
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -168,8 +173,8 @@ function JoinPageContent() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          claim_token: claimToken,
           option: 'new',
+          expected_discord_id: discordUser.id,
           discord_username: cleanUsername,
           journal_url: cleanJournal,
           bedtime_local: regBedtime.trim(),
@@ -183,13 +188,16 @@ function JoinPageContent() {
 
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 409 && data.code === 'CLAIM_IDENTITY_CHANGED') {
+          window.location.replace('/join?claim=1&identity_changed=1');
+          return;
+        }
         setErrorMessage(data.error || 'Failed to create profile.');
         setSubmitting(false);
         return;
       }
 
-      if (data.token) setStoredAuthToken(data.token);
-      if (data.member) setStoredAuthMember(data.member);
+      if (data.member) setStoredMemberId(data.member.id);
       setSuccessMessage(data.message || 'Welcome to the Fox Den! Entering dashboard...');
 
       setTimeout(() => {
@@ -242,7 +250,7 @@ function JoinPageContent() {
             <RefreshCw className="h-7 w-7 text-status-amber animate-spin" />
             <p className="text-xs text-cream-secondary">Connecting with Discord...</p>
           </div>
-        ) : claimToken && discordUser ? (
+        ) : isClaiming && discordUser ? (
           /* ========================================================================= */
           /* 1-Step Claim & Setup Screen (Only on First Discord Login)                */
           /* ========================================================================= */
@@ -401,14 +409,14 @@ function JoinPageContent() {
             <a
               href="/api/auth/discord"
               onClick={() => triggerHaptic(20)}
-              className="w-full min-h-[50px] bg-[#5865F2] hover:bg-[#4752C4] text-white font-semibold rounded-xl flex items-center justify-center gap-2.5 px-6 shadow-lg shadow-[#5865F2]/25 transition-all hover:scale-[1.01] active:scale-[0.98]"
+              className="flex min-h-[50px] w-full items-center justify-center gap-2.5 rounded-xl bg-status-amber px-6 font-semibold text-night-bg hover:bg-status-amber/90 focus-visible:outline focus-visible:outline-offset-2 focus-visible:outline-status-amber"
             >
               <DiscordIcon className="w-5 h-5 shrink-0" />
               <span>Continue with Discord</span>
             </a>
 
             <p className="text-[11px] text-cream-muted leading-tight">
-              Requires only basic Discord <code>identify</code> scope to display your avatar and name.
+              New members need to belong to the community Discord server or have approval from the Owner.
             </p>
           </div>
         )}

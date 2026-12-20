@@ -4,7 +4,10 @@ import { getRequestSession } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/db';
 
 export async function POST(request: Request) {
-  const session = getRequestSession(request);
+  const session = await getRequestSession(request).catch(() => undefined);
+  if (session === undefined) {
+    return NextResponse.json({ error: 'Could not verify the signed-in profile. Try again.' }, { status: 503 });
+  }
   if (!session?.discordId) {
     return NextResponse.json({ error: 'Sign in with Discord to unlink this device.' }, { status: 401 });
   }

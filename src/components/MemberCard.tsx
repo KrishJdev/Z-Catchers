@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   ExternalLink,
   Sparkles,
@@ -110,11 +110,20 @@ export function MemberCard({
   const isWokeUp = optimisticWokeUp !== null ? optimisticWokeUp : Boolean(member.is_woke_up);
   const isInBed = optimisticInBed !== null
     ? optimisticInBed
-    : (!isWokeUp && Boolean(member.is_in_bed || state.checkedInEarly));
+    : (!isWokeUp && Boolean(state.checkedInEarly || (isViewer && member.is_in_bed)));
 
   // Local Nag Assist State with optimistic increment & rollback
-  const [localNagCount, setLocalNagCount] = useState<number>(member.nag_assists_count || 0);
-  const [hasNagged, setHasNagged] = useState(false);
+  const rosterNagCount = !member.nag_assists_cycle_date || member.nag_assists_cycle_date === state.sleepCycleDate
+    ? member.nag_assists_count ?? 0
+    : 0;
+  const [localNagCount, setLocalNagCount] = useState(rosterNagCount);
+  const nagObservation = useRef(0);
+  useLayoutEffect(() => {
+    nagObservation.current += 1;
+    setLocalNagCount(rosterNagCount);
+  }, [member.id, state.sleepCycleDate, rosterNagCount]);
+  const [assistedCycle, setAssistedCycle] = useState<string | null>(null);
+  const hasNagged = assistedCycle === state.sleepCycleDate;
 
   // Open member profile & schedule timetable modal
   const handleProfileClick = () => {
@@ -220,18 +229,20 @@ export function MemberCard({
 
   // Sync server values when member updates
   useEffect(() => {
-    if (typeof member.nag_assists_count === 'number') {
-      setLocalNagCount(member.nag_assists_count);
-    }
     setOptimisticInBed(null);
     setOptimisticWokeUp(null);
-  }, [member.nag_assists_count, member.is_in_bed, member.is_woke_up, state.checkedInEarly]);
+  }, [member.is_in_bed, member.is_woke_up, state.checkedInEarly]);
 
   // Optimistic Nag Assist Action
   const handleNagJournalClick = async () => {
     triggerHaptic(15);
     if (!hasNagged) {
-      setHasNagged(true);
+      const cycle = state.sleepCycleDate;
+      const observation = nagObservation.current;
+      const undoCount = () => {
+        if (observation === nagObservation.current) setLocalNagCount((prev) => Math.max(0, prev - 1));
+      };
+      setAssistedCycle(cycle);
       setLocalNagCount((prev) => prev + 1);
       setCardError(null);
       try {
@@ -243,15 +254,23 @@ export function MemberCard({
         });
         if (!res.ok) {
           // Rollback on server failure
-          setHasNagged(false);
-          setLocalNagCount((prev) => Math.max(0, prev - 1));
+          setAssistedCycle(current => current === cycle ? null : current);
+          undoCount();
           setCardError('Could not record nag assist.');
           setTimeout(() => setCardError(null), 3000);
+        } else {
+          const result = await res.json();
+          if (result.local_date !== cycle) {
+            setAssistedCycle(current => current === cycle ? null : current);
+            undoCount();
+          } else if (observation === nagObservation.current) {
+            setLocalNagCount(result.totalAssists);
+          }
         }
       } catch {
         // Rollback on network failure
-        setHasNagged(false);
-        setLocalNagCount((prev) => Math.max(0, prev - 1));
+        setAssistedCycle(current => current === cycle ? null : current);
+        undoCount();
         setCardError('Network error recording nag.');
         setTimeout(() => setCardError(null), 3000);
       }

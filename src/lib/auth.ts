@@ -1,19 +1,20 @@
 import crypto from 'crypto';
-import type { NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import type { Member } from '@/lib/db';
-import { withoutMetastrikeReasons } from '@/lib/rosterPrivacy';
+import { privateMemberFields } from '@/lib/rosterPrivacy';
 
 export const SESSION_COOKIE_NAME = 'zcatchers_session';
-export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 90; // 90 days
+const sessionTokenPattern = /^s2_[A-Za-z0-9_-]{43}$/;
 
-/**
- * Payload contained in signed HMAC-SHA256 session tokens.
- */
-export interface SessionPayload {
+interface SessionRecord {
   memberId: string;
-  discordId?: string | null;
-  isModerator: boolean;
-  exp: number;
+  discordId: string;
+  role: Member['role'];
+  signedInAt: string;
+}
+
+interface RequestSession extends SessionRecord {
+  digest: string;
 }
 
 /**
@@ -25,6 +26,7 @@ export interface ClaimTokenPayload {
   discordHandle?: string | null;
   avatarUrl: string | null;
   isModerator: boolean;
+  verifiedGuildId?: string | null;
   exp: number;
 }
 
@@ -64,88 +66,20 @@ export function getPinSalt(): string {
   return 'z_catchers_salt_dev_only';
 }
 
-/**
- * Retrieves the primary secret used for signing session and claim tokens.
- * Prefers SESSION_SECRET environment variable; falls back to a deterministic key derived
- * from server credentials (SUPABASE_SERVICE_ROLE_KEY or DISCORD_CLIENT_SECRET) or a stable fallback secret.
- * Strictly throws in production to prevent hardcoded secret forgery (fail-closed).
- *
- * @returns Secret session string
- */
+// The onboarding proof uses its own signing key. Member sessions are opaque.
 export function getSessionSecret(): string {
   const explicitSecret = process.env.SESSION_SECRET?.trim();
-  if (explicitSecret) {
-    return explicitSecret;
+  if (explicitSecret) return explicitSecret;
+
+  const discordSecret = process.env.DISCORD_CLIENT_SECRET?.trim();
+  if (discordSecret) {
+    return crypto.createHmac('sha256', discordSecret).update('zcatchers_claim_v2').digest('hex');
   }
 
-  // Derive deterministically from persistent server secrets if available
-  const serverSecret =
-    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
-    process.env.DISCORD_CLIENT_SECRET?.trim();
-  if (serverSecret) {
-    if (process.env.NODE_ENV === 'production') {
-      console.warn(
-        '[AUTH] SESSION_SECRET environment variable is not explicitly set; using deterministic key derived from server credentials.'
-      );
-    }
-    return crypto
-      .createHmac('sha256', serverSecret)
-      .update('zcatchers_session_secret_v1')
-      .digest('hex');
+  if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') {
+    return 'z_catchers_claim_dev_only_v2';
   }
-
-  const isDevOrTest = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test';
-  if (!isDevOrTest) {
-    throw new Error(
-      '[CRITICAL] Production deployment requires SESSION_SECRET or server credentials (SUPABASE_SERVICE_ROLE_KEY, DISCORD_CLIENT_SECRET). Hardcoded fallback session secrets are forbidden in production.'
-    );
-  }
-  return 'z_catchers_session_secret_fox_den_fallback_2026';
-}
-
-/**
- * Returns candidate secrets for token verification to support smooth secret rotation
- * and graceful fallback without invalidating active sessions across deployments.
- * Fallback dev secrets are strictly gated out in production to prevent forged tokens.
- *
- * @returns Array of candidate secret strings
- */
-export function getVerificationSessionSecrets(): string[] {
-  const secrets: string[] = [];
-  const explicit = process.env.SESSION_SECRET?.trim();
-  if (explicit) {
-    secrets.push(explicit);
-  }
-
-  const serverSecret =
-    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
-    process.env.DISCORD_CLIENT_SECRET?.trim();
-  if (serverSecret) {
-    const derived = crypto
-      .createHmac('sha256', serverSecret)
-      .update('zcatchers_session_secret_v1')
-      .digest('hex');
-    if (!secrets.includes(derived)) {
-      secrets.push(derived);
-    }
-  }
-
-  // Strictly gate hardcoded fallback candidate secrets to development/test environments only.
-  // In production or unset environments, fallback dev secrets MUST NOT be included to prevent forging tokens using known repository fallbacks.
-  const isDevOrTest = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test';
-  if (isDevOrTest) {
-    const staticFallback = 'z_catchers_session_secret_fox_den_fallback_2026';
-    if (!secrets.includes(staticFallback)) {
-      secrets.push(staticFallback);
-    }
-
-    const devOnly = 'z_catchers_session_secret_dev_only';
-    if (!secrets.includes(devOnly)) {
-      secrets.push(devOnly);
-    }
-  }
-
-  return secrets;
+  throw new Error('Configure SESSION_SECRET or DISCORD_CLIENT_SECRET to sign onboarding claims.');
 }
 
 /**
@@ -391,6 +325,12 @@ export function getAppBaseUrl(request?: Request): string {
     }
   }
 
+  // Vercel exposes its production domain on Preview builds as well.
+  const vercelEnvironment = process.env.VERCEL_TARGET_ENV || process.env.VERCEL_ENV;
+  if (vercelEnvironment && vercelEnvironment !== 'production' && vercelEnvironment !== 'development') {
+    return process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://localhost:3000';
+  }
+
   // 2. Resolve and validate from incoming request headers
   if (request) {
     const rawHost = request.headers.get('x-forwarded-host') || request.headers.get('host');
@@ -478,94 +418,6 @@ export function getAppBaseUrl(request?: Request): string {
 }
 
 /**
- * Generates an HMAC-SHA256 signed session token for a member.
- * Supports legacy memberId string or modern session payload object.
- * Valid for 90 days by default (rolling renewal).
- *
- * @param data - Member ID string or session configuration object
- * @param maxAgeDays - Expiration in days (default: 90)
- * @returns Signed session token string
- */
-export function createSessionToken(
-  data: string | { memberId: string; discordId?: string | null; isModerator?: boolean },
-  maxAgeDays: number = 90
-): string {
-  const secret = getSessionSecret();
-  const payloadObj: SessionPayload =
-    typeof data === 'string'
-      ? {
-          memberId: data,
-          discordId: null,
-          isModerator: false,
-          exp: Date.now() + 1000 * 60 * 60 * 24 * maxAgeDays,
-        }
-      : {
-          memberId: data.memberId,
-          discordId: data.discordId ?? null,
-          isModerator: Boolean(data.isModerator),
-          exp: Date.now() + 1000 * 60 * 60 * 24 * maxAgeDays,
-        };
-
-  const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
-  const signature = crypto
-    .createHmac('sha256', secret)
-    .update(payload)
-    .digest('base64url');
-
-  return `${payload}.${signature}`;
-}
-
-/**
- * Verifies and decodes a session token. Returns null if invalid or expired.
- * Handles both modern SessionPayload and legacy tokens.
- *
- * @param token - Bearer or cookie session token
- * @returns Decoded session payload or null
- */
-export function verifySessionToken(token: string | null | undefined): SessionPayload | null {
-  if (!token) return null;
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [payload, signature] = parts;
-
-  try {
-    const candidateSecrets = getVerificationSessionSecrets();
-    const sigBuf = Buffer.from(signature);
-    let isValidSignature = false;
-
-    for (const secret of candidateSecrets) {
-      const expectedSignature = crypto
-        .createHmac('sha256', secret)
-        .update(payload)
-        .digest('base64url');
-
-      const expBuf = Buffer.from(expectedSignature);
-      if (sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf)) {
-        isValidSignature = true;
-        break;
-      }
-    }
-
-    if (!isValidSignature) {
-      return null;
-    }
-
-    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    if (!decoded.memberId || !decoded.exp || Date.now() > decoded.exp) {
-      return null;
-    }
-    return {
-      memberId: decoded.memberId,
-      discordId: decoded.discordId ?? null,
-      isModerator: Boolean(decoded.isModerator),
-      exp: decoded.exp,
-    };
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Generates an HMAC-SHA256 signed claim token for first-time Discord logins.
  *
  * @param data - Candidate Discord profile data
@@ -584,7 +436,7 @@ export function createClaimToken(
   const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
   const signature = crypto
     .createHmac('sha256', secret)
-    .update(payload)
+    .update('discord-claim-v3.').update(payload)
     .digest('base64url');
   return `${payload}.${signature}`;
 }
@@ -602,29 +454,13 @@ export function verifyClaimToken(token: string | null | undefined): ClaimTokenPa
   const [payload, signature] = parts;
 
   try {
-    const candidateSecrets = getVerificationSessionSecrets();
-    const sigBuf = Buffer.from(signature);
-    let isValidSignature = false;
-
-    for (const secret of candidateSecrets) {
-      const expectedSignature = crypto
-        .createHmac('sha256', secret)
-        .update(payload)
-        .digest('base64url');
-
-      const expBuf = Buffer.from(expectedSignature);
-      if (sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf)) {
-        isValidSignature = true;
-        break;
-      }
-    }
-
-    if (!isValidSignature) {
-      return null;
-    }
+    const expected = Buffer.from(crypto.createHmac('sha256', getSessionSecret()).update('discord-claim-v3.').update(payload).digest('base64url'));
+    const provided = Buffer.from(signature);
+    if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) return null;
 
     const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    if (!decoded.discordId || !decoded.exp || Date.now() > decoded.exp) {
+    if (typeof decoded.discordId !== 'string' || !/^\d+$/.test(decoded.discordId) ||
+      typeof decoded.discordUsername !== 'string' || !Number.isFinite(decoded.exp) || Date.now() >= decoded.exp) {
       return null;
     }
     return decoded as ClaimTokenPayload;
@@ -633,67 +469,47 @@ export function verifyClaimToken(token: string | null | undefined): ClaimTokenPa
   }
 }
 
-/**
- * Extracts and verifies the session payload from request Authorization header or Cookie.
- *
- * @param request - Incoming HTTP request
- * @returns Decoded SessionPayload or null
- */
-export function getRequestSession(request: Request): SessionPayload | null {
-  // 1. Check Authorization header: Bearer <token>
-  const authHeader = request.headers.get('authorization');
-  if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
-    const token = authHeader.slice(7).trim();
-    const session = verifySessionToken(token);
-    if (session) return session;
+function durationSeconds(value: string | undefined, fallback: number, multiplier: number, maximum: number): number {
+  const units = Number(value);
+  return Number.isInteger(units) && units > 0 && units <= maximum ? units * multiplier : fallback * multiplier;
+}
+
+const idleSeconds = () => durationSeconds(process.env.SESSION_IDLE_HOURS, 12, 3600, 168);
+const staffSeconds = () => durationSeconds(process.env.STAFF_SESSION_ABSOLUTE_DAYS, 7, 86400, 30);
+const memberSeconds = () => durationSeconds(process.env.MEMBER_SESSION_ABSOLUTE_DAYS, 30, 86400, 90);
+export const recentSignInSeconds = () => durationSeconds(process.env.STAFF_RECENT_SIGN_IN_MINUTES, 15, 60, 60);
+
+function digestToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function readSessionDigest(request: Request): string | null {
+  if (request.method !== 'GET' && request.method !== 'HEAD' && !isSameOriginMutation(request)) return null;
+  const cookies = request.headers.get('cookie')?.split(';') ?? [];
+  const sessionCookies = cookies.map(cookie => cookie.trim()).filter(cookie => cookie.startsWith(SESSION_COOKIE_NAME + '='));
+  if (sessionCookies.length !== 1) return null;
+  const token = sessionCookies[0].slice(SESSION_COOKIE_NAME.length + 1);
+  return sessionTokenPattern.test(token) ? digestToken(token) : null;
+}
+
+export class SessionUnavailableError extends Error {
+  constructor(readonly databaseCode?: string) {
+    super('Could not verify your session. Try again.');
   }
-
-  // 2. Check Cookie header: zcatchers_session=<token>
-  const cookieHeader = request.headers.get('cookie');
-  if (cookieHeader) {
-    const match = cookieHeader.match(/zcatchers_session=([^;]+)/);
-    if (match && match[1]) {
-      const session = verifySessionToken(match[1]);
-      if (session) return session;
-    }
-  }
-
-  return null;
 }
 
-/**
- * Extracts and verifies the member ID from the request Authorization header or Cookie.
- *
- * @param request - Incoming HTTP request
- * @returns Member ID or null
- */
-export function getRequestSessionMemberId(request: Request): string | null {
-  const session = getRequestSession(request);
-  return session?.memberId || null;
-}
-
-export function ownsDiscordProfile(
-  request: Request,
-  member: Pick<Member, 'id' | 'discord_id' | 'is_active'>
-): boolean {
-  const session = getRequestSession(request);
-  return Boolean(member.is_active && session?.discordId &&
-    session.memberId === member.id && session.discordId === member.discord_id);
-}
-
-/**
- * Sets the long-lived zcatchers_session cookie on an HTTP response.
- * Configured with SameSite=Lax for mobile PWA OAuth redirect survival.
- *
- * @param response - Target NextResponse object
- * @param token - Signed session token
- * @param maxAge - Expiration in seconds (default: 90 days)
- */
-export function setSessionCookie(
-  response: NextResponse,
-  token: string,
-  maxAge: number = SESSION_MAX_AGE_SECONDS
-): void {
+export async function startDiscordSession(
+  response: NextResponse, profile: Pick<Member, 'id' | 'discord_id' | 'access_version'>,
+  guildVerified = false,
+): Promise<void> {
+  const { supabaseAdmin } = await import('@/lib/db');
+  const token = 's2_' + crypto.randomBytes(32).toString('base64url');
+  const { data: expiresAt, error } = await supabaseAdmin.rpc('create_admitted_member_session', {
+    p_member_id: profile.id, p_discord_id: profile.discord_id, p_access_version: profile.access_version,
+    p_token_digest: digestToken(token), p_idle_seconds: idleSeconds(),
+    p_staff_seconds: staffSeconds(), p_member_seconds: memberSeconds(), p_guild_verified: guildVerified,
+  });
+  if (error || !expiresAt) throw new SessionUnavailableError(error?.code);
   response.cookies.set({
     name: SESSION_COOKIE_NAME,
     value: token,
@@ -701,8 +517,50 @@ export function setSessionCookie(
     secure: process.env.NODE_ENV === 'production',
     sameSite: 'lax',
     path: '/',
-    maxAge,
+    expires: new Date(expiresAt),
   });
+  response.headers.set('Cache-Control', 'private, no-store');
+}
+
+async function readRequestSession(request: Request): Promise<RequestSession | null> {
+  const digest = readSessionDigest(request);
+  if (!digest) return null;
+  const { supabaseAdmin } = await import('@/lib/db');
+  const { data, error } = await supabaseAdmin.rpc('read_member_session', {
+    p_token_digest: digest, p_idle_seconds: idleSeconds(),
+    p_touch: (request.method !== 'GET' && request.method !== 'HEAD') || new URL(request.url).pathname === '/api/auth/me',
+  });
+  if (error) throw new SessionUnavailableError(error.code);
+  return data ? { ...(data as SessionRecord), digest } : null;
+}
+
+const requestSessions = new WeakMap<Request, Promise<RequestSession | null>>();
+
+export function getRequestSession(request: Request): Promise<RequestSession | null> {
+  const existing = requestSessions.get(request);
+  if (existing) return existing;
+  const session = readRequestSession(request);
+  requestSessions.set(request, session);
+  return session;
+}
+
+export async function revokeRequestSession(request: Request): Promise<void> {
+  const digest = readSessionDigest(request);
+  if (!digest) return;
+  const { supabaseAdmin } = await import('@/lib/db');
+  const { error } = await supabaseAdmin.rpc('revoke_member_session', { p_token_digest: digest });
+  if (error) throw new SessionUnavailableError(error.code);
+}
+
+export async function getRequestSessionMemberId(request: Request): Promise<string | null> {
+  return (await getRequestSession(request))?.memberId ?? null;
+}
+
+export function ownsDiscordProfile(
+  session: RequestSession | null,
+  member: Pick<Member, 'id' | 'discord_id' | 'is_active'>,
+): boolean {
+  return Boolean(member.is_active && session && session.memberId === member.id && session.discordId === member.discord_id);
 }
 
 export function hasDatabaseModeratorRole(role: Member['role']): boolean {
@@ -717,10 +575,10 @@ export function hasDatabaseModeratorRole(role: Member['role']): boolean {
  * @returns Sanitized Member object safe for client exposure
  */
 export function sanitizeMember(member: Member): Member {
-  const { passcode_hash, ...rest } = withoutMetastrikeReasons(member);
+  const { passcode_hash } = member;
   const isMod = Boolean(member.is_active && member.discord_id && hasDatabaseModeratorRole(member.role));
   return {
-    ...rest,
+    ...privateMemberFields(member),
     is_moderator: isMod,
     has_pin: Boolean(passcode_hash),
   };
@@ -730,6 +588,8 @@ export interface StaffActor {
   id: string;
   discordId: string;
   role: 'owner' | 'moderator';
+  sessionDigest: string;
+  signedInAt: string;
 }
 
 export type ModAuthResult =
@@ -737,41 +597,33 @@ export type ModAuthResult =
   | { authorized: false; status: 401 | 403 | 503; error: string; databaseCode?: string };
 
 export async function verifyModeratorSession(request: Request): Promise<ModAuthResult> {
-  const session = getRequestSession(request);
-  if (!session?.discordId) {
-    return { authorized: false, status: 401, error: 'Sign in with your linked Discord account.' };
-  }
-
-  let databaseCode: string | undefined;
   try {
-    const { isSupabaseConfigured, supabaseAdmin } = await import('@/lib/db');
-    if (isSupabaseConfigured) {
-      const { data: member, error } = await supabaseAdmin
-        .from('members')
-        .select('id, role, is_active, discord_id')
-        .eq('id', session.memberId)
-        .maybeSingle();
-
-      if (!error) {
-        if (!member?.is_active || member.discord_id !== session.discordId) {
-          return { authorized: false, status: 401, error: 'Sign in with your linked Discord account.' };
-        }
-        if (member.role === 'owner' || member.role === 'moderator') {
-          return { authorized: true, actor: { id: member.id, discordId: session.discordId, role: member.role } };
-        }
-        return { authorized: false, status: 403, error: 'Moderator access is required.' };
-      }
-      databaseCode = error.code;
+    const session = await getRequestSession(request);
+    if (!session) return { authorized: false, status: 401, error: 'Sign in with your linked Discord account.' };
+    if (session.role !== 'owner' && session.role !== 'moderator') {
+      return { authorized: false, status: 403, error: 'Moderator access is required.' };
     }
-  } catch {
-    // Deny access when a live role cannot be verified.
+    return { authorized: true, actor: {
+      id: session.memberId, discordId: session.discordId, role: session.role,
+      sessionDigest: session.digest, signedInAt: session.signedInAt,
+    } };
+  } catch (error) {
+    return { authorized: false, status: 503, error: 'Could not verify your moderator access. Try again.',
+      databaseCode: error instanceof SessionUnavailableError ? error.databaseCode : undefined };
   }
-  return { authorized: false, status: 503, error: 'Could not verify your moderator access. Try again.', databaseCode };
 }
 
-export function canModerateTarget(actor: StaffActor, target: Pick<Member, 'id' | 'role'>): boolean {
-  return actor.id !== target.id &&
-    (target.role === 'member' || (actor.role === 'owner' && target.role === 'moderator'));
+export function requireRecentStaffSignIn(actor: StaffActor): Response | null {
+  if (Date.parse(actor.signedInAt) + recentSignInSeconds() * 1000 > Date.now()) return null;
+  return NextResponse.json({ error: 'Sign in again with Discord to confirm this action.', code: 'recent_sign_in_required' },
+    { status: 428, headers: { 'Cache-Control': 'private, no-store' } });
+}
+
+export function canModerateTarget(
+  actor: StaffActor, target: Pick<Member, 'id' | 'role'>, { allowOwnerSelf = false } = {},
+): boolean {
+  if (actor.id === target.id) return allowOwnerSelf && actor.role === 'owner' && target.role === 'owner';
+  return target.role === 'member' || (actor.role === 'owner' && target.role === 'moderator');
 }
 
 export function isSameOriginMutation(request: Request): boolean {

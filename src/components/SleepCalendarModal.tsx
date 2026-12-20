@@ -75,7 +75,7 @@ interface SleepHistoryData {
   };
   month: string; // "YYYY-MM"
   logs: SleepLog[];
-  summary: MonthlySummary;
+  summary?: MonthlySummary;
 }
 
 export interface SleepCalendarModalProps {
@@ -784,7 +784,7 @@ export function SleepCalendarModal({
                   {selectedLog ? (
                     <div className="space-y-2">
                       <p className="text-sm text-cream-secondary">{SLEEP_DAY_STYLE[selectedLog.status]?.label}</p>
-                      <dl className="grid grid-cols-2 gap-x-2 gap-y-3 text-sm tabular-nums">
+                      {isViewer && <dl className="grid grid-cols-2 gap-x-2 gap-y-3 text-sm tabular-nums">
                         <div>
                           <dt className="text-xs font-semibold text-cream-secondary">Checked in</dt>
                           <dd className="font-bold">{selectedLog.in_bed_local_time || '—'}</dd>
@@ -803,7 +803,7 @@ export function SleepCalendarModal({
                               : '—'}
                           </dd>
                         </div>
-                      </dl>
+                      </dl>}
                     </div>
                   ) : (
                     <p className="text-sm text-cream-secondary">

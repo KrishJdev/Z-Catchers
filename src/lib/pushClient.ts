@@ -330,62 +330,29 @@ export function setStoredMemberId(memberId: string | null): void {
   }
 }
 
-/**
- * Retrieves the stored auth session token
- */
-export function getStoredAuthToken(): string | null {
-  if (typeof localStorage === 'undefined') return null;
-  return localStorage.getItem(STORAGE_KEY_AUTH_TOKEN);
-}
-
-/**
- * Stores or clears the auth session token
- */
-export function setStoredAuthToken(token: string | null): void {
-  if (typeof localStorage === 'undefined') return;
-  if (token) {
-    localStorage.setItem(STORAGE_KEY_AUTH_TOKEN, token);
-  } else {
-    localStorage.removeItem(STORAGE_KEY_AUTH_TOKEN);
-  }
-}
-
-/**
- * Retrieves the stored authenticated member object
- */
-export function getStoredAuthMember<T = unknown>(): T | null {
-  if (typeof localStorage === 'undefined') return null;
-  const raw = localStorage.getItem(STORAGE_KEY_AUTH_MEMBER);
-  if (!raw) return null;
+export function clearLegacyAuthToken(): void {
   try {
-    return JSON.parse(raw) as T;
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(STORAGE_KEY_AUTH_TOKEN);
   } catch {
-    return null;
+    // Storage can be unavailable in private browsing.
   }
 }
 
-/**
- * Stores or clears the authenticated member object
- */
-export function setStoredAuthMember(member: unknown | null): void {
-  if (typeof localStorage === 'undefined') return;
-  if (member) {
-    localStorage.setItem(STORAGE_KEY_AUTH_MEMBER, JSON.stringify(member));
-    if (typeof member === 'object' && member !== null && 'id' in member) {
-      setStoredMemberId((member as { id: string }).id);
-    }
-  } else {
+/** Remove private data written by older versions of the app. */
+export function clearLegacyPrivateStorage(): void {
+  clearLegacyAuthToken();
+  try {
     localStorage.removeItem(STORAGE_KEY_AUTH_MEMBER);
-    setStoredMemberId(null);
+    localStorage.removeItem('zcatchers_cached_roster');
+    localStorage.removeItem('zcatchers_starred_members');
+  } catch {
+    // Storage can be unavailable in private browsing.
   }
 }
 
-/**
- * Clears all authentication credentials and member session data
- */
 export function clearAuthSession(): void {
-  setStoredAuthToken(null);
-  setStoredAuthMember(null);
+  clearLegacyPrivateStorage();
+  setStoredMemberId(null);
 }
 
 /**
@@ -410,21 +377,17 @@ export function setStoredPendingUnsubscribeEndpoint(endpoint: string | null): vo
 
 /**
  * Retries unregistering any locally pending push subscription endpoint against the server
- * once an authenticated session token becomes available.
+ * once the member signs in again.
  */
 export async function retryPendingUnsubscribe(): Promise<boolean> {
   const pendingEndpoint = getStoredPendingUnsubscribeEndpoint();
   if (!pendingEndpoint) return true;
-
-  const token = getStoredAuthToken();
-  if (!token) return false;
 
   try {
     const res = await fetch('/api/push/unsubscribe', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ endpoint: pendingEndpoint }),
     });

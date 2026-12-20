@@ -1,29 +1,8 @@
+import { createFixtureSession } from './fixtures/member-session.mjs';
 import fs from 'fs';
 import path from 'path';
 import assert from 'assert';
 import { DateTime } from 'luxon';
-
-// 1. Auto-load .env.local if present
-try {
-  const envPath = path.resolve(process.cwd(), '.env.local');
-  if (fs.existsSync(envPath)) {
-    const envContent = fs.readFileSync(envPath, 'utf8');
-    for (const line of envContent.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eqIdx = trimmed.indexOf('=');
-      if (eqIdx > 0) {
-        const key = trimmed.slice(0, eqIdx).trim();
-        const val = trimmed.slice(eqIdx + 1).trim();
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-} catch {
-  // Ignore
-}
 
 // 2. Dynamic imports
 const {
@@ -36,7 +15,6 @@ const {
 } = await import('../src/lib/db.ts');
 
 const {
-  createSessionToken,
   hashPin,
 } = await import('../src/lib/auth.ts');
 
@@ -140,7 +118,7 @@ async function run() {
   testAssert(unauthRes.status === 401, 'Unauthorized request rejected with HTTP 401');
 
   // 2B. Authenticated session for target member
-  const validSessionToken = createSessionToken({
+  const validSessionToken = createFixtureSession({
     memberId: testMemberId,
     discordId: mockTestMember.discord_id,
     isModerator: false,
@@ -150,7 +128,7 @@ async function run() {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${validSessionToken}`,
+      Cookie: `zcatchers_session=${validSessionToken}`,
     },
     body: JSON.stringify({ memberId: testMemberId, mode: 'button' }),
   });
@@ -174,7 +152,7 @@ async function run() {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${validSessionToken}`,
+      Cookie: `zcatchers_session=${validSessionToken}`,
     },
     body: JSON.stringify({
       memberId: testMemberId,
@@ -203,7 +181,7 @@ async function run() {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${validSessionToken}`,
+      Cookie: `zcatchers_session=${validSessionToken}`,
     },
     body: JSON.stringify({
       memberId: testMemberId,
@@ -228,7 +206,7 @@ async function run() {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${validSessionToken}`,
+      Cookie: `zcatchers_session=${validSessionToken}`,
     },
     body: JSON.stringify({
       memberId: testMemberId,
@@ -269,7 +247,7 @@ async function run() {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${validSessionToken}`,
+      Cookie: `zcatchers_session=${validSessionToken}`,
     },
     body: JSON.stringify({
       memberId: testMemberId,
@@ -295,19 +273,23 @@ async function run() {
   console.log('\n--- 4. Sleep History API (GET /api/members/sleep-history) ---');
 
   // 4A. Missing memberId parameter
-  const missingMemReq = new Request('http://localhost:3000/api/members/sleep-history');
+  const historyBase = 'http://localhost:3000/api/members/sleep-history';
+  const historySession = { headers: { Cookie: `zcatchers_session=${validSessionToken}` } };
+  testAssert((await handleSleepHistoryGet(new Request(historyBase))).status === 401,
+    'Signed-out sleep history is denied');
+  const missingMemReq = new Request(historyBase, historySession);
   const missingMemRes = await handleSleepHistoryGet(missingMemReq);
   testAssert(missingMemRes.status === 400, 'Missing memberId parameter rejected with HTTP 400');
 
   // 4B. Non-existent member
-  const nonExistentReq = new Request('http://localhost:3000/api/members/sleep-history?memberId=non_existent_123');
+  const nonExistentReq = new Request(historyBase + '?memberId=non_existent_123', historySession);
   const nonExistentRes = await handleSleepHistoryGet(nonExistentReq);
   testAssert(nonExistentRes.status === 404, 'Non-existent member returns HTTP 404');
 
   // 4C. Valid member history fetch with computed summary
   const currentMonth = DateTime.utc().setZone(testTz).toFormat('yyyy-MM');
   const historyReq = new Request(
-    `http://localhost:3000/api/members/sleep-history?memberId=${testMemberId}&month=${currentMonth}`
+    `${historyBase}?memberId=${testMemberId}&month=${currentMonth}`, historySession
   );
   const historyRes = await handleSleepHistoryGet(historyReq);
   const historyJson = await historyRes.json();
@@ -329,7 +311,7 @@ async function run() {
     const boundary = DateTime.fromISO('2026-12-01T03:00:00Z').toMillis();
     Date.now = () => boundary;
     const defaultHistory = await handleSleepHistoryGet(new Request(
-      `http://localhost:3000/api/members/sleep-history?memberId=${boundaryMember.id}`
+      `${historyBase}?memberId=${boundaryMember.id}`, historySession
     ));
     const snapshot = await defaultHistory.json();
     testAssert(defaultHistory.status === 200 && snapshot.month === '2026-11', 'History without an explicit month uses the target member’s local month');
@@ -342,6 +324,18 @@ async function run() {
   // 5. Sleep Engine Immediate State Transition & needsWakeUpLog
   // -------------------------------------------------------------
   console.log('\n--- 5. Sleep Engine Immediate State Transitions ---');
+  const sharedCheckin = { ...mockTestMember, timezone: 'UTC', bedtime_local: '22:00', wake_time_local: '06:00',
+    is_in_bed: true, is_woke_up: false, in_bed_at: null,
+    shared_checkin_cycle_date: '2026-12-01', shared_checkin_valid_until: '2026-12-02T15:02:00Z' };
+  const sharedState = computeMemberState(sharedCheckin, 'UTC', DateTime.fromISO('2026-12-02T15:00:00Z'));
+  testAssert(sharedState.bucket === 'SLEEPING' && sharedState.sleepCycleDate === '2026-12-01',
+    'Shared sleep status preserves the active check-in cycle without revealing its timestamp');
+  const staleState = computeMemberState(sharedCheckin, 'UTC', DateTime.fromISO('2026-12-02T15:02:00Z'));
+  testAssert(!staleState.checkedInEarly && staleState.sleepCycleDate === '2026-12-02',
+    'An offline shared check-in expires at the freshness deadline');
+  const nextSharedCycle = computeMemberState(sharedCheckin, 'UTC', DateTime.fromISO('2026-12-02T21:30:00Z'));
+  testAssert(nextSharedCycle.bucket === 'WINDING_DOWN' && nextSharedCycle.sleepCycleDate === '2026-12-02',
+    'An earlier shared check-in does not apply to the new cycle');
 
   const testCycleDate = '2026-11-12';
   const sleeperNowMorning = DateTime.fromISO('2026-11-12T07:15:00', { zone: testTz });

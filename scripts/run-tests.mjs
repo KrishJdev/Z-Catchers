@@ -2,19 +2,24 @@
 import { spawnSync } from 'child_process';
 import path from 'path';
 import fs from 'fs';
-
-if (!process.env.NODE_ENV) {
-  process.env.NODE_ENV = 'test';
-}
+import { assertIsolatedSupabase, unitTestEnvironment } from '../src/lib/environmentIsolation.mjs';
 
 const args = process.argv.slice(2);
 const mode = args.includes('--all') ? 'all' : 'unit';
+if (mode === 'all') assertIsolatedSupabase(process.env);
+const testEnv = { ...process.env, ...unitTestEnvironment, RUNNER_MODE: mode };
+if (mode === 'all') {
+  for (const name of ['NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY']) {
+    testEnv[name] = process.env[name] || '';
+  }
+}
 
 // Unit tests: offline/standalone verification suites that do not require live external services
 const UNIT_TESTS = [
   'test-audit-issue-sync.mjs',
   'test-cancel-pending-and-subscribe-rate-limiting.mjs',
   'test-demo-seed-fingerprint.mjs',
+  'test-environment-isolation.mjs',
   'test-discord-webhook-and-assists.mjs',
   'test-gmt-timezones.mjs',
   'test-in-bed-and-streaks.mjs',
@@ -47,6 +52,8 @@ const UNIT_TESTS = [
   'test-ui-normalization-and-button-wrapping.mjs',
   'test-strike-persistence-and-alias-reconciliation.mjs',
   'test-moderation-live-roles.mjs',
+  'test-privilege-database-grants.mjs',
+  'test-staff-correction-notice.mjs',
   'test-moderation-drawer.mjs',
   'test-decluttering-issue-sync.mjs',
   'test-pinned-self-action-bar.mjs',
@@ -109,7 +116,7 @@ for (const file of testFiles) {
 
   const result = spawnSync(process.execPath, childArgs, {
     stdio: 'pipe',
-    env: { ...process.env, NODE_ENV: process.env.NODE_ENV || 'test', RUNNER_MODE: mode },
+    env: testEnv,
     encoding: 'utf8',
   });
 
