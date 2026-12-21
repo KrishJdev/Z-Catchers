@@ -80,6 +80,9 @@ export function Header({
             </span>
             <span className="text-xs leading-tight text-cream-secondary">
               {timezoneDisplayName}
+              <span data-tour="tour-mobile-shield" className="block md:hidden">
+                Sleep Shield {isSleepShieldActive ? 'active' : 'off'}
+              </span>
             </span>
           </div>
         </div>

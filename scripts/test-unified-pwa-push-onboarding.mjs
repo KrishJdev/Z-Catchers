@@ -76,8 +76,8 @@ assert(
   'Dashboard must connect the card continuation and resolved callbacks'
 );
 assert(
-  pageSource.includes('shouldAutoStartGuidedTour(isOnboardingResolved, currentUser.id, tourProgress)'),
-  'Dashboard must wait for onboarding resolution before auto-starting an incomplete tour'
+  pageSource.includes('shouldOfferGuidedTour(isOnboardingResolved, currentUser.id, tourProgress)'),
+  'Dashboard must wait for onboarding resolution before offering an incomplete tour'
 );
 
 console.log('  ✅ Component files, exports, and card-first tour sequence verified successfully.\n');

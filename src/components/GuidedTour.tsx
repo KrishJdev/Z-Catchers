@@ -5,6 +5,8 @@ import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { FoxMascot } from '@/components/FoxMascot';
 import {
   computeTooltipPosition,
+  getTourSpotlight,
+  getTourCardHeightLimit,
   resolveStepSelector,
   type ComputedTooltipPosition,
   type GuidedTourStep,
@@ -29,6 +31,7 @@ interface GuidedTourTooltipCardProps {
   isLastStep: boolean;
   position: ComputedTooltipPosition;
   viewportHeight: number;
+  heightLimit?: number;
   titleId: string;
   descId: string;
   tooltipRef: React.Ref<HTMLDivElement>;
@@ -36,8 +39,6 @@ interface GuidedTourTooltipCardProps {
   onSkip: () => void;
   onComplete: () => void;
 }
-
-const SPOTLIGHT_PADDING = 6;
 
 export function getTourTabWrapTarget(
   container: HTMLElement,
@@ -65,6 +66,7 @@ export function GuidedTourTooltipCard({
   isLastStep,
   position,
   viewportHeight,
+  heightLimit,
   titleId,
   descId,
   tooltipRef,
@@ -78,7 +80,7 @@ export function GuidedTourTooltipCard({
     <div
       ref={tooltipRef}
       role="dialog"
-      aria-modal="false"
+      aria-modal="true"
       aria-labelledby={titleId}
       aria-describedby={descId}
       tabIndex={-1}
@@ -86,9 +88,9 @@ export function GuidedTourTooltipCard({
       style={{
         top: position.top,
         left: position.left,
-        maxHeight: Math.max(1, viewportHeight - 24),
+        maxHeight: heightLimit ?? Math.max(1, viewportHeight - 24),
       }}
-      className="fixed z-[72] flex w-[min(22rem,calc(100vw-24px))] flex-col rounded-2xl border border-status-amber/50 bg-night-surface p-4 text-cream-primary shadow-2xl outline-none transition-[top,left] duration-200 ease-out motion-reduce:transition-none"
+      className="fixed z-[72] flex w-[min(22rem,calc(100vw-24px))] flex-col rounded-2xl border border-status-amber/50 bg-night-surface p-4 text-cream-primary shadow-2xl outline-none [@media(max-height:640px)]:p-3"
     >
       {/* Directional pointer caret */}
       {position.actualPlacement === 'bottom' && (
@@ -132,7 +134,7 @@ export function GuidedTourTooltipCard({
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <span aria-hidden="true" className="shrink-0">
-              <FoxMascot state={activeStep.foxState ?? 'logo'} size={24} />
+              <FoxMascot state={activeStep.foxState ?? 'logo'} size={32} />
             </span>
             <span className="text-xs font-semibold tabular-nums text-status-amber">
               Step {safeIndex + 1} of {stepCount}
@@ -155,7 +157,7 @@ export function GuidedTourTooltipCard({
           <h2 id={titleId} className="text-base font-bold leading-snug text-cream-primary">
             {activeStep.title}
           </h2>
-          <p id={descId} className="text-sm leading-relaxed text-cream-secondary">
+          <p id={descId} className="text-sm leading-relaxed text-cream-secondary [@media(max-height:640px)]:leading-5">
             {activeStep.description}
           </p>
         </div>
@@ -173,7 +175,7 @@ export function GuidedTourTooltipCard({
       </div>
 
       {/* Footer controls remain reachable while long copy scrolls above. */}
-      <div className="mt-3.5 flex shrink-0 items-center justify-between gap-2">
+      <div className="mt-3.5 [@media(max-height:640px)]:mt-2 flex shrink-0 items-center justify-between gap-2">
         <button
           type="button"
           disabled={isFirstStep}
@@ -192,7 +194,7 @@ export function GuidedTourTooltipCard({
           }}
           className="inline-flex min-h-[44px] min-w-[44px] flex-1 cursor-pointer items-center justify-center gap-1 rounded-xl bg-status-amber px-3 text-sm font-bold text-night-bg transition-colors hover:bg-fox-amber focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream-primary focus-visible:ring-offset-2 focus-visible:ring-offset-night-surface"
         >
-          <span>{isLastStep ? 'Done' : 'Next'}</span>
+          <span>{isLastStep ? 'Got it!' : 'Next'}</span>
           {!isLastStep && <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />}
         </button>
       </div>
@@ -217,7 +219,7 @@ export function GuidedTour({
   onSkip,
   onComplete,
 }: GuidedTourProps) {
-  const maskId = useId();
+  const [secondaryRect, setSecondaryRect] = useState<DOMRect | null>(null);
   const titleId = useId();
   const descId = useId();
   const tooltipRef = useRef<HTMLDivElement>(null);
@@ -246,6 +248,10 @@ export function GuidedTour({
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
       }) ?? null;
+
+    const secondary = activeStep.secondaryTarget && document.querySelector(activeStep.secondaryTarget);
+    const bounds = secondary ? secondary.getBoundingClientRect() : null;
+    setSecondaryRect(bounds && bounds.width && bounds.top >= 0 && bounds.bottom < vh - 80 ? bounds : null);
 
     if (visibleTarget) {
       const rect = visibleTarget.getBoundingClientRect();
@@ -283,7 +289,12 @@ export function GuidedTour({
       const rect = visibleTarget.getBoundingClientRect();
       const marginTop = 84;
       const marginBottom = window.innerWidth < 768 ? 160 : 48;
-      if (rect.top < marginTop || rect.bottom > window.innerHeight - marginBottom) {
+      const compactRoster = window.innerHeight < 700 && window.innerWidth < 640 &&
+        (activeStep.id === 'roster-buckets' || activeStep.id === 'buddy-filter' ||
+          (activeStep.id === 'member-card-nag' && getComputedStyle(visibleTarget).position !== 'fixed'));
+      if (compactRoster) {
+        window.scrollBy({ top: rect.top - marginTop, behavior: 'instant' });
+      } else if (rect.top < marginTop || rect.bottom > window.innerHeight - marginBottom) {
         visibleTarget.scrollIntoView({
           behavior: prefersReducedMotion ? 'auto' : 'smooth',
           block: 'center',
@@ -292,8 +303,9 @@ export function GuidedTour({
       }
     }
 
+    tooltipRef.current?.querySelector('[data-tour-scroll-region]')?.scrollTo(0, 0);
     measure();
-    const timer = window.setTimeout(measure, 280);
+    const timer = window.setTimeout(measure, 350);
     return () => window.clearTimeout(timer);
   }, [isOpen, safeIndex, activeStep, measure]);
 
@@ -318,6 +330,17 @@ export function GuidedTour({
       observer?.disconnect();
     };
   }, [isOpen, measure, safeIndex]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    const previousScroll = window.scrollY;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.scrollTo({ top: previousScroll, behavior: 'instant' });
+    };
+  }, [isOpen]);
 
   // Manage focus entry, restore on close, and handle Escape / Arrow keys
   useEffect(() => {
@@ -384,22 +407,16 @@ export function GuidedTour({
 
   if (!isOpen || !activeStep) return null;
 
+  // Reserve space below the filter for the star when both fit above the tooltip.
+  const showStar = secondaryRect && targetRect && secondaryRect.bottom + tooltipSize.height + 28 <= viewport.height;
+  const anchor = showStar ? { ...targetRect, height: secondaryRect.bottom - targetRect.top } : targetRect;
+  const heightLimit = getTourCardHeightLimit(anchor, viewport);
   const position = computeTooltipPosition(
-    targetRect,
-    tooltipSize,
-    viewport,
-    activeStep.placement ?? 'auto'
+    anchor, { ...tooltipSize, height: Math.min(tooltipSize.height, heightLimit) }, viewport, activeStep.placement ?? 'auto'
   );
-
-  const spotlight = targetRect
-    ? {
-        x: Math.max(4, targetRect.left - SPOTLIGHT_PADDING),
-        y: Math.max(4, targetRect.top - SPOTLIGHT_PADDING),
-        width: targetRect.width + SPOTLIGHT_PADDING * 2,
-        height: targetRect.height + SPOTLIGHT_PADDING * 2,
-      }
-    : null;
-
+  const rings = [targetRect, showStar ? secondaryRect : null]
+    .map(rect => rect && getTourSpotlight(rect, viewport))
+    .filter(ring => ring !== null);
 
   return (
     <div className="fixed inset-0 z-[70]" aria-hidden={false}>
@@ -410,53 +427,15 @@ export function GuidedTour({
         aria-hidden="true"
       />
 
-      {/* Warm espresso scrim with SVG spotlight cutout around the active target */}
-      <svg
-        className="pointer-events-none fixed inset-0 h-full w-full"
-        width={viewport.width}
-        height={viewport.height}
-        aria-hidden="true"
-      >
-        <defs>
-          <mask id={maskId}>
-            <rect x="0" y="0" width="100%" height="100%" fill="white" />
-            {spotlight && (
-              <rect
-                x={spotlight.x}
-                y={spotlight.y}
-                width={spotlight.width}
-                height={spotlight.height}
-                rx="14"
-                ry="14"
-                fill="black"
-              />
-            )}
-          </mask>
-        </defs>
-        <rect
-          x="0"
-          y="0"
-          width="100%"
-          height="100%"
-          fill="#120F0D"
-          fillOpacity="0.80"
-          mask={`url(#${maskId})`}
+      {/* Cut holes geometrically so extensions cannot recolor a luminance mask. */}
+      <svg className="pointer-events-none fixed inset-0 h-full w-full" aria-hidden="true">
+        <path fill="#120F0D" fillOpacity="0.80" fillRule="evenodd"
+          d={`M0 0H${viewport.width}V${viewport.height}H0Z ${rings.map(ring => ring.path).join(' ')}`}
         />
+        {rings.map(({ path }, index) => (
+          <path key={index} d={path} fill="none" stroke="currentColor" strokeWidth={2} className="text-status-amber" />
+        ))}
       </svg>
-
-      {/* Crisp amber spotlight ring around the target element */}
-      {spotlight && (
-        <div
-          aria-hidden="true"
-          style={{
-            top: spotlight.y,
-            left: spotlight.x,
-            width: spotlight.width,
-            height: spotlight.height,
-          }}
-          className="pointer-events-none fixed rounded-[14px] border-2 border-status-amber shadow-[0_0_0_4px_rgba(229,152,67,0.16)] transition-[top,left,width,height] duration-200 ease-out motion-reduce:transition-none"
-        />
-      )}
 
       <GuidedTourTooltipCard
         activeStep={activeStep}
@@ -466,6 +445,7 @@ export function GuidedTour({
         isLastStep={isLastStep}
         position={position}
         viewportHeight={viewport.height}
+        heightLimit={heightLimit}
         titleId={titleId}
         descId={descId}
         tooltipRef={tooltipRef}

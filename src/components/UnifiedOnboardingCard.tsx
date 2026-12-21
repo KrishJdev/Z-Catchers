@@ -40,6 +40,7 @@ export interface UnifiedOnboardingCardProps {
   currentUser?: Member | null;
   onPushStateChanged?: (enabled: boolean) => void;
   onDismiss?: () => void;
+  onDeclineTour?: () => void;
   onContinueToTour?: () => void;
   onResolved?: () => void;
   isResolutionLatched?: boolean;
@@ -64,6 +65,7 @@ export function UnifiedOnboardingCard({
   onPushStateChanged,
   onDismiss,
   onContinueToTour,
+  onDeclineTour,
   onResolved,
   isResolutionLatched = false,
 }: UnifiedOnboardingCardProps) {
@@ -324,7 +326,7 @@ export function UnifiedOnboardingCard({
       {/* Dismiss Button */}
       <button
         type="button"
-        onClick={handleDismiss}
+        onClick={() => { handleDismiss(); onDeclineTour?.(); }}
         className="absolute right-2.5 top-2.5 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-cream-muted hover:text-cream-primary hover:bg-night-elevated transition-colors"
         aria-label="Dismiss setup card"
       >
@@ -497,20 +499,27 @@ export function UnifiedOnboardingCard({
       </div>
 
       {onContinueToTour && (
-        <div className="mt-3 flex justify-end border-t border-night-border/70 pt-3">
-          <button
-            type="button"
-            onClick={() => {
-              handleDismiss();
-              onContinueToTour();
-            }}
-            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-status-amber px-4 text-sm font-semibold text-night-bg transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cream-primary focus-visible:ring-offset-2 focus-visible:ring-offset-night-surface"
-          >
-            Continue to guided tour
-            <ChevronRight className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
+        <TourChoice
+          onStart={() => { handleDismiss(); onContinueToTour(); }}
+          onDecline={() => { handleDismiss(); onDeclineTour?.(); }}
+        />
       )}
     </section>
+  );
+}
+
+export function TourChoice({ onStart, onDecline }: { onStart: () => void; onDecline: () => void }) {
+  return (
+    <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-night-border/70 pt-3">
+      <button type="button" onClick={onDecline}
+        className="min-h-[44px] flex-auto rounded-xl px-3 text-sm font-medium text-cream-secondary hover:bg-night-elevated sm:flex-none">
+        I’ll explore on my own
+      </button>
+      <button type="button" onClick={onStart}
+        className="inline-flex min-h-[44px] flex-auto items-center justify-center gap-1.5 rounded-xl bg-status-amber px-4 text-sm font-semibold text-night-bg hover:opacity-90 sm:flex-none">
+        Show me around
+        <ChevronRight className="h-4 w-4" aria-hidden="true" />
+      </button>
+    </div>
   );
 }

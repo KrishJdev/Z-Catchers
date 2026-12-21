@@ -33,6 +33,7 @@ import { formatGmtOffset } from '@/lib/timezone';
 import { openDiscordJournal } from '@/lib/openDiscordJournal';
 
 interface MemberCardProps {
+  previewDetails?: boolean;
   member: Member;
   state: MemberState;
   currentMemberId?: string | null;
@@ -79,6 +80,7 @@ function releaseScrollLock() {
 }
 
 export function MemberCard({
+  previewDetails = false,
   member,
   state,
   currentMemberId,
@@ -97,7 +99,8 @@ export function MemberCard({
   const isViewer = Boolean(currentMemberId && member.id === currentMemberId);
 
   // Progressive Disclosure Bottom Sheet state & focus management refs
-  const [isDetailsOpen, setIsDetailsOpen] = useState(false);
+  const [detailsRequested, setIsDetailsOpen] = useState(false);
+  const isDetailsOpen = previewDetails || detailsRequested;
   const sheetDialogRef = useRef<HTMLDivElement>(null);
   const detailsTriggerRef = useRef<HTMLButtonElement>(null);
 
@@ -162,7 +165,7 @@ export function MemberCard({
 
   // Focus management, focus containment (trap), and Escape handling for bottom sheet modal
   useEffect(() => {
-    if (!isDetailsOpen) return;
+    if (!isDetailsOpen || previewDetails) return;
 
     const detailsTrigger = detailsTriggerRef.current;
 
@@ -216,16 +219,16 @@ export function MemberCard({
       window.removeEventListener('keydown', handleKeyDown);
       detailsTrigger?.focus({ preventScroll: true });
     };
-  }, [isDetailsOpen]);
+  }, [isDetailsOpen, previewDetails]);
 
   // Lock body scroll only when bottom sheet is open, preserving pre-lock overflow with shared lock count
   useEffect(() => {
-    if (!isDetailsOpen) return;
+    if (!isDetailsOpen || previewDetails) return;
     acquireScrollLock();
     return () => {
       releaseScrollLock();
     };
-  }, [isDetailsOpen]);
+  }, [isDetailsOpen, previewDetails]);
 
   // Sync server values when member updates
   useEffect(() => {
@@ -601,6 +604,7 @@ export function MemberCard({
                 isStarred ? 'text-status-amber' : 'text-cream-secondary hover:text-cream-primary'
               }`}
               title={isStarred ? 'Remove from Starred Buddies' : 'Star as Accountability Buddy'}
+              data-tour="tour-star"
               aria-label={`Star ${member.discord_username}`}
               aria-pressed={isStarred}
             >
@@ -634,6 +638,7 @@ export function MemberCard({
       {isDetailsOpen && (
         <div
           role="dialog"
+          inert={previewDetails || undefined}
           id={`member-details-${member.id}`}
           aria-modal="true"
           aria-labelledby={`member-sheet-title-${member.id}`}
@@ -829,9 +834,9 @@ export function MemberCard({
                   Accountability & Passes
                 </span>
                 {member.strike_counts_unavailable ? (
-                  <p className="text-xs text-cream-secondary">Strike and pass counts unavailable</p>
+                  <p data-tour="tour-strikes" className="text-xs text-cream-secondary">Strike and pass counts unavailable</p>
                 ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-night-border bg-night-elevated px-3 py-2 text-sm">
+                  <div data-tour="tour-strikes" className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-night-border bg-night-elevated px-3 py-2 text-sm">
                     <p className="flex items-center gap-1.5 font-semibold text-fox-rust">
                       <Zap className="h-3.5 w-3.5" aria-hidden="true" />
                       Monthly strikes {strikesUsed}
@@ -898,7 +903,7 @@ export function MemberCard({
 
                   {/* Trigger for MetastrikeModal.tsx */}
                   {onOpenMetastrike && isViewer && (
-                    <button
+                    <button data-tour="tour-pass"
                       type="button"
                       onClick={() => {
                         triggerHaptic(10);

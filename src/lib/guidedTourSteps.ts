@@ -1,3 +1,6 @@
+import type { Member } from './db';
+import { getDiscordJournalUrl } from './discordJournal';
+import { isManualBedtimeNagWindow, type MemberState } from './sleepEngine';
 import type { FoxMascotState } from '@/components/FoxMascot';
 
 export type TourPlacement = 'top' | 'bottom' | 'left' | 'right' | 'auto';
@@ -8,6 +11,7 @@ export interface GuidedTourStep {
   description: string;
   /** Default CSS selector for the target element */
   target: string;
+  secondaryTarget?: string;
   /** Optional CSS selector used on desktop/tablet (>= 768px) */
   desktopTarget?: string;
   /** Optional CSS selector used on mobile (< 768px) */
@@ -58,89 +62,112 @@ export function getTourMemberBucketId(
   return null;
 }
 
-/**
- * Core Z Catchers guided tour steps walking through live roster buckets,
- * timezone conversion, check-ins, buddy filtering, Discord nags, details,
- * My Sleep, and push notification settings.
- */
+/** Leave the outline visible even on full-width controls like the mobile check-in bar. */
+export function getTourSpotlight(rect: RectBox, viewport: SizeBox) {
+  const padding = 6;
+  const x = Math.max(3, rect.left - padding);
+  const y = Math.max(3, rect.top - padding);
+  const width = Math.min(viewport.width - x - 3, rect.left + rect.width + padding - x);
+  const height = Math.min(viewport.height - y - 3, rect.top + rect.height + padding - y);
+  if (width <= 0 || height <= 0) return null;
+  const r = Math.min(14, width / 2, height / 2);
+  const w = width - 2 * r;
+  const h = height - 2 * r;
+  const path = [
+    `M${x + r} ${y}`,
+    `h${w} q${r} 0 ${r} ${r}`,
+    `v${h} q0 ${r} ${-r} ${r}`,
+    `h${-w} q${-r} 0 ${-r} ${-r}`,
+    `v${-h} q0 ${-r} ${r} ${-r} Z`,
+  ].join(' ');
+  return { x, y, width, height, path };
+}
+
+export function getTourNagTarget(
+  overdue: readonly { member: Member; state: MemberState }[],
+  viewerId?: string,
+): string | null {
+  return overdue.find(({ member, state }) =>
+    member.id !== viewerId && !member.is_in_bed && !state.checkedInEarly && !state.isSleepShieldActive &&
+    !member.is_metastrike_active && member.tonight_strike_log?.record_type !== 'metastrike' &&
+    isManualBedtimeNagWindow(state.diffMinutes) && getDiscordJournalUrl(member.journal_url)
+  )?.member.id ?? null;
+}
+
 export const ZC_GUIDED_TOUR_STEPS: readonly GuidedTourStep[] = [
   {
-    id: 'roster-buckets',
-    title: 'Live bedtime roster',
-    description:
-      'Friends are grouped into Overdue, Winding Down, Awake, and Sleeping based on their local schedule. Fold or expand any group, and glance at the Sleepy Fox beside Roster to see how busy the den is.',
+    id: 'welcome',
+    title: 'Welcome to the Fox Den',
+    description: 'We help each other get to bed on time. Check in at night, log when you wake up, and give friends a gentle nudge when they’re up late.',
     target: '[data-tour="tour-roster-intro"]',
-    placement: 'bottom',
     foxState: 'lantern',
   },
   {
-    id: 'shared-clock',
-    title: 'One clock in your timezone',
-    description:
-      'Every bedtime on the board converts automatically into your local timezone, including half-hour zones like India. Sleep Shield stays active during your 8-hour rest window and 15 minutes before bedtime.',
-    target: '[data-tour="tour-clock-shield"]',
-    desktopTarget: '[data-tour="tour-clock-shield"]',
-    mobileTarget: '[data-tour="tour-header-brand"]',
-    placement: 'bottom',
-    foxState: 'logo',
-  },
-  {
     id: 'quick-checkin',
-    title: 'Check in when you hit bed',
-    description:
-      "Tap I'm in bed before your grace period ends to mute community nags and protect your streak. In the morning, log I woke up or enter a wake time manually.",
+    title: 'Your nightly routine',
+    description: 'Tap “I’m in bed” at bedtime. After a 10-minute grace period, a missed check-in can earn a strike. In the morning, tap “I woke up” or enter your wake time manually.',
     target: '[data-tour="tour-quick-checkin"]',
-    placement: 'bottom',
     foxState: 'sleeping',
   },
   {
-    id: 'buddy-filter',
-    title: 'Focus on Starred buddies',
-    description:
-      "Switch between All members and your Starred accountability list. Tap the star icon on any friend's card to keep their bedtime easy to check.",
-    target: '[data-tour="tour-roster-filter"]',
-    placement: 'bottom',
-    foxState: 'logo',
+    id: 'sleep-shield',
+    title: 'Meet your Sleep Shield',
+    description: 'Community alerts pause 15 minutes before bedtime. Personal reminders and nags can still reach you until you check in. Sleep Shield then protects your eight-hour rest window.',
+    target: '[data-tour="tour-clock-shield"]',
+    mobileTarget: '[data-tour="tour-mobile-shield"]',
+    foxState: 'sleeping',
+  },
+  {
+    id: 'roster-buckets',
+    title: 'Who’s still awake?',
+    description: 'Open a group to see who’s Overdue, Winding Down, Awake or Sleeping. Everyone’s bedtime is shown in your time zone.',
+    target: '[data-tour="tour-groups"]',
+    foxState: 'lantern',
   },
   {
     id: 'member-card-nag',
-    title: 'Converted bedtimes and Discord nags',
-    description:
-      "Each card shows your friend's bedtime in your time plus minutes overdue or left in grace. Use Nag in Journal or Say Goodnight to open their Discord journal thread.",
+    title: 'Give a friend a nudge',
+    description: 'For an overdue friend, “Nag in Journal” opens Discord so you can write a message. For a quick push reminder, open Details and choose “Nag Notif” when available. Keep it friendly!',
     target: '[data-tour="tour-primary-card"]',
-    placement: 'bottom',
     foxState: 'alert',
   },
   {
+    id: 'buddy-filter',
+    secondaryTarget: '[data-tour="tour-primary-card"] [data-tour="tour-star"]',
+    title: 'Keep your buddies close',
+    description: 'Tap the star on a friend’s card to add them to Starred. Switch back to All whenever you want to see the whole den.',
+    target: '[data-tour="tour-roster-filter"]',
+    foxState: 'logo',
+  },
+  {
     id: 'card-details',
-    title: 'Schedules, strikes, and Metastrikes',
-    description:
-      "Open Details to view a member's local schedule, streak, and monthly strike count. Your own Details sheet also shows open punishments and lets you request one of 3 monthly Metastrike passes.",
-    target: '[data-tour="tour-primary-card"] button[aria-label^="Details for"]',
-    placement: 'top',
+    title: 'How strikes work',
+    description: 'Check your monthly count in Details on your card. Every third strike adds a punishment task. Strikes reset each month, but unfinished tasks carry over.',
+    target: '[data-tour="tour-strikes"]',
+    foxState: 'alert',
+  },
+  {
+    id: 'metastrike',
+    title: 'Life happens',
+    description: 'Something unexpected kept you up? Choose “Request Metastrike” in your Details. A moderator reviews your request. You can use up to three approved passes each month.',
+    target: '[data-tour="tour-pass"]',
     foxState: 'lantern',
   },
   {
     id: 'my-sleep',
-    title: 'Your calendar and 7-day timetable',
-    description:
-      'Open My Sleep to review your monthly check-in history, weekly bedtime schedule, and punishment progress. Edits to your own bedtime or timezone take 48 hours to apply.',
-    target: '[data-tour="tour-my-sleep-desktop"]',
-    desktopTarget: '[data-tour="tour-my-sleep-desktop"]',
-    mobileTarget: '[data-tour="tour-my-sleep-mobile"]',
-    placement: 'bottom',
+    title: 'Make your schedule yours',
+    description: 'Open My Sleep to review your calendar, plan your weekly schedule and track punishments. Changes you make to your schedule or time zone take 48 hours to apply.',
+    target: '[data-tour="tour-sleep-views"]',
     foxState: 'logo',
   },
   {
     id: 'push-notifications',
-    title: 'Bedtime alerts and wake-up pings',
-    description:
-      'Tap the bell to turn on Web Push notifications for 30-minute wind-down reminders and overdue friend nags. You can also send a test ping or adjust personal and community alerts.',
+    title: 'You’re all set!',
+    description: 'Use the bell to choose which bedtime reminders and community alerts you get. Replay this tour anytime from Account settings. Sleep well!',
     target: '[data-tour="tour-push-bell"]',
-    placement: 'bottom',
-    foxState: 'alert',
+    foxState: 'sleeping',
   },
-] as const;
+];
 
 /**
  * Resolves the appropriate CSS selector for a tour step at a given viewport width.
@@ -153,6 +180,14 @@ export function resolveStepSelector(step: GuidedTourStep, viewportWidth: number)
     return step.desktopTarget;
   }
   return step.target;
+}
+
+/** Leave room for the spotlight while letting long copy scroll on compact screens. */
+export function getTourCardHeightLimit(target: RectBox | null, viewport: SizeBox): number {
+  const full = Math.max(1, viewport.height - 24);
+  if (!target || viewport.width >= 640) return full;
+  const room = Math.max(target.top, viewport.height - target.top - target.height);
+  return Math.min(full, Math.max(156, Math.floor(room) - 26));
 }
 
 /**

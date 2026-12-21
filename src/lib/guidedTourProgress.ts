@@ -42,7 +42,7 @@ export function markGuidedTourCompleted(memberId: string, storage?: StorageWrite
   }
 }
 
-export function shouldAutoStartGuidedTour(
+export function shouldOfferGuidedTour(
   onboardingResolved: boolean,
   memberId: string | null | undefined,
   progress: GuidedTourProgress | null,

@@ -15,6 +15,9 @@ const {
   ZC_GUIDED_TOUR_STEPS,
   computeTooltipPosition,
   getTourMemberBucketId,
+  getTourNagTarget,
+  getTourSpotlight,
+  getTourCardHeightLimit,
   resolveStepSelector,
 } = await import('../src/lib/guidedTourSteps.ts');
 const { getTourTabWrapTarget, GuidedTour, GuidedTourTooltipCard } = await import('../src/components/GuidedTour.tsx');
@@ -26,11 +29,11 @@ const {
   getGuidedTourCompletionKey,
   hasCompletedGuidedTour,
   markGuidedTourCompleted,
-  shouldAutoStartGuidedTour,
+  shouldOfferGuidedTour,
 } = await import('../src/lib/guidedTourProgress.ts');
 
 // 1. Step copywriting & metadata integrity
-assert.ok(ZC_GUIDED_TOUR_STEPS.length >= 6, 'Guided tour defines a complete multi-step walkthrough');
+assert.ok(ZC_GUIDED_TOUR_STEPS.length === 10, 'Guided tour defines a complete multi-step walkthrough');
 const seenIds = new Set();
 for (const step of ZC_GUIDED_TOUR_STEPS) {
   assert.ok(step.id.length > 0, 'Step id must be non-empty');
@@ -49,14 +52,51 @@ for (const step of ZC_GUIDED_TOUR_STEPS) {
 }
 
 const fullCopy = ZC_GUIDED_TOUR_STEPS.map((s) => `${s.title} ${s.description}`).join(' ');
-for (const keyword of ['Overdue', 'Sleep Shield', 'Starred', 'Nag in Journal', 'Details', 'My Sleep', '48 hours', 'Web Push']) {
+for (const keyword of ['Overdue', 'Sleep Shield', 'Starred', 'Nag in Journal', 'Details', 'My Sleep', '48 hours', 'Nag Notif', '10-minute', '15 minutes', 'third strike', 'three approved passes', 'Account settings']) {
   assert.ok(fullCopy.includes(keyword), `Guided tour copywriting covers ${keyword}`);
 }
 
+const candidate = (id, changes = {}, state = {}) => ({
+  member: { id, journal_url: 'https://discord.com/channels/123/456', ...changes },
+  state: { diffMinutes: 20, ...state },
+});
+const excluded = [candidate('self'), candidate('asleep', { is_in_bed: true }),
+  candidate('early', {}, { checkedInEarly: true }), candidate('protected', {}, { isSleepShieldActive: true }), candidate('late', {}, { diffMinutes: 500 }),
+  candidate('pass', { is_metastrike_active: true }), candidate('invalid', { journal_url: 'https://example.org' })];
+assert.equal(getTourNagTarget(excluded, 'self'), null);
+assert.equal(getTourNagTarget([...excluded, candidate('friend')], 'self'), 'friend');
+assert.equal(getTourNagTarget([], 'self'), null);
+const { TourChoice } = await import('../src/components/UnifiedOnboardingCard.tsx');
+let decision;
+const choice = TourChoice({ onStart: () => decision = 'start', onDecline: () => decision = 'declined' });
+assert.match(renderToStaticMarkup(choice), /I’ll explore on my own[\s\S]+Show me around/);
+assert.equal(decision, undefined);
+choice.props.children[0].props.onClick();
+assert.equal(decision, 'declined');
+choice.props.children[1].props.onClick();
+assert.equal(decision, 'start');
+
+const compact = { width: 320, height: 568 };
+for (const target of [
+  { top: 84, left: 16, width: 288, height: 188 },
+  { top: 278, left: 24, width: 270, height: 70 },
+]) {
+  const height = getTourCardHeightLimit(target, compact);
+  const placement = computeTooltipPosition(target, { width: 296, height }, compact);
+  assert.ok(placement.top + height <= target.top - 12 || placement.top >= target.top + target.height + 12);
+}
+const phone = { width: 390, height: 844 };
+const highlight = getTourSpotlight({ left: 0, top: 780, width: 390, height: 64 }, phone);
+assert.equal(highlight.x, 3);
+assert.equal(highlight.width, 384);
+assert.equal(highlight.height + highlight.y, 841);
+assert.match(highlight.path, /^M.*Z$/);
+assert.equal(getTourSpotlight({ left: 0, top: 910, width: 44, height: 44 }, phone), null);
+
 // 2. Responsive target selector resolution
-const clockStep = ZC_GUIDED_TOUR_STEPS.find((s) => s.id === 'shared-clock');
+const clockStep = ZC_GUIDED_TOUR_STEPS.find((s) => s.id === 'sleep-shield');
 assert.ok(clockStep);
-assert.equal(resolveStepSelector(clockStep, 390), '[data-tour="tour-header-brand"]');
+assert.equal(resolveStepSelector(clockStep, 390), '[data-tour="tour-mobile-shield"]');
 assert.equal(resolveStepSelector(clockStep, 1280), '[data-tour="tour-clock-shield"]');
 
 // 3. Tooltip positioning and viewport clamping
@@ -117,8 +157,8 @@ const firstStepMarkup = renderToStaticMarkup(
 assert.match(firstStepMarkup, /role="dialog"/);
 assert.match(firstStepMarkup, /max-height:/, 'Tooltip height is constrained to the viewport');
 assert.match(firstStepMarkup, /overflow-y-auto/, 'Long tooltip copy can scroll');
-assert.match(firstStepMarkup, /Step 1 of 8/);
-assert.match(firstStepMarkup, /Live bedtime roster/);
+assert.match(firstStepMarkup, /Step 1 of 10/);
+assert.match(firstStepMarkup, /Welcome to the Fox Den/);
 assert.match(firstStepMarkup, />Skip</);
 assert.match(firstStepMarkup, /<button[^>]*disabled=""[^>]*>[\s\S]*Prev/);
 assert.match(firstStepMarkup, />Next</);
@@ -230,7 +270,7 @@ const middleStepMarkup = renderToStaticMarkup(
     onComplete() {},
   })
 );
-assert.match(middleStepMarkup, /Step 3 of 8/);
+assert.match(middleStepMarkup, /Step 3 of 10/);
 assert.doesNotMatch(middleStepMarkup, /<button[^>]*disabled=""[^>]*>[\s\S]*Prev/);
 assert.match(middleStepMarkup, />Next</);
 
@@ -246,7 +286,7 @@ const lastStepMarkup = renderToStaticMarkup(
   })
 );
 assert.match(lastStepMarkup, new RegExp(`Step ${ZC_GUIDED_TOUR_STEPS.length} of ${ZC_GUIDED_TOUR_STEPS.length}`));
-assert.match(lastStepMarkup, />Done</);
+assert.match(lastStepMarkup, />Got it!</);
 assert.doesNotMatch(lastStepMarkup, />Next</);
 
 // 5. Account Settings Modal (MyScheduleModal) Guided Tour trigger
@@ -267,6 +307,24 @@ const accountUser = {
   created_at: '2026-12-01T00:00:00Z',
   updated_at: '2026-12-01T00:00:00Z',
 };
+const { MemberCard } = await import('../src/components/MemberCard.tsx');
+const { SleepCalendarModal } = await import('../src/components/SleepCalendarModal.tsx');
+const { computeMemberState } = await import('../src/lib/sleepEngine.ts');
+const cardProps = {
+  member: accountUser, currentMemberId: accountUser.id,
+  state: computeMemberState(accountUser, accountUser.timezone),
+  onOpenMetastrike() {}, onToggleStar() {},
+};
+const detailsPreview = renderToStaticMarkup(createElement(MemberCard, { ...cardProps, previewDetails: true }));
+assert.match(detailsPreview, /inert=""[\s\S]*data-tour="tour-strikes"[\s\S]*data-tour="tour-pass"/);
+assert.match(detailsPreview, /data-tour="tour-star"/);
+assert.doesNotMatch(renderToStaticMarkup(createElement(MemberCard, cardProps)), /data-tour="tour-pass"/);
+const sleepPreview = renderToStaticMarkup(createElement(SleepCalendarModal, {
+  isOpen: true, isMySleep: true, tourPreview: true, initialTab: 'timetable',
+  memberId: accountUser.id, member: accountUser, currentUser: accountUser, onClose() {},
+}));
+assert.match(sleepPreview, /inert=""[\s\S]*data-tour="tour-sleep-views"[\s\S]*Schedule/);
+assert.doesNotMatch(sleepPreview, /<dialog/);
 const accountMarkup = renderToStaticMarkup(
   createElement(MyScheduleModal, {
     isOpen: true,
@@ -309,20 +367,20 @@ const unavailableStorage = {
 assert.equal(hasCompletedGuidedTour('member-a', unavailableStorage), false);
 assert.doesNotThrow(() => markGuidedTourCompleted('member-a', unavailableStorage));
 
-assert.equal(shouldAutoStartGuidedTour(false, 'member-a', null), false, 'Tour waits for onboarding card resolution');
-assert.equal(shouldAutoStartGuidedTour(true, 'member-a', null), false, 'Tour waits for member progress to load');
+assert.equal(shouldOfferGuidedTour(false, 'member-a', null), false, 'Tour waits for onboarding card resolution');
+assert.equal(shouldOfferGuidedTour(true, 'member-a', null), false, 'Tour waits for member progress to load');
 assert.equal(
-  shouldAutoStartGuidedTour(true, 'member-a', { memberId: 'member-a', completed: false }),
+  shouldOfferGuidedTour(true, 'member-a', { memberId: 'member-a', completed: false }),
   true,
-  'Uncompleted tour starts after onboarding is resolved'
+  'Uncompleted tour is offered after onboarding is resolved'
 );
 assert.equal(
-  shouldAutoStartGuidedTour(true, 'member-a', { memberId: 'member-a', completed: true }),
+  shouldOfferGuidedTour(true, 'member-a', { memberId: 'member-a', completed: true }),
   false,
   'Completed tour does not auto-start'
 );
 assert.equal(
-  shouldAutoStartGuidedTour(true, 'member-a', { memberId: 'member-b', completed: false }),
+  shouldOfferGuidedTour(true, 'member-a', { memberId: 'member-b', completed: false }),
   false,
   'Stale progress for another member cannot start the tour'
 );
@@ -341,7 +399,7 @@ assert.match(rosterIntroMarkup, />Roster<\/h1>/);
 assert.match(rosterIntroMarkup, />2 winding down<\/p>/);
 
 const onboardingCardSource = readFileSync(new URL('../src/components/UnifiedOnboardingCard.tsx', import.meta.url), 'utf8');
-assert.match(onboardingCardSource, /Continue to guided tour/);
+assert.match(onboardingCardSource, /Show me around/);
 assert.match(onboardingCardSource, /onContinueToTour\(\)/);
 assert.match(onboardingCardSource, /onResolved\?\.\(\)/);
 assert.match(onboardingCardSource, /const isResolved = isDismissed \|\| isAutomaticallyDismissed/);
@@ -356,14 +414,14 @@ const rosterPrivacySource = readFileSync(new URL('../src/lib/rosterPrivacy.ts', 
 assert.doesNotMatch(rosterPrivacySource, /first_tour_status/);
 
 const livePage = readFileSync(new URL('../src/app/page.tsx', import.meta.url), 'utf8');
-assert.match(livePage, /shouldAutoStartGuidedTour\(isOnboardingResolved, currentUser\.id, tourProgress\)/);
+assert.match(livePage, /shouldOfferGuidedTour\(isOnboardingResolved, currentUser\.id, tourProgress\)/);
 assert.match(livePage, /onContinueToTour=\{handleContinueToGuidedTour\}/);
 assert.match(livePage, /onResolved=\{handleOnboardingResolved\}/);
 assert.match(livePage, /isResolutionLatched=\{isOnboardingResolved\}/);
 assert.match(livePage, /onStartTour=\{startGuidedTour\}/);
 assert.match(livePage, /getTourMemberBucketId\(primaryTourMemberId, categorized\)/);
-assert.match(livePage, /temporaryExpanded=\{temporaryTourBucketId === 'awake' \? true : undefined\}/);
-assert.match(livePage, /clearPrivateView = useCallback\(\(\) => \{[\s\S]*?autoStartedTourForMemberRef\.current = null;[\s\S]*?setIsTourOpen\(false\);[\s\S]*?setTourStepIndex\(0\);[\s\S]*?setIsOnboardingResolved\(false\);/);
+assert.match(livePage, /temporaryExpanded=\{previewGroups \? false : temporaryTourBucketId === 'awake' \? true : undefined\}/);
+assert.match(livePage, /clearPrivateView = useCallback\(\(\) => \{[\s\S]*?setIsTourOpen\(false\);[\s\S]*?setTourStepIndex\(0\);[\s\S]*?setIsOnboardingResolved\(false\);/);
 assert.match(livePage, /<UnifiedOnboardingCard\s+key=\{currentUser\?\.id \?\? 'anonymous'\}/, 'Onboarding card internal resolution state resets when member identity changes');
 assert.doesNotMatch(livePage, /first_tour_status|\/api\/members\/tour/);
 assert.match(livePage, /<RosterIntro\b/);
