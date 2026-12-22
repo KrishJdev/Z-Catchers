@@ -12,6 +12,7 @@ import {
   X,
   Sparkles,
   AlertCircle,
+  ChevronRight,
 } from 'lucide-react';
 import {
   getExistingSubscription,
@@ -39,6 +40,10 @@ export interface UnifiedOnboardingCardProps {
   currentUser?: Member | null;
   onPushStateChanged?: (enabled: boolean) => void;
   onDismiss?: () => void;
+  onDeclineTour?: () => void;
+  onContinueToTour?: () => void;
+  onResolved?: () => void;
+  isResolutionLatched?: boolean;
 }
 
 export const STORAGE_KEY_PWA_DISMISSED = 'zcatchers_pwa_banner_dismissed_at';
@@ -59,6 +64,10 @@ export function UnifiedOnboardingCard({
   currentUser,
   onPushStateChanged,
   onDismiss,
+  onContinueToTour,
+  onDeclineTour,
+  onResolved,
+  isResolutionLatched = false,
 }: UnifiedOnboardingCardProps) {
   const [isDismissed, setIsDismissed] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
@@ -73,6 +82,7 @@ export function UnifiedOnboardingCard({
   // and maintain an inspection token so stale async checks never overwrite newer states.
   const inspectionTokenRef = useRef(0);
   const pushGrantedRef = useRef(isPushGranted);
+  const hasReportedResolutionRef = useRef(false);
 
   useEffect(() => {
     pushGrantedRef.current = isPushGranted;
@@ -187,6 +197,16 @@ export function UnifiedOnboardingCard({
     };
   }, [onPushStateChanged]);
 
+  const isPushActive = isPushGranted || isPushSubscribed;
+  const isAutomaticallyDismissed = shouldAutoDismissOnboarding(isStandalone, isPushActive);
+  const isResolved = isDismissed || isAutomaticallyDismissed;
+
+  useEffect(() => {
+    if (!isResolved || hasReportedResolutionRef.current) return;
+    hasReportedResolutionRef.current = true;
+    onResolved?.();
+  }, [isResolved, onResolved]);
+
   // User dismissal handler with local storage persistence
   const handleDismiss = useCallback(() => {
     setIsDismissed(true);
@@ -292,11 +312,9 @@ export function UnifiedOnboardingCard({
     onEnablePush?.();
   };
 
-  const isPushActive = isPushGranted || isPushSubscribed;
-
   // Auto-dismiss permanently when BOTH standalone mode and push notifications are active,
   // or if dismissed by user within cooldown window.
-  if (shouldAutoDismissOnboarding(isStandalone, isPushActive) || isDismissed) {
+  if (isResolutionLatched || isResolved) {
     return null;
   }
 
@@ -308,7 +326,7 @@ export function UnifiedOnboardingCard({
       {/* Dismiss Button */}
       <button
         type="button"
-        onClick={handleDismiss}
+        onClick={() => { handleDismiss(); onDeclineTour?.(); }}
         className="absolute right-2.5 top-2.5 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-cream-muted hover:text-cream-primary hover:bg-night-elevated transition-colors"
         aria-label="Dismiss setup card"
       >
@@ -479,6 +497,29 @@ export function UnifiedOnboardingCard({
           </div>
         )}
       </div>
+
+      {onContinueToTour && (
+        <TourChoice
+          onStart={() => { handleDismiss(); onContinueToTour(); }}
+          onDecline={() => { handleDismiss(); onDeclineTour?.(); }}
+        />
+      )}
     </section>
+  );
+}
+
+export function TourChoice({ onStart, onDecline }: { onStart: () => void; onDecline: () => void }) {
+  return (
+    <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-night-border/70 pt-3">
+      <button type="button" onClick={onDecline}
+        className="min-h-[44px] flex-auto rounded-xl px-3 text-sm font-medium text-cream-secondary hover:bg-night-elevated sm:flex-none">
+        I’ll explore on my own
+      </button>
+      <button type="button" onClick={onStart}
+        className="inline-flex min-h-[44px] flex-auto items-center justify-center gap-1.5 rounded-xl bg-status-amber px-4 text-sm font-semibold text-night-bg hover:opacity-90 sm:flex-none">
+        Show me around
+        <ChevronRight className="h-4 w-4" aria-hidden="true" />
+      </button>
+    </div>
   );
 }

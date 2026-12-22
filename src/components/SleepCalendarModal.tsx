@@ -89,6 +89,7 @@ export interface SleepCalendarModalProps {
   isStarred?: boolean;
   initialTab?: 'calendar' | 'timetable' | 'punishments';
   isMySleep?: boolean;
+  tourPreview?: boolean;
   onOpenScheduleModal?: () => void;
   accountabilityRevision?: number;
   onMetastrikeChanged?: () => Promise<void>;
@@ -168,6 +169,7 @@ export function SleepCalendarModal({
   isStarred = false,
   initialTab = 'calendar',
   isMySleep = false,
+  tourPreview = false,
   onOpenScheduleModal,
   accountabilityRevision = 0,
   onMetastrikeChanged,
@@ -288,6 +290,7 @@ export function SleepCalendarModal({
   const prevIsOpenRef = useRef<boolean>(false);
 
   useEffect(() => {
+    if (tourPreview) return;
     if (!isOpen || !activeTargetId) {
       requestSeqRef.current += 1;
       prevTargetIdRef.current = null;
@@ -318,7 +321,7 @@ export function SleepCalendarModal({
       // A past-cycle approval can change the calendar without changing current-month counters.
       fetchHistory(activeTargetId, requestMonth, true);
     }
-  }, [isOpen, activeTargetId, initialFingerprint, requestMonth, fetchHistory, privateRosterMember, accountabilityRevision]);
+  }, [isOpen, activeTargetId, initialFingerprint, requestMonth, fetchHistory, privateRosterMember, accountabilityRevision, tourPreview]);
 
   // Set default selected date when data changes or month loads
   useEffect(() => {
@@ -587,7 +590,7 @@ export function SleepCalendarModal({
   const monthSummary = !loading && !error && apiMember && data?.month === currentMonth ? data.summary : null;
 
   return (
-    <ResponsiveDialog labelledBy="sleep-calendar-title" onClose={onClose}
+    <ResponsiveDialog labelledBy="sleep-calendar-title" onClose={onClose} preview={tourPreview}
       className="px-1 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] max-[349px]:[scrollbar-width:none] min-[350px]:px-2 min-[390px]:px-3 sm:px-5 md:max-w-2xl md:p-6 lg:max-w-5xl">
         <header className="border-b border-night-border pb-3">
           <div className="flex items-start gap-3">
@@ -662,7 +665,7 @@ export function SleepCalendarModal({
               member={initialMember} refreshVersion={accountabilityRevision} onChanged={onMetastrikeChanged} />
           )}
 
-          <div role="group" aria-label={isMySleep ? 'My Sleep views' : 'Profile views'}
+          <div data-tour="tour-sleep-views" role="group" aria-label={isMySleep ? 'My Sleep views' : 'Profile views'}
             className="mt-2 flex gap-1 rounded-xl bg-night-elevated p-1">
             {PROFILE_TABS.filter(tab => tab.key !== 'punishments' || (isMySleep && isViewer)).map(tab => (
               <button key={tab.key} type="button" aria-pressed={activeTab === tab.key}

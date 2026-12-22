@@ -293,7 +293,7 @@ assert.deepEqual([...pageSource.matchAll(/<StatusBucket\s+id="([^"]+)"/g)].map(m
 assert.match(pageSource, /for \(const member of displayedMembers\)/);
 assert.match(pageSource, /const overdueFriends = categorized\.overdue\.filter/);
 assert.match(pageSource, /const windingDownFriends = categorized\.windingDown\.filter/);
-assert.match(pageSource, /aria-label="Filter roster"[\s\S]*aria-pressed=\{buddyFilter === filter\}/);
+assert.match(pageSource, /aria-label="Filter roster"[\s\S]*aria-pressed=\{\(tourNeedsRoster \? 'all' : buddyFilter\) === filter\}/);
 assert.match(pageSource, /sessionStorage\.getItem\(STORAGE_KEY_ROSTER_FILTER\)/);
 assert.match(pageSource, /selectRosterFilter\('all'\)[\s\S]*Show All Members/);
 console.log('  ✅ Actionable buckets expanded, passive buckets folded by default, and counts wired.\n');

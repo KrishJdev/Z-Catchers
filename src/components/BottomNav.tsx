@@ -25,6 +25,7 @@ export function BottomNav({ activeTab, onChangeTab, isModerator = false }: {
         <button
           key={id}
           type="button"
+          data-tour={id === 'sleep' ? 'tour-my-sleep-mobile' : undefined}
           aria-current={activeTab === id ? 'page' : undefined}
           aria-haspopup={id === 'roster' ? undefined : 'dialog'}
           onClick={() => {
