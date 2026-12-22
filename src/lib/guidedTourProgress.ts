@@ -42,15 +42,11 @@ export function markGuidedTourCompleted(memberId: string, storage?: StorageWrite
   }
 }
 
-export function shouldOfferGuidedTour(
+export function getTourOffer(
   onboardingResolved: boolean,
   memberId: string | null | undefined,
   progress: GuidedTourProgress | null,
-): boolean {
-  return Boolean(
-    onboardingResolved &&
-      memberId &&
-      progress?.memberId === memberId &&
-      !progress.completed
-  );
+): 'setup' | 'standalone' | null {
+  if (!memberId || progress?.memberId !== memberId || progress.completed) return null;
+  return onboardingResolved ? 'standalone' : 'setup';
 }

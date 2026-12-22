@@ -71,12 +71,12 @@ assert(
 assert(unifiedCardSource.includes('onContinueToTour'), 'Setup card must provide a guided-tour continuation action');
 assert(unifiedCardSource.includes('onResolved'), 'Setup card must report when the onboarding stage is resolved');
 assert(
-  pageSource.includes('onContinueToTour={handleContinueToGuidedTour}') &&
+  pageSource.includes("onContinueToTour={tourOffer === 'setup' ? handleContinueToGuidedTour : undefined}") &&
     pageSource.includes('onResolved={handleOnboardingResolved}'),
   'Dashboard must connect the card continuation and resolved callbacks'
 );
 assert(
-  pageSource.includes('shouldOfferGuidedTour(isOnboardingResolved, currentUser.id, tourProgress)'),
+  pageSource.includes('getTourOffer(isOnboardingResolved, currentUser.id, tourProgress)'),
   'Dashboard must wait for onboarding resolution before offering an incomplete tour'
 );
 

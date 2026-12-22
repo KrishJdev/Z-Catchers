@@ -20,7 +20,7 @@ import { getTourNagTarget, getTourMemberBucketId, ZC_GUIDED_TOUR_STEPS } from '@
 import {
   hasCompletedGuidedTour,
   markGuidedTourCompleted,
-  shouldOfferGuidedTour,
+  getTourOffer,
   type GuidedTourProgress,
 } from '@/lib/guidedTourProgress';
 import { computeMemberState, hasRosterSleepShield, MemberState } from '@/lib/sleepEngine';
@@ -227,8 +227,9 @@ export default function HomePage() {
     });
   }, [currentUser?.id]);
 
-  const offerTour = showRoster && !loading && currentUser && !isTourOpen &&
-    shouldOfferGuidedTour(isOnboardingResolved, currentUser.id, tourProgress);
+  const tourOffer = showRoster && !loading && currentUser && !isTourOpen
+    ? getTourOffer(isOnboardingResolved, currentUser.id, tourProgress)
+    : null;
 
   const completeFirstTour = useCallback(() => {
     setIsTourOpen(false);
@@ -929,12 +930,12 @@ export default function HomePage() {
           isPushGranted={isPushEnabled}
           currentUser={currentUser}
           onPushStateChanged={setIsPushEnabled}
-          onContinueToTour={handleContinueToGuidedTour}
-          onDeclineTour={completeFirstTour}
+          onContinueToTour={tourOffer === 'setup' ? handleContinueToGuidedTour : undefined}
+          onDeclineTour={tourOffer === 'setup' ? completeFirstTour : undefined}
           onResolved={handleOnboardingResolved}
           isResolutionLatched={isOnboardingResolved}
         />
-        {offerTour && (
+        {tourOffer === 'standalone' && (
           <section className="mb-4 rounded-2xl border border-night-border bg-night-surface p-4">
             <h2 className="font-semibold">Want a quick tour of the Fox Den?</h2>
             <TourChoice onStart={handleContinueToGuidedTour} onDecline={completeFirstTour} />
@@ -1267,6 +1268,7 @@ export default function HomePage() {
         </div>
       )}
       <GuidedTour
+        targetMemberId={primaryTourMemberId}
         steps={ZC_GUIDED_TOUR_STEPS}
         isOpen={isTourOpen}
         currentStepIndex={tourStepIndex}

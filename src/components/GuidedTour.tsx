@@ -18,6 +18,7 @@ export interface GuidedTourProps {
   steps: readonly GuidedTourStep[];
   isOpen: boolean;
   currentStepIndex: number;
+  targetMemberId?: string | null;
   onStepChange: (nextIndex: number) => void;
   onSkip: () => void;
   onComplete: () => void;
@@ -215,6 +216,7 @@ export function GuidedTour({
   steps,
   isOpen,
   currentStepIndex,
+  targetMemberId,
   onStepChange,
   onSkip,
   onComplete,
@@ -273,6 +275,18 @@ export function GuidedTour({
     }
   }, [activeStep]);
 
+  // Capture the replay origin once, before any step can scroll the page.
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    const previousScroll = window.scrollY;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.scrollTo({ top: previousScroll, behavior: 'instant' });
+    };
+  }, [isOpen]);
+
   // Scroll the target element into comfortable view whenever the active step changes
   useEffect(() => {
     if (!isOpen || !activeStep || typeof window === 'undefined') return;
@@ -307,7 +321,7 @@ export function GuidedTour({
     measure();
     const timer = window.setTimeout(measure, 350);
     return () => window.clearTimeout(timer);
-  }, [isOpen, safeIndex, activeStep, measure]);
+  }, [isOpen, safeIndex, activeStep, measure, targetMemberId]);
 
   // Track viewport resize, scroll, and tooltip size changes while open
   useLayoutEffect(() => {
@@ -329,18 +343,7 @@ export function GuidedTour({
       window.removeEventListener('scroll', handleSync, true);
       observer?.disconnect();
     };
-  }, [isOpen, measure, safeIndex]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const previousOverflow = document.body.style.overflow;
-    const previousScroll = window.scrollY;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.scrollTo({ top: previousScroll, behavior: 'instant' });
-    };
-  }, [isOpen]);
+  }, [isOpen, measure, safeIndex, targetMemberId]);
 
   // Manage focus entry, restore on close, and handle Escape / Arrow keys
   useEffect(() => {

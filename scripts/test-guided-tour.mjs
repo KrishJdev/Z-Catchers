@@ -29,7 +29,7 @@ const {
   getGuidedTourCompletionKey,
   hasCompletedGuidedTour,
   markGuidedTourCompleted,
-  shouldOfferGuidedTour,
+  getTourOffer,
 } = await import('../src/lib/guidedTourProgress.ts');
 
 // 1. Step copywriting & metadata integrity
@@ -367,23 +367,13 @@ const unavailableStorage = {
 assert.equal(hasCompletedGuidedTour('member-a', unavailableStorage), false);
 assert.doesNotThrow(() => markGuidedTourCompleted('member-a', unavailableStorage));
 
-assert.equal(shouldOfferGuidedTour(false, 'member-a', null), false, 'Tour waits for onboarding card resolution');
-assert.equal(shouldOfferGuidedTour(true, 'member-a', null), false, 'Tour waits for member progress to load');
-assert.equal(
-  shouldOfferGuidedTour(true, 'member-a', { memberId: 'member-a', completed: false }),
-  true,
-  'Uncompleted tour is offered after onboarding is resolved'
-);
-assert.equal(
-  shouldOfferGuidedTour(true, 'member-a', { memberId: 'member-a', completed: true }),
-  false,
-  'Completed tour does not auto-start'
-);
-assert.equal(
-  shouldOfferGuidedTour(true, 'member-a', { memberId: 'member-b', completed: false }),
-  false,
-  'Stale progress for another member cannot start the tour'
-);
+for (const resolved of [false, true]) {
+  assert.equal(getTourOffer(resolved, 'member-a', null), null);
+  assert.equal(getTourOffer(resolved, 'member-a', { memberId: 'member-b', completed: false }), null);
+  assert.equal(getTourOffer(resolved, 'member-a', { memberId: 'member-a', completed: true }), null);
+  assert.equal(getTourOffer(resolved, 'member-a', { memberId: 'member-a', completed: false }),
+    resolved ? 'standalone' : 'setup');
+}
 
 // 7. Account Settings replay, card-first wiring, and absence of database migration
 const latchedOnboardingMarkup = renderToStaticMarkup(
@@ -414,8 +404,15 @@ const rosterPrivacySource = readFileSync(new URL('../src/lib/rosterPrivacy.ts', 
 assert.doesNotMatch(rosterPrivacySource, /first_tour_status/);
 
 const livePage = readFileSync(new URL('../src/app/page.tsx', import.meta.url), 'utf8');
-assert.match(livePage, /shouldOfferGuidedTour\(isOnboardingResolved, currentUser\.id, tourProgress\)/);
-assert.match(livePage, /onContinueToTour=\{handleContinueToGuidedTour\}/);
+assert.match(livePage, /getTourOffer\(isOnboardingResolved, currentUser\.id, tourProgress\)/);
+assert.ok(livePage.includes("onContinueToTour={tourOffer === 'setup' ? handleContinueToGuidedTour : undefined}"));
+assert.ok(livePage.includes("onDeclineTour={tourOffer === 'setup' ? completeFirstTour : undefined}"));
+assert.ok(livePage.includes("tourOffer === 'standalone' &&"));
+assert.ok(livePage.includes('targetMemberId={primaryTourMemberId}'));
+const tourSource = readFileSync(new URL('../src/components/GuidedTour.tsx', import.meta.url), 'utf8');
+assert.ok(tourSource.includes('[isOpen, safeIndex, activeStep, measure, targetMemberId]'));
+assert.ok(tourSource.includes('[isOpen, measure, safeIndex, targetMemberId]'));
+assert.match(tourSource, /useLayoutEffect\(.*?previousScroll = window.scrollY.*?window.scrollTo.*?visibleTarget.scrollIntoView/s);
 assert.match(livePage, /onResolved=\{handleOnboardingResolved\}/);
 assert.match(livePage, /isResolutionLatched=\{isOnboardingResolved\}/);
 assert.match(livePage, /onStartTour=\{startGuidedTour\}/);
