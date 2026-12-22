@@ -77,6 +77,7 @@ const UNIT_TESTS = [
   'test-state-sync-audit.mjs',
   'test-discord-deep-links.mjs',
   'test-discord-journal-handoff.mjs',
+  'test-guided-tour.mjs',
 ];
 
 // E2E tests: require live Supabase database or running network services

@@ -23,6 +23,7 @@ import {
   Pencil,
   UserRound,
   ChevronRight,
+  Compass,
 } from 'lucide-react';
 
 import { COMMON_IANA_TIMEZONES, GMT_OFFSETS, formatGmtOffset, toValidLuxonZone, detectUserTimezone, DayKey, DailySchedule, WeeklySchedule, DAY_KEYS } from '@/lib/timezone';
@@ -52,6 +53,7 @@ interface MyScheduleModalProps {
   currentUser: Member;
   onLogout: () => void;
   initialView?: 'profile' | 'schedule';
+  onStartTour?: () => void;
 }
 
 export function MyScheduleModal({
@@ -62,6 +64,7 @@ export function MyScheduleModal({
   currentUser,
   onLogout,
   initialView = 'profile',
+  onStartTour,
 }: MyScheduleModalProps) {
   const [view, setView] = useState<'profile' | 'edit' | 'schedule'>(initialView);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -418,6 +421,25 @@ export function MyScheduleModal({
                 </span>
                 <ChevronRight className="h-4 w-4 shrink-0 text-cream-secondary" aria-hidden="true" />
               </button>
+              {onStartTour && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onStartTour();
+                  }}
+                  className="flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left text-sm hover:bg-night-elevated"
+                >
+                  <Compass className="h-4 w-4 shrink-0 text-cream-secondary" aria-hidden="true" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-semibold">Guided tour</span>
+                    <span className="block text-xs text-cream-secondary">
+                      Walk through the roster, check-ins, and alerts
+                    </span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-cream-secondary" aria-hidden="true" />
+                </button>
+              )}
             </div>
             <button type="button" onClick={onLogout}
               className="mt-2 flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-sm font-semibold text-status-coral hover:bg-status-coral/10">

@@ -2,7 +2,8 @@
 
 import React, { useLayoutEffect, useRef, type ReactNode } from 'react';
 
-export function ResponsiveDialog({ labelledBy, onClose, className, children }: {
+export function ResponsiveDialog({ labelledBy, onClose, className, children, preview = false }: {
+  preview?: boolean;
   labelledBy: string;
   onClose: () => void;
   className: string;
@@ -12,10 +13,19 @@ export function ResponsiveDialog({ labelledBy, onClose, className, children }: {
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
+    if (!dialog || preview) return;
     dialog.showModal();
     return () => dialog.close();
-  }, []);
+  }, [preview]);
+
+  // Native modal dialogs would cover the tour and take over its focus trap.
+  if (preview) return (
+    <div inert className="fixed inset-0 z-50 flex items-end justify-center bg-night-bg/80 md:items-center">
+      <div className={`max-h-[92dvh] w-full overflow-y-auto rounded-t-3xl border border-night-border bg-night-surface md:rounded-2xl ${className}`}>
+        {children}
+      </div>
+    </div>
+  );
 
   return (
     <dialog

@@ -17,6 +17,8 @@ export interface StatusBucketProps {
   count: number;
   icon?: React.ReactNode;
   defaultExpanded?: boolean;
+  /** Temporarily reveals the bucket without changing the saved disclosure preference. */
+  temporaryExpanded?: boolean;
   accentColor?: string;
   showEmptyState?: boolean;
   emptyMessage?: string;
@@ -69,12 +71,14 @@ export function StatusBucket({
   count,
   icon,
   defaultExpanded = true,
+  temporaryExpanded,
   accentColor = 'text-cream-primary',
   showEmptyState = false,
   emptyMessage = 'Every fox in this den is fast asleep.',
   children,
 }: StatusBucketProps) {
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
+  const isDisplayedExpanded = temporaryExpanded ?? isExpanded;
   const bucketKey = id || title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
   const contentId = `bucket-content-${bucketKey}`;
   // Restore the disclosure before paint. Only a member's toggle writes the preference.
@@ -96,7 +100,7 @@ export function StatusBucket({
         type="button"
         id={`bucket-heading-${bucketKey}`}
         onClick={handleToggle}
-        aria-expanded={isExpanded}
+        aria-expanded={isDisplayedExpanded}
         aria-controls={contentId}
         className="flex min-h-[44px] w-full items-center justify-between rounded-xl bg-night-surface px-3 py-2 text-left transition-colors hover:bg-night-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-status-amber/50"
       >
@@ -110,13 +114,13 @@ export function StatusBucket({
 
         <ChevronRight
           className={`h-4 w-4 shrink-0 text-cream-secondary transition-transform duration-200 ease-in-out motion-reduce:transition-none ${
-            isExpanded ? 'rotate-90' : 'rotate-0'
+            isDisplayedExpanded ? 'rotate-90' : 'rotate-0'
           }`}
           aria-hidden="true"
         />
       </button>
 
-      {isExpanded && (
+      {isDisplayedExpanded && (
         <div id={contentId} className="mt-2 md:mt-3">
           {count === 0 ? (
             <div className="flex items-center justify-center gap-3 rounded-2xl border border-night-border/60 bg-night-surface/60 px-6 py-8 text-center text-cream-secondary">

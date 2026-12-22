@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Header } from '@/components/Header';
-import { UnifiedOnboardingCard } from '@/components/UnifiedOnboardingCard';
+import { TourChoice, UnifiedOnboardingCard } from '@/components/UnifiedOnboardingCard';
 import { StatusBucket } from '@/components/StatusBucket';
 import { MemberCard } from '@/components/MemberCard';
 import { FoxMascot } from '@/components/FoxMascot';
@@ -14,6 +14,15 @@ import { BottomNav, type MobileNavTab } from '@/components/BottomNav';
 import { MetastrikeModal } from '@/components/MetastrikeModal';
 import { SleepCalendarModal } from '@/components/SleepCalendarModal';
 import { PinnedSelfActionBar } from '@/components/PinnedSelfActionBar';
+import { RosterIntro } from '@/components/RosterIntro';
+import { GuidedTour } from '@/components/GuidedTour';
+import { getTourNagTarget, getTourMemberBucketId, ZC_GUIDED_TOUR_STEPS } from '@/lib/guidedTourSteps';
+import {
+  hasCompletedGuidedTour,
+  markGuidedTourCompleted,
+  getTourOffer,
+  type GuidedTourProgress,
+} from '@/lib/guidedTourProgress';
 import { computeMemberState, hasRosterSleepShield, MemberState } from '@/lib/sleepEngine';
 import { formatGmtOffset } from '@/lib/timezone';
 import {
@@ -113,6 +122,10 @@ export default function HomePage() {
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
 
   const [activeModal, setActiveModal] = useState<'profile' | 'schedule' | 'mod' | 'push' | null>(null);
+  const [isTourOpen, setIsTourOpen] = useState(false);
+  const [tourStepIndex, setTourStepIndex] = useState(0);
+  const [isOnboardingResolved, setIsOnboardingResolved] = useState(false);
+  const [tourProgress, setTourProgress] = useState<GuidedTourProgress | null>(null);
   const [calendarView, setCalendarView] = useState<{
     memberId: string;
     tab: 'calendar' | 'timetable' | 'punishments';
@@ -138,6 +151,10 @@ export default function HomePage() {
 
   const clearPrivateView = useCallback(() => {
     signedInId.current = null;
+    setIsTourOpen(false);
+    setTourStepIndex(0);
+    setTourProgress(null);
+    setIsOnboardingResolved(false);
     setCurrentUser(null);
     setIsSessionChecked(false);
     setMembers([]);
@@ -199,6 +216,47 @@ export default function HomePage() {
   const refreshModerationAccess = useCallback(() => retrySessionCheck(attempt => attempt + 1), []);
 
   useEffect(() => {
+    const memberId = currentUser?.id;
+    if (!memberId) {
+      setTourProgress(null);
+      return;
+    }
+    setTourProgress({
+      memberId,
+      completed: hasCompletedGuidedTour(memberId),
+    });
+  }, [currentUser?.id]);
+
+  const tourOffer = showRoster && !loading && currentUser && !isTourOpen
+    ? getTourOffer(isOnboardingResolved, currentUser.id, tourProgress)
+    : null;
+
+  const completeFirstTour = useCallback(() => {
+    setIsTourOpen(false);
+    const memberId = currentUser?.id;
+    if (!memberId) return;
+    markGuidedTourCompleted(memberId);
+    setTourProgress({ memberId, completed: true });
+  }, [currentUser?.id]);
+
+  const startGuidedTour = useCallback(() => {
+    setActiveModal(null);
+    setCalendarView(null);
+    setMetastrikeRequest(null);
+    setTourStepIndex(0);
+    setIsTourOpen(true);
+  }, []);
+
+  const handleOnboardingResolved = useCallback(() => {
+    setIsOnboardingResolved(true);
+  }, []);
+
+  const handleContinueToGuidedTour = useCallback(() => {
+    setIsOnboardingResolved(true);
+    startGuidedTour();
+  }, [startGuidedTour]);
+
+  useEffect(() => {
     if (activeModal === 'mod' && !currentUser?.is_moderator) setActiveModal(null);
   }, [activeModal, currentUser?.is_moderator]);
 
@@ -247,7 +305,12 @@ export default function HomePage() {
       setCurrentUser(previous => {
         const ownRow = json.members.find((member: Member) => member.id === viewer);
         return previous?.id === viewer && ownRow
-          ? { ...previous, ...ownRow, role: previous.role, is_moderator: previous.is_moderator }
+          ? {
+              ...previous,
+              ...ownRow,
+              role: previous.role,
+              is_moderator: previous.is_moderator,
+            }
           : previous;
       });
     } catch (err) {
@@ -699,13 +762,18 @@ export default function HomePage() {
     await fetchRoster();
   }, [fetchRoster]);
 
-  // Filtered members list based on buddy filter
+  const activeTourStepId = isTourOpen ? ZC_GUIDED_TOUR_STEPS[tourStepIndex]?.id : undefined;
+  const previewDetails = activeTourStepId === 'card-details' || activeTourStepId === 'metastrike';
+  const previewGroups = activeTourStepId === 'roster-buckets';
+  // Temporarily show All without changing the saved Starred filter.
+  const tourNeedsRoster = previewDetails || previewGroups || activeTourStepId === 'member-card-nag' || activeTourStepId === 'buddy-filter';
+
   const displayedMembers = useMemo(() => {
-    if (buddyFilter === 'buddies') {
+    if (!tourNeedsRoster && buddyFilter === 'buddies') {
       return members.filter((m) => starredMembers.includes(m.id));
     }
     return members;
-  }, [members, buddyFilter, starredMembers]);
+  }, [members, buddyFilter, starredMembers, tourNeedsRoster]);
 
   // Categorize members into buckets based on viewer timezone & current clock
   const categorized = useMemo(() => {
@@ -750,6 +818,19 @@ export default function HomePage() {
     ? `${overdueFriends} ${overdueFriends === 1 ? 'friend' : 'friends'} past bedtime`
     : windingDownFriends > 0 ? `${windingDownFriends} winding down` : 'The den is quiet';
   const rosterFox = overdueFriends > 0 ? 'alert' : windingDownFriends > 0 ? 'lantern' : 'sleeping';
+  let primaryTourMemberId: string | null = null;
+  if (previewDetails) primaryTourMemberId = currentUser?.id ?? null;
+  if (activeTourStepId === 'member-card-nag') primaryTourMemberId = getTourNagTarget(categorized.overdue, currentUser?.id);
+  if (activeTourStepId === 'buddy-filter') {
+    for (const group of [categorized.overdue, categorized.windingDown, categorized.awake, categorized.sleeping]) {
+      const friend = group.find(({ member }) => member.id !== currentUser?.id);
+      if (friend) {
+        primaryTourMemberId = friend.member.id;
+        break;
+      }
+    }
+  }
+  const temporaryTourBucketId = primaryTourMemberId ? getTourMemberBucketId(primaryTourMemberId, categorized) : null;
 
   // Home Screen App Badging API: Sync overdue friend count to mobile PWA icon
   useEffect(() => {
@@ -844,29 +925,36 @@ export default function HomePage() {
         )}
 
         <UnifiedOnboardingCard
+          key={currentUser?.id ?? 'anonymous'}
           onEnablePush={handleOpenPushModal}
           isPushGranted={isPushEnabled}
           currentUser={currentUser}
           onPushStateChanged={setIsPushEnabled}
+          onContinueToTour={tourOffer === 'setup' ? handleContinueToGuidedTour : undefined}
+          onDeclineTour={tourOffer === 'setup' ? completeFirstTour : undefined}
+          onResolved={handleOnboardingResolved}
+          isResolutionLatched={isOnboardingResolved}
         />
+        {tourOffer === 'standalone' && (
+          <section className="mb-4 rounded-2xl border border-night-border bg-night-surface p-4">
+            <h2 className="font-semibold">Want a quick tour of the Fox Den?</h2>
+            <TourChoice onStart={handleContinueToGuidedTour} onDecline={completeFirstTour} />
+          </section>
+        )}
 
         <div className="mb-2 md:flex md:items-center md:justify-between md:gap-6">
-          <div className="flex items-center gap-2.5">
-            <span aria-hidden="true"><FoxMascot state={rosterFox} size={32} /></span>
-            <div>
-              <h1 className="text-lg font-bold leading-tight tracking-tight md:text-2xl">Roster</h1>
-              <p className="text-sm tabular-nums text-cream-secondary">{rosterSummary}</p>
-            </div>
-          </div>
+          <RosterIntro foxState={rosterFox} summary={rosterSummary} />
           <div ref={rosterFooterRef} className="roster-footer border-night-border bg-night-surface/95 max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-40 max-md:border-t max-md:backdrop-blur-md md:w-full md:max-w-md md:shrink-0 md:rounded-2xl">
             {currentUser && (
-              <PinnedSelfActionBar
-                currentUser={currentUser}
-                onCheckIn={handleCheckIn}
-                onWakeUp={handleWakeUp}
-                onCancelInBed={handleCancelInBed}
-                isCheckingIn={isCheckingIn}
-              />
+              <div data-tour="tour-quick-checkin">
+                <PinnedSelfActionBar
+                  currentUser={currentUser}
+                  onCheckIn={handleCheckIn}
+                  onWakeUp={handleWakeUp}
+                  onCancelInBed={handleCancelInBed}
+                  isCheckingIn={isCheckingIn}
+                />
+              </div>
             )}
             <BottomNav
               activeTab={activeTab}
@@ -876,9 +964,9 @@ export default function HomePage() {
           </div>
         </div>
 
-        <div role="group" aria-label="Filter roster" className="mb-2 inline-flex rounded-xl border border-night-border bg-night-surface p-0.5">
+        <div data-tour="tour-roster-filter" role="group" aria-label="Filter roster" className="mb-2 inline-flex rounded-xl border border-night-border bg-night-surface p-0.5">
           {([['all', 'All'], ['buddies', 'Starred']] as const).map(([filter, label]) => (
-            <button key={filter} type="button" aria-pressed={buddyFilter === filter} onClick={() => selectRosterFilter(filter)}
+            <button key={filter} type="button" aria-pressed={(tourNeedsRoster ? 'all' : buddyFilter) === filter} onClick={() => selectRosterFilter(filter)}
               className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[10px] px-3 text-sm font-semibold text-cream-secondary hover:text-cream-primary focus-visible:ring-2 focus-visible:ring-status-amber aria-pressed:bg-status-amber/15 aria-pressed:text-status-amber">
               {filter === 'buddies' && <Star className="h-3.5 w-3.5" aria-hidden="true" />}
               {label}
@@ -935,7 +1023,7 @@ export default function HomePage() {
             </div>
           </div>
         ) : (
-          <>
+          <div data-tour="tour-groups" className={previewGroups ? 'max-sm:[&>section]:mb-1' : undefined}>
             <StatusBucket
               id="overdue-past-bedtime"
               title="Overdue"
@@ -943,26 +1031,33 @@ export default function HomePage() {
               accentColor="text-status-coral"
               icon={<ShieldAlert className="h-4 w-4 text-status-coral" aria-hidden="true" />}
               defaultExpanded={true}
-              showEmptyState={false}
+              temporaryExpanded={previewGroups ? false : temporaryTourBucketId === 'overdue-past-bedtime' ? true : undefined}
+              showEmptyState={previewGroups}
             >
               {categorized.overdue.map(({ member, state }) => (
-                <MemberCard
+                <div
                   key={member.id}
-                  member={member}
-                  state={state}
-                  currentMemberId={currentUser?.id}
-                  isStarred={starredMembers.includes(member.id)}
-                  onToggleStar={handleToggleStar}
-                  onCheckIn={handleCheckIn}
-                  onCancelInBed={handleCancelInBed}
-                  isCheckingIn={isCheckingIn}
-                  onOpenMetastrike={handleOpenMetastrike}
-                  isModerator={Boolean(currentUser?.is_moderator)}
-                  onOpenProfile={handleOpenMemberProfile}
-                  onOpenSleepCalendar={handleOpenMemberProfile}
-                  onWakeUp={handleWakeUp}
-                  onOpenPunishments={() => openMySleep('punishments')}
-                />
+                  data-tour={primaryTourMemberId === member.id ? 'tour-primary-card' : undefined}
+                  className="min-w-0"
+                >
+                  <MemberCard
+                    previewDetails={previewDetails && member.id === currentUser?.id}
+                    member={member}
+                    state={state}
+                    currentMemberId={currentUser?.id}
+                    isStarred={starredMembers.includes(member.id)}
+                    onToggleStar={handleToggleStar}
+                    onCheckIn={handleCheckIn}
+                    onCancelInBed={handleCancelInBed}
+                    isCheckingIn={isCheckingIn}
+                    onOpenMetastrike={handleOpenMetastrike}
+                    isModerator={Boolean(currentUser?.is_moderator)}
+                    onOpenProfile={handleOpenMemberProfile}
+                    onOpenSleepCalendar={handleOpenMemberProfile}
+                    onWakeUp={handleWakeUp}
+                    onOpenPunishments={() => openMySleep('punishments')}
+                  />
+                </div>
               ))}
             </StatusBucket>
 
@@ -974,26 +1069,33 @@ export default function HomePage() {
               accentColor="text-status-amber"
               icon={<Sparkles className="h-4 w-4 text-status-amber" aria-hidden="true" />}
               defaultExpanded={true}
-              showEmptyState={false}
+              temporaryExpanded={previewGroups ? false : temporaryTourBucketId === 'winding-down' ? true : undefined}
+              showEmptyState={previewGroups}
             >
               {categorized.windingDown.map(({ member, state }) => (
-                <MemberCard
+                <div
                   key={member.id}
-                  member={member}
-                  state={state}
-                  currentMemberId={currentUser?.id}
-                  isStarred={starredMembers.includes(member.id)}
-                  onToggleStar={handleToggleStar}
-                  onCheckIn={handleCheckIn}
-                  onCancelInBed={handleCancelInBed}
-                  isCheckingIn={isCheckingIn}
-                  onOpenMetastrike={handleOpenMetastrike}
-                  isModerator={Boolean(currentUser?.is_moderator)}
-                  onOpenProfile={handleOpenMemberProfile}
-                  onOpenSleepCalendar={handleOpenMemberProfile}
-                  onWakeUp={handleWakeUp}
-                  onOpenPunishments={() => openMySleep('punishments')}
-                />
+                  data-tour={primaryTourMemberId === member.id ? 'tour-primary-card' : undefined}
+                  className="min-w-0"
+                >
+                  <MemberCard
+                    previewDetails={previewDetails && member.id === currentUser?.id}
+                    member={member}
+                    state={state}
+                    currentMemberId={currentUser?.id}
+                    isStarred={starredMembers.includes(member.id)}
+                    onToggleStar={handleToggleStar}
+                    onCheckIn={handleCheckIn}
+                    onCancelInBed={handleCancelInBed}
+                    isCheckingIn={isCheckingIn}
+                    onOpenMetastrike={handleOpenMetastrike}
+                    isModerator={Boolean(currentUser?.is_moderator)}
+                    onOpenProfile={handleOpenMemberProfile}
+                    onOpenSleepCalendar={handleOpenMemberProfile}
+                    onWakeUp={handleWakeUp}
+                    onOpenPunishments={() => openMySleep('punishments')}
+                  />
+                </div>
               ))}
             </StatusBucket>
 
@@ -1001,29 +1103,37 @@ export default function HomePage() {
             <StatusBucket
               id="awake"
               title="Awake"
+              showEmptyState={previewGroups}
               count={categorized.awake.length}
               accentColor="text-cream-secondary"
               icon={<Sun className="h-4 w-4 text-cream-secondary" aria-hidden="true" />}
               defaultExpanded={false}
+              temporaryExpanded={previewGroups ? false : temporaryTourBucketId === 'awake' ? true : undefined}
             >
               {categorized.awake.map(({ member, state }) => (
-                <MemberCard
+                <div
                   key={member.id}
-                  member={member}
-                  state={state}
-                  currentMemberId={currentUser?.id}
-                  isStarred={starredMembers.includes(member.id)}
-                  onToggleStar={handleToggleStar}
-                  onCheckIn={handleCheckIn}
-                  onCancelInBed={handleCancelInBed}
-                  isCheckingIn={isCheckingIn}
-                  onOpenMetastrike={handleOpenMetastrike}
-                  isModerator={Boolean(currentUser?.is_moderator)}
-                  onOpenProfile={handleOpenMemberProfile}
-                  onOpenSleepCalendar={handleOpenMemberProfile}
-                  onWakeUp={handleWakeUp}
-                  onOpenPunishments={() => openMySleep('punishments')}
-                />
+                  data-tour={primaryTourMemberId === member.id ? 'tour-primary-card' : undefined}
+                  className="min-w-0"
+                >
+                  <MemberCard
+                    previewDetails={previewDetails && member.id === currentUser?.id}
+                    member={member}
+                    state={state}
+                    currentMemberId={currentUser?.id}
+                    isStarred={starredMembers.includes(member.id)}
+                    onToggleStar={handleToggleStar}
+                    onCheckIn={handleCheckIn}
+                    onCancelInBed={handleCancelInBed}
+                    isCheckingIn={isCheckingIn}
+                    onOpenMetastrike={handleOpenMetastrike}
+                    isModerator={Boolean(currentUser?.is_moderator)}
+                    onOpenProfile={handleOpenMemberProfile}
+                    onOpenSleepCalendar={handleOpenMemberProfile}
+                    onWakeUp={handleWakeUp}
+                    onOpenPunishments={() => openMySleep('punishments')}
+                  />
+                </div>
               ))}
             </StatusBucket>
 
@@ -1035,32 +1145,42 @@ export default function HomePage() {
               accentColor="text-cream-secondary"
               icon={<Moon className="h-4 w-4 text-cream-secondary" aria-hidden="true" />}
               defaultExpanded={false}
+              temporaryExpanded={previewGroups ? false : temporaryTourBucketId === 'sleeping' ? true : undefined}
               showEmptyState={true}
               emptyMessage="No members currently asleep."
             >
               {categorized.sleeping.map(({ member, state }) => (
-                <MemberCard
+                <div
                   key={member.id}
-                  member={member}
-                  state={state}
-                  currentMemberId={currentUser?.id}
-                  isStarred={starredMembers.includes(member.id)}
-                  onToggleStar={handleToggleStar}
-                  onCheckIn={handleCheckIn}
-                  onCancelInBed={handleCancelInBed}
-                  isCheckingIn={isCheckingIn}
-                  onOpenMetastrike={handleOpenMetastrike}
-                  isModerator={Boolean(currentUser?.is_moderator)}
-                  onOpenProfile={handleOpenMemberProfile}
-                  onOpenSleepCalendar={handleOpenMemberProfile}
-                  onWakeUp={handleWakeUp}
-                  onOpenPunishments={() => openMySleep('punishments')}
-                />
+                  data-tour={primaryTourMemberId === member.id ? 'tour-primary-card' : undefined}
+                  className="min-w-0"
+                >
+                  <MemberCard
+                    previewDetails={previewDetails && member.id === currentUser?.id}
+                    member={member}
+                    state={state}
+                    currentMemberId={currentUser?.id}
+                    isStarred={starredMembers.includes(member.id)}
+                    onToggleStar={handleToggleStar}
+                    onCheckIn={handleCheckIn}
+                    onCancelInBed={handleCancelInBed}
+                    isCheckingIn={isCheckingIn}
+                    onOpenMetastrike={handleOpenMetastrike}
+                    isModerator={Boolean(currentUser?.is_moderator)}
+                    onOpenProfile={handleOpenMemberProfile}
+                    onOpenSleepCalendar={handleOpenMemberProfile}
+                    onWakeUp={handleWakeUp}
+                    onOpenPunishments={() => openMySleep('punishments')}
+                  />
+                </div>
               ))}
             </StatusBucket>
-          </>
+          </div>
         )}
       </div>
+
+      {/* Allow the last tour target to scroll clear of the pinned mobile controls. */}
+      {tourNeedsRoster && <div aria-hidden="true" className="h-[60dvh] sm:hidden" />}
 
       {/* Self-Service My Schedule Modal */}
       {currentUser && (activeModal === 'profile' || activeModal === 'schedule') && (
@@ -1073,6 +1193,7 @@ export default function HomePage() {
           onRefreshRoster={fetchRoster}
           currentUser={currentUser}
           onLogout={handleLogout}
+          onStartTour={startGuidedTour}
         />
       )}
 
@@ -1130,6 +1251,31 @@ export default function HomePage() {
           onSuccess={() => void refreshAccountability()}
         />
       )}
+
+      {activeTourStepId === 'my-sleep' && currentUser && (
+        <SleepCalendarModal isOpen tourPreview isMySleep initialTab="timetable"
+          memberId={currentUser.id} member={currentUser} currentUser={currentUser} onClose={completeFirstTour} />
+      )}
+      {activeTourStepId === 'member-card-nag' && !primaryTourMemberId && (
+        <div data-tour="tour-primary-card" aria-hidden="true"
+          className="fixed left-1/2 top-[15dvh] z-50 w-[min(20rem,88vw)] -translate-x-1/2 rounded-2xl border border-night-border bg-night-surface p-4">
+          <p className="text-xs text-cream-secondary">Example · No reminders will be sent</p>
+          <p className="my-2 font-semibold">Luna · 20 minutes overdue</p>
+          <div className="flex gap-2 text-sm">
+            <span className="rounded-xl bg-status-coral p-2 text-night-bg">Nag in Journal</span>
+            <span className="rounded-xl bg-night-elevated p-2">Details → Nag Notif</span>
+          </div>
+        </div>
+      )}
+      <GuidedTour
+        targetMemberId={primaryTourMemberId}
+        steps={ZC_GUIDED_TOUR_STEPS}
+        isOpen={isTourOpen}
+        currentStepIndex={tourStepIndex}
+        onStepChange={(nextIndex) => setTourStepIndex(nextIndex)}
+        onSkip={() => void completeFirstTour()}
+        onComplete={() => void completeFirstTour()}
+      />
     </main>
   );
 }
