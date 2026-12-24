@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Header } from '@/components/Header';
 import { TourChoice, UnifiedOnboardingCard } from '@/components/UnifiedOnboardingCard';
 import { StatusBucket } from '@/components/StatusBucket';
+import { StrikeLeaderboard } from '@/components/StrikeLeaderboard';
 import { MemberCard } from '@/components/MemberCard';
 import { FoxMascot } from '@/components/FoxMascot';
 import { MyScheduleModal } from '@/components/MyScheduleModal';
@@ -42,6 +43,7 @@ import {
   Moon,
   RefreshCw,
   Star,
+  Trophy,
   KeyRound,
 } from 'lucide-react';
 
@@ -76,6 +78,7 @@ export default function HomePage() {
   // Starred accountability buddies
   const [starredMembers, setStarredMembers] = useState<string[]>([]);
   const [buddyFilter, setBuddyFilter] = useState<RosterFilter>('all');
+  const [showLeaderboard, setShowLeaderboard] = useState(false);
   const rosterContentRef = useRef<HTMLDivElement>(null);
   const rosterFooterRef = useRef<HTMLDivElement>(null);
   const signedInId = useRef<string | null>(null);
@@ -166,6 +169,7 @@ export default function HomePage() {
     setMetastrikeRequest(null);
     setToastMessage(null);
     setStarredMembers([]);
+    setShowLeaderboard(false);
   }, []);
 
   const acceptSession = useCallback((member: Member) => {
@@ -964,14 +968,26 @@ export default function HomePage() {
           </div>
         </div>
 
-        <div data-tour="tour-roster-filter" role="group" aria-label="Filter roster" className="mb-2 inline-flex rounded-xl border border-night-border bg-night-surface p-0.5">
-          {([['all', 'All'], ['buddies', 'Starred']] as const).map(([filter, label]) => (
-            <button key={filter} type="button" aria-pressed={(tourNeedsRoster ? 'all' : buddyFilter) === filter} onClick={() => selectRosterFilter(filter)}
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[10px] px-3 text-sm font-semibold text-cream-secondary hover:text-cream-primary focus-visible:ring-2 focus-visible:ring-status-amber aria-pressed:bg-status-amber/15 aria-pressed:text-status-amber">
-              {filter === 'buddies' && <Star className="h-3.5 w-3.5" aria-hidden="true" />}
-              {label}
-            </button>
-          ))}
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <div data-tour="tour-roster-filter" role="group" aria-label="Filter roster" className="inline-flex rounded-xl border border-night-border bg-night-surface p-0.5">
+            {([['all', 'All'], ['buddies', 'Starred']] as const).map(([filter, label]) => (
+              <button key={filter} type="button" aria-pressed={(tourNeedsRoster ? 'all' : buddyFilter) === filter} onClick={() => selectRosterFilter(filter)}
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[10px] px-3 text-sm font-semibold text-cream-secondary hover:text-cream-primary focus-visible:ring-2 focus-visible:ring-status-amber aria-pressed:bg-status-amber/15 aria-pressed:text-status-amber">
+                {filter === 'buddies' && <Star className="h-3.5 w-3.5" aria-hidden="true" />}
+                {label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            aria-pressed={showLeaderboard && !isTourOpen}
+            disabled={isTourOpen}
+            onClick={() => setShowLeaderboard(value => !value)}
+            className="flex min-h-[48px] items-center gap-1.5 rounded-xl border border-night-border bg-night-surface px-3 text-sm font-semibold text-cream-secondary hover:text-cream-primary focus-visible:ring-2 focus-visible:ring-status-amber aria-pressed:bg-status-amber/15 aria-pressed:text-status-amber"
+          >
+            <Trophy className="h-4 w-4" aria-hidden="true" />
+            Leaderboard
+          </button>
         </div>
 
         {loading ? (
@@ -1022,6 +1038,8 @@ export default function HomePage() {
               </button>
             </div>
           </div>
+        ) : showLeaderboard && !isTourOpen ? (
+          <StrikeLeaderboard members={displayedMembers} viewerId={currentUser?.id} onOpenProfile={handleOpenMemberProfile} />
         ) : (
           <div data-tour="tour-groups" className={previewGroups ? 'max-sm:[&>section]:mb-1' : undefined}>
             <StatusBucket
