@@ -1,8 +1,8 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-12-13T12:49:22Z
-> **Active working branch:** `feat/guided-tour` at implementation commit `c6e1baf`, pushed to `origin/feat/guided-tour`; 8 commits ahead of `origin/dev`.
-> **Verification:** `npx tsc --noEmit`, `node --import tsx scripts/test-guided-tour.mjs`, `node --import tsx scripts/test-unified-pwa-push-onboarding.mjs`, and `git diff --check` passed. Full `npm run test:unit` passed all 62 suites (474.56s). Diagnostics were clean on the preceding implementation; no schema or migration changes were made.
+> **Last Updated:** 2026-12-24T22:10:13+05:30
+> **Active working branch:** `codex/punishment-pardon-numbering` at implementation commit `7e0de1a` on [PR #157](https://github.com/KrishJdev/Z-Catchers/pull/157).
+> **Verification:** `npx tsc --noEmit`, screen, held-task and API suites passed. Edge at 360 and 1200 pixels verified preset submission, blank rejection and editing using simulated responses. All 62 unit suites and hosted build and Supabase smoke passed on the preceding PR revision. The full `npm run test:unit` rerun was in progress at push. See [current checks](https://github.com/KrishJdev/Z-Catchers/pull/157/checks).
 > **Target Integration Branch:** `dev`  
 > **Production Branch:** `main`  
 > **Merged Integration Pull Requests:** [#14 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/14), [#16 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/16), [#17 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/17), [#18 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/18), [#19 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/19), [#21 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/21), [#23 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/23), [#25 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/25), [#27 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/27), [#44 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/44), [#49 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/49), [#51 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/51), [#53 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/53), [#54 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/54), [#55 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/55), [#56 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/56), [#57 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/57), [#58 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/58), [#60 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/60), [#72 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/72), [#73 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/73), [#74 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/74), [#75 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/75), [#77 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/77), [#78 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/78), [#80 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/80), [#82 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/82), [#84 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/84), [#85 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/85), [#86 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/86), [#87 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/87), [#89 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/89), [#90 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/90), [#91 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/91), [#92 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/92), [#93 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/93)  
@@ -15,6 +15,45 @@
 
 
 ---
+
+## December 24 — PR #157 review
+
+| Task | Status | Result |
+| --- | --- | --- |
+| #153 Pardon | DONE | Staff can confirm the preset reason without typing or change it before submitting. |
+| CodeRabbit audit finding | DONE | Store the actual previous status even when a Metastrike hold changes the queue label. |
+| Integration | IN PROGRESS | Verify the latest hosted checks before merge and follow the migration order below. |
+
+Updated `src/components/ModeratorPunishmentQueue.tsx`, `scripts/test-punishment-screens.mjs`, `scripts/test-reviewed-metastrikes.mjs`, `supabase/migrations/20261224170000_punishment_pardon.sql`, `supabase/schema.sql`, `PROJECT_SPEC.md` and `HANDOFF.md`. No live migration or deployment.
+
+## December 24 — Pardon and monthly numbering
+
+[PR #157](https://github.com/KrishJdev/Z-Catchers/pull/157) targets dev. No production changes.
+
+| Task | Status | Result |
+| --- | --- | --- |
+| #151 Monthly number | DONE | Queue and private history show the earned threshold number for that member and month. |
+| #153 Pardon | DONE | Staff confirm with a written reason, including for held tasks. The audit retains the reason. Private history shows Pardoned. Strikes and requests remain independent. |
+| Integration | IN PROGRESS | Verify hosted build and disposable Supabase concurrency smoke. Docker was unavailable locally. |
+
+Changed files including the new migration
+
+- `BACKEND_TZ_PWA_SPEC.md`
+- `PROJECT_SPEC.md`
+- `scripts/test-dispatcher-ci.mjs`
+- `scripts/test-punishment-screens.mjs`
+- `scripts/test-punishment-task-apis.mjs`
+- `scripts/test-reviewed-metastrikes.mjs`
+- `src/app/api/mod/punishments/route.ts`
+- `src/components/ModeratorPunishmentQueue.tsx`
+- `src/components/PunishmentList.tsx`
+- `supabase/migrations/20261224170000_punishment_pardon.sql`
+- `supabase/schema.sql`
+- `HANDOFF.md`
+
+Next steps for release
+
+Review the checks on #157 and test the signed-in Mod Panel and My Sleep on a phone. Follow BACKEND_TZ_PWA_SPEC.md section 2.3 for POST /api/mod/punishments. Apply the new migration after privilege hardening before deploying the UI through dev to main. No rollout switch changes are needed.
 
 ## December 13 — PR #150 Follow-up Review Findings Implemented and Pushed
 

@@ -13,6 +13,7 @@ export const punishmentStatus = {
   awaiting_assignment: 'Awaiting assignment',
   assigned: 'Assigned',
   completed: 'Completed',
+  pardoned: 'Pardoned',
   canceled: 'Canceled',
 };
 
@@ -20,6 +21,8 @@ export interface Punishment {
   id: string;
   status: keyof typeof punishmentStatus;
   earned_cycle_date: string;
+  threshold_number: number;
+  pardoned_at?: string | null;
   completed_at: string | null;
   due_at?: string | null;
   member_timezone?: string;
@@ -68,6 +71,7 @@ export function PunishmentDetails({ item, memberName, memberHandle, children }: 
     <li className="space-y-2 rounded-xl border border-night-border bg-night-elevated/65 p-3 [overflow-wrap:anywhere]">
       {memberName && <p className="font-semibold"><ModerationMemberName name={memberName} handle={memberHandle} /></p>}
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+        <span className="font-semibold">Punishment #{item.threshold_number}</span>
         <span className="font-semibold text-status-amber">{punishmentStatus[item.status]}</span>
         <span className="text-cream-secondary">Earned <time dateTime={item.earned_cycle_date}>{earned}</time></span>
       </div>
@@ -78,7 +82,11 @@ export function PunishmentDetails({ item, memberName, memberHandle, children }: 
       )}
       {item.title && <p className="text-sm font-semibold">{item.title}</p>}
       {item.instructions && <p className="whitespace-pre-wrap text-sm text-cream-secondary">{item.instructions}</p>}
-      {due ? (
+      {item.pardoned_at ? (
+        <p className="text-xs text-cream-secondary">
+          Pardoned <time dateTime={item.pardoned_at}>{DateTime.fromISO(item.pardoned_at).toLocaleString(DateTime.DATE_MED)}</time>
+        </p>
+      ) : due ? (
         <p className={overdue ? 'text-sm font-semibold text-status-coral' : 'text-sm text-cream-secondary'}>
           {overdue ? 'Overdue · due ' : 'Due '}
           <time dateTime={dueAt ?? undefined}>{due.label}</time>
@@ -194,10 +202,10 @@ export function MemberPunishmentList({ memberId, rosterMember, accountabilityRev
         )}
       </section>
       <section aria-labelledby="completed-punishments" className="space-y-2 border-t border-night-border pt-3">
-        <h3 id="completed-punishments" className="text-sm font-semibold">Completed history</h3>
+        <h3 id="completed-punishments" className="text-sm font-semibold">Completed and pardoned</h3>
         {data.history.length ? (
           <ul className="space-y-2">{data.history.map(item => <PunishmentDetails key={item.id} item={item} />)}</ul>
-        ) : <p className="text-sm text-cream-secondary">No completed punishments yet.</p>}
+        ) : <p className="text-sm text-cream-secondary">No completed or pardoned punishments yet.</p>}
       </section>
     </div>
   );

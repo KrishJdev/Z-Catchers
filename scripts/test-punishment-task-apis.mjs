@@ -12,6 +12,9 @@ await db.exec(`
   CREATE SCHEMA auth; CREATE FUNCTION auth.role() RETURNS text LANGUAGE sql AS 'SELECT current_user::text';
 `);
 await db.exec(schema);
+const pardonMigration = readFileSync('supabase/migrations/20261224170000_punishment_pardon.sql', 'utf8');
+assert.ok(schema.includes(pardonMigration));
+await db.exec(pardonMigration);
 await db.exec(readFileSync('supabase/migrations/20261128_punishment_diagnostics.sql', 'utf8'));
 
 const { rows: members } = await db.query(`INSERT INTO public.members
@@ -175,6 +178,19 @@ try {
   assert.equal(summary.strikes_used, summary.month === '2026-11' ? 6 : 0);
   assert.equal(summary.strikes_toward_next, 0);
   assert.deepEqual(summary.history, []);
+  assert.deepEqual(summary.open_items.map(item => item.threshold_number), [1, 2]);
+  const pardon = { action: 'pardon', punishment_id: pending.id, reason: '  Holiday exception  ' };
+  await expect(post(memberCookie, pardon), 403);
+  for (const reason of [null, '  ', 42, 'x'.repeat(501)]) {
+    await expect(post(dbModCookie, { ...pardon, reason }), 400);
+  }
+  await assert.rejects(db.query("SELECT public.moderate_punishment($1,$2,$3,'pardon')",
+    [dbMod.id, dbMod.discord_id, pending.id]), /pardon reason/);
+  await db.exec('BEGIN');
+  const early = await expect(post(dbModCookie, pardon));
+  assert.equal(early.item.status, 'pardoned');
+  assert.equal(early.open_count, 1);
+  await db.exec('ROLLBACK');
   assert.equal(ready.status, 'awaiting_assignment');
   assert.equal(pending.status, 'pending');
   const empty = await expect(get(getMember, await cookie(other)));
@@ -195,6 +211,7 @@ try {
   assert.deepEqual((await expect(get(getMod, dbModCookie))).items.map(item => item.id), [ready.id]);
   await expect(post(memberCookie, assignment), 401);
   await expect(post(await cookie(member), assignment), 403);
+  await expect(post(await cookie(member), pardon), 403);
   assert.equal((await expect(get(getMod, await cookie(owner), '?punishment_id=' + ready.id))).item.id, ready.id);
   await db.query("UPDATE public.members SET role = 'member' WHERE id = $1", [member.id]);
   memberCookie = await cookie(member);
@@ -247,6 +264,7 @@ try {
   await expect(post(secondModCookie, { ...correction, cycle_date: '2026-12-06' }), 400);
   const removed = await expect(post(secondModCookie, correction));
   assert.equal(removed.item.status, 'canceled');
+  await expect(post(dbModCookie, pardon), 409);
   assert.equal(removed.open_count, 0);
   assert.equal((await expect(post(secondModCookie, correction))).correction_id, removed.correction_id);
   await expect(post(secondModCookie, { ...correction, reason: 'Conflicting retry' }), 409);
@@ -263,6 +281,30 @@ try {
   assert.equal(restored.item.id, pending.id);
   assert.equal(restored.item.status, 'awaiting_assignment');
   assert.equal(restored.open_count, 1);
+  await expect(post(dbModCookie, { ...pardon, punishment_id: ready.id }), 409);
+  const pardoned = await expect(post(dbModCookie, pardon));
+  assert.equal(pardoned.open_count, 0);
+  assert.equal(pardoned.item.status, 'pardoned');
+  assert.equal(pardoned.item.completed_at, null);
+  assert.ok(pardoned.item.pardoned_at);
+  assert.deepEqual(await expect(post(dbModCookie, pardon)), pardoned);
+  await expect(post(secondModCookie, pardon), 409);
+  await expect(post(dbModCookie, { ...pardon, reason: 'Changed' }), 409);
+  await expect(post(dbModCookie, { ...assignment, punishment_id: pending.id }), 409);
+  const closed = await expect(get(getMember, memberCookie));
+  assert.deepEqual(closed.history.map(item => item.threshold_number), [2, 1]);
+  assert.doesNotMatch(JSON.stringify(closed), /Holiday exception/);
+  assert.equal(await getOpenPunishmentCount(member.id, member.discord_id), 0);
+  const { rows: actions } = await db.query(`SELECT actor, details->>'reason' AS reason
+    FROM public.punishment_actions WHERE punishment_id=$1 AND action='pardoned'`, [pending.id]);
+  assert.deepEqual(actions, [{ actor: dbMod.id, reason: 'Holiday exception' }]);
+  for (const cycle of ['2026-12-01', '2026-12-02', '2026-12-03']) {
+    await db.query("SELECT public.moderate_dated_strike($1,$2,$3,'add_strike',$4,NULL,'Verified',gen_random_uuid())",
+      [dbMod.id, dbMod.discord_id, member.id, cycle]);
+  }
+  const december = await expect(get(getMember, memberCookie));
+  assert.deepEqual(december.open_items.map(item => item.threshold_number), [1]);
+  assert.equal(december.history[0].status, 'pardoned');
   const { rows: audit } = await db.query(`SELECT action, actor, occurred_at, details FROM public.punishment_actions
     WHERE punishment_id = $1 AND action IN ('assigned', 'edited', 'completed') ORDER BY id`, [ready.id]);
   assert.deepEqual(audit.map(({ action, actor }) => [action, actor]),
