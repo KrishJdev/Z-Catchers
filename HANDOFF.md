@@ -1,8 +1,8 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-12-24T21:46:25.499316+05:30
-> **Active working branch:** `krish` integrating `main` at `caafab1` into `5c467ee`. Local dev matches origin/dev at 0e2ad83.
-> **Verification:** npx tsc --noEmit --incremental false and npm run test:unit passed all 62 suites on the merged tree, including test-strikes-system.mjs.
+> **Last Updated:** 2026-12-24T22:17:33+05:30
+> **Active working branch:** `krish` at `8b941a8` before this handoff. Remote dev merged #157 at `89c4de2`.
+> **Verification:** The dev tree matches tested #157 head `20e6db9`. `npx tsc --noEmit`, `npm run test:unit` (62 suites), hosted build and Supabase smoke passed. No new code changes.
 > **Release branch:** `origin/main` at `caafab1` from [PR #156](https://github.com/KrishJdev/Z-Catchers/pull/156).
 > **Integration verification:** Node.js 22 passed `tsc --noEmit`, `npm run build`, and all 61 `npm run test:unit` suites on the final Phase 4 PR head `6ee59e6`. The Supabase dispatcher and push smoke test passed on the same head. The merge at `82a411c` has the same tree. [Build and unit checks](https://github.com/KrishJdev/Z-Catchers/actions/runs/48390018658/job/148610945754) · [Dispatcher and push smoke](https://github.com/KrishJdev/Z-Catchers/actions/runs/48390018651/job/148610947256)
 > **Target Integration Branch:** `dev`  
@@ -22,7 +22,7 @@
 | Milestone | Status | Next step |
 | --- | --- | --- |
 | Local cleanup and verification | DONE | Keep the local recovery archive private. The earlier branch audit below describes the pre-cleanup state. |
-| Pardon button | TODO | Compare #153 with the December 1 plan and confirm the reason and history requirements before implementing the Punishments tab action. |
+| Pardon and monthly numbers | DONE | #157 merged into dev. #151 and #153 closed. Release [#158](https://github.com/KrishJdev/Z-Catchers/pull/158) is open from dev to main. Only HANDOFF.md changed locally this session. |
 
 ## December 24 — Repository and backlog audit
 
@@ -32,7 +32,7 @@
 | Milestone | Status | Next step |
 | --- | --- | --- |
 | Repository audit | DONE | Preserve stashes and worktree edits before any cleanup. Review draft #141 against src/lib/pushActions.ts. |
-| Pardon and remaining features | TODO | Reconcile #153 with the December 1 Pardon plan before changing the Punishments tab and API. Also review #151, #152, #71 and PROJECT_SPEC.md custom quiet hours. |
+| Production release | IN PROGRESS | Check #158 and verify migration 20261224170000_punishment_pardon.sql before authorized deployment. No production migration or merge performed. Remaining work includes #152, #71 and custom quiet hours. |
 | Live verification | TODO | Check signed-in tour replay and Phase 4 device signoff per PUNISHMENTS_RELEASE_CHECKLIST.md. |
 | Local verification | TODO | Recheck scripts/test-strikes-system.mjs on current dev before diagnosing the older krish fixtures. |
 
