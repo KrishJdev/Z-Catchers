@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { DateTime } from 'luxon';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { PardonReasonField } from '../src/components/ModeratorPunishmentQueue.tsx';
 import { BottomNav } from '../src/components/BottomNav.tsx';
 import { Header } from '../src/components/Header.tsx';
 import { MemberCard } from '../src/components/MemberCard.tsx';
@@ -14,6 +15,10 @@ import { withoutMetastrikeReasons } from '../src/lib/rosterPrivacy.ts';
 import { fetchMetastrikes, metastrikeAvailability, metastrikeOutcome, metastrikeDate, metastrikeQuotaLabel, metastrikeReasonError } from '../src/lib/metastrikeScreens.ts';
 
 const render = (component, props) => renderToStaticMarkup(createElement(component, props));
+const reasonField = render(PardonReasonField, {});
+assert.match(reasonField, /<textarea[^>]*name="reason"[^>]*required[^>]*>Pardoned at staff discretion\.<\/textarea>/);
+assert.doesNotMatch(reasonField, /readonly|disabled/i);
+
 const member = {
   id: 'fox',
   discord_username: 'Fox',
@@ -55,16 +60,20 @@ assert.doesNotMatch(card('other', 2), /Punishments/);
 
 for (const [status, label] of [
   ['pending', 'Pending'], ['awaiting_assignment', 'Awaiting assignment'],
-  ['assigned', 'Assigned'], ['completed', 'Completed'],
+  ['assigned', 'Assigned'], ['completed', 'Completed'], ['pardoned', 'Pardoned'],
 ]) {
   const row = render(PunishmentDetails, { item: {
     status,
+    threshold_number: 2,
+    pardoned_at: status === 'pardoned' ? '2026-12-02T10:00:00Z' : null,
     earned_cycle_date: '2026-11-30',
     completed_at: status === 'completed' ? '2026-12-01T10:00:00Z' : null,
     title: status === 'assigned' ? 'Wind down' : null,
     instructions: status === 'assigned' ? '<two lines>' : null,
   } });
   assert.ok(row.includes(label));
+  assert.match(row, /Punishment #2/);
+  if (status === 'pardoned') assert.match(row, /Pardoned <time.*2026-12-02T10:00:00Z/);
   assert.match(row, /dateTime="2026-11-30"/i);
   if (status === 'assigned') assert.match(row, /Wind down.*&lt;two lines&gt;/);
   if (status === 'completed') assert.match(row, /2026-12-01T10:00:00Z/);
