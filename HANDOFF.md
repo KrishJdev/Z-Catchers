@@ -1,7 +1,7 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-12-24T22:24:41+05:30
-> **Active working branch:** `krish` at `212ede8` before this release note.
+> **Last Updated:** 2026-12-24T22:36:55+05:30
+> **Active working branch:** `krish` merging `main` at `f6635ce` into `ff275d1`. Local dev at `89c4de2`.
 > **Verification:** Production matches tested #157 tree. `npx tsc --noEmit` and `npm run test:unit` (62 suites) passed on that tree. Both #158 build checks and Supabase smoke passed. CodeRabbit skipped main. Vercel deployed successfully.
 > **Release branch:** `origin/main` at `f6635ce` from [PR #158](https://github.com/KrishJdev/Z-Catchers/pull/158).
 > **Integration verification:** Node.js 22 passed `tsc --noEmit`, `npm run build`, and all 61 `npm run test:unit` suites on the final Phase 4 PR head `6ee59e6`. The Supabase dispatcher and push smoke test passed on the same head. The merge at `82a411c` has the same tree. [Build and unit checks](https://github.com/KrishJdev/Z-Catchers/actions/runs/48390018658/job/148610945754) · [Dispatcher and push smoke](https://github.com/KrishJdev/Z-Catchers/actions/runs/48390018651/job/148610947256)
@@ -13,6 +13,49 @@
 > **Punishments production release:** [PR #104](https://github.com/KrishJdev/Z-Catchers/pull/104) merged into `main` at `e72f3f6` on November 21, 2026.
 
 ---
+
+## December 24 — Post-release branch sync
+
+| Milestone | Status | Result |
+| --- | --- | --- |
+| Local branch sync | DONE | Fast-forwarded main and dev. Preserved both handoff histories and the krish documentation. Feature tip 20e6db9 is in both release branches. |
+
+Only `HANDOFF.md` required conflict resolution. The other eleven files listed below came from #157. The migration is already live. Next verify the signed-in phone experience.
+
+## December 24 — PR #157 review
+
+| Task | Status | Result |
+| --- | --- | --- |
+| #153 Pardon | DONE | Staff can confirm the preset reason without typing or change it before submitting. |
+| CodeRabbit audit finding | DONE | Store the actual previous status even when a Metastrike hold changes the queue label. |
+| Integration | DONE | Hosted checks passed and #158 shipped. |
+
+Updated `src/components/ModeratorPunishmentQueue.tsx`, `scripts/test-punishment-screens.mjs`, `scripts/test-reviewed-metastrikes.mjs`, `supabase/migrations/20261224170000_punishment_pardon.sql`, `supabase/schema.sql`, `PROJECT_SPEC.md` and `HANDOFF.md`. No live migration or deployment.
+
+## December 24 — Pardon and monthly numbering
+
+[PR #157](https://github.com/KrishJdev/Z-Catchers/pull/157) merged into dev and shipped via #158.
+
+| Task | Status | Result |
+| --- | --- | --- |
+| #151 Monthly number | DONE | Queue and private history show the earned threshold number for that member and month. |
+| #153 Pardon | DONE | Staff confirm with a written reason, including for held tasks. The audit retains the reason. Private history shows Pardoned. Strikes and requests remain independent. |
+| Integration | DONE | Hosted checks passed and #158 shipped. |
+
+Changed files including the new migration
+
+- `BACKEND_TZ_PWA_SPEC.md`
+- `PROJECT_SPEC.md`
+- `scripts/test-dispatcher-ci.mjs`
+- `scripts/test-punishment-screens.mjs`
+- `scripts/test-punishment-task-apis.mjs`
+- `scripts/test-reviewed-metastrikes.mjs`
+- `src/app/api/mod/punishments/route.ts`
+- `src/components/ModeratorPunishmentQueue.tsx`
+- `src/components/PunishmentList.tsx`
+- `supabase/migrations/20261224170000_punishment_pardon.sql`
+- `supabase/schema.sql`
+- `HANDOFF.md`
 
 ## December 24 — Local branch sync and cleanup
 

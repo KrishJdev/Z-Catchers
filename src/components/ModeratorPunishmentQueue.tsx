@@ -1,7 +1,7 @@
 'use client';
 
 import { getPunishmentDeadlineOptions, punishmentDeadlineInputValue } from '@/lib/sleepEngine';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import React, { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   EmptyPunishments, PunishmentDetails, PunishmentReadNotice, punishmentStatus, type Punishment,
 } from '@/components/PunishmentList';
@@ -19,7 +19,7 @@ type QueueStatus = typeof sections[number]['status'];
 type Task = Punishment & { member_id: string; member_name: string };
 type QueuePage = { items: Task[]; next_offset: number | null };
 type TaskResult = { item: Task; open_count: number };
-type TaskAction = 'assign' | 'edit' | 'complete';
+type TaskAction = 'assign' | 'edit' | 'complete' | 'pardon';
 
 const endpoint = '/api/mod/punishments';
 const buttonStyle = 'min-h-[44px] rounded-lg border border-night-border bg-night-surface px-3 py-2 text-sm font-semibold text-cream-primary hover:border-status-amber/50 disabled:opacity-50';
@@ -36,6 +36,16 @@ async function readQueue(status: QueueStatus, offset: number, signal: AbortSigna
     // A network error or invalid JSON should offer the same retry as a failed dependency.
   }
   return { failure: 'unavailable' };
+}
+
+export function PardonReasonField() {
+  return (
+    <label className="block text-sm">Reason for pardon (required)
+      <textarea autoFocus name="reason" required maxLength={500} rows={3}
+        defaultValue="Pardoned at staff discretion."
+        className="mt-1 block w-full rounded-lg border border-night-border bg-night-surface p-3" />
+    </label>
+  );
 }
 
 export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged, onAccessChanged }: {
@@ -134,8 +144,9 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
     setActionError('');
     try {
       const { item, action } = editor;
+      const editingTask = action === 'assign' || action === 'edit';
       let dueAt: string | undefined;
-      if (action !== 'complete' && deadlineInput && (deadlineChanged || deadlineOccurrence)) {
+      if (editingTask && deadlineInput && (deadlineChanged || deadlineOccurrence)) {
         const options = getPunishmentDeadlineOptions(deadlineInput, item.member_timezone);
         if (!options) throw new Error("Choose a date and time that exists in the member's timezone.");
         if (deadlineOccurrence) {
@@ -158,7 +169,8 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
         body: JSON.stringify({
           action,
           punishment_id: item.id,
-          ...(action !== 'complete' && { title: fields.get('title'), instructions: fields.get('instructions'), due_at: dueAt }),
+          ...(action === 'pardon' && { reason: fields.get('reason') }),
+          ...(editingTask && { title: fields.get('title'), instructions: fields.get('instructions'), due_at: dueAt }),
         }),
       });
       const data = await response.json();
@@ -200,7 +212,7 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
       {result && !queueFailure && (
         <p tabIndex={-1} ref={resultRef} role="status" className="rounded-xl border border-status-sage/40 bg-status-sage/10 p-3 text-sm [overflow-wrap:anywhere]">
           <ModerationMemberName name={result.item.member_name} handle={memberHandles.get(result.item.member_id)} />
-          {' · '}{result.item.title} · {punishmentStatus[result.item.status]} · {result.open_count} open
+          {' · '}Punishment #{result.item.threshold_number}{result.item.title && ` · ${result.item.title}`} · {punishmentStatus[result.item.status]} · {result.open_count} open
         </p>
       )}
       {actionError && !editor && <p role="alert" className="text-sm text-status-coral">{actionError}</p>}
@@ -223,7 +235,12 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
                     {item.member_id === actorId && <p className="text-sm text-status-amber">Your punishment</p>}
                     {editor?.item.id === item.id ? (
                       <form key={editor.action} className="space-y-3 pt-2" onSubmit={save}>
-                        {editor.action === 'complete' ? (
+                        {editor.action === 'pardon' ? (
+                          <>
+                            <p className="text-sm">Pardon punishment #{item.threshold_number}? This closes the task permanently. Strikes and Metastrike requests stay unchanged.</p>
+                            <PardonReasonField />
+                          </>
+                        ) : editor.action === 'complete' ? (
                           <p className="text-sm">Mark this task complete?</p>
                         ) : (
                           <>
@@ -268,7 +285,7 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
                         {actionError && <p role="alert" className="text-sm text-status-coral">{actionError}</p>}
                         <div className="flex flex-wrap gap-2">
                           <button type="submit" autoFocus={editor.action === 'complete'} disabled={busy} className={buttonStyle}>
-                            {busy ? 'Saving…' : editor.action === 'complete' ? 'Confirm completion' : 'Save task'}
+                            {busy ? 'Saving…' : editor.action === 'complete' ? 'Confirm completion' : editor.action === 'pardon' ? 'Confirm pardon' : 'Save task'}
                           </button>
                           <button type="button" disabled={busy} className={buttonStyle} onClick={() => {
                             returnFocus.current = { id: item.id, action: editor.action };
@@ -276,17 +293,21 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
                           }}>Cancel</button>
                         </div>
                       </form>
-                    ) : status !== 'pending' && (
+                    ) : (
                       <div className="flex flex-wrap gap-2 pt-1">
-                        <button type="button" className={buttonStyle} disabled={busy || !!editor || (status !== 'assigned' && item.metastrike_hold)}
-                          data-task-action={`${item.id}-${status === 'assigned' ? 'edit' : 'assign'}`}
-                          onClick={() => startAction(item, status === 'assigned' ? 'edit' : 'assign')}>
-                          {status === 'assigned' ? 'Edit task' : 'Assign task'}
-                        </button>
+                        {status !== 'pending' && (
+                          <button type="button" className={buttonStyle} disabled={busy || !!editor || (status !== 'assigned' && item.metastrike_hold)}
+                            data-task-action={`${item.id}-${status === 'assigned' ? 'edit' : 'assign'}`}
+                            onClick={() => startAction(item, status === 'assigned' ? 'edit' : 'assign')}>
+                            {status === 'assigned' ? 'Edit task' : 'Assign task'}
+                          </button>
+                        )}
                         {status === 'assigned' && (
                           <button type="button" className={buttonStyle} disabled={busy || !!editor || item.metastrike_hold}
                             data-task-action={`${item.id}-complete`} onClick={() => startAction(item, 'complete')}>Mark complete</button>
                         )}
+                        <button type="button" className={buttonStyle} disabled={busy || !!editor}
+                          data-task-action={`${item.id}-pardon`} onClick={() => startAction(item, 'pardon')}>Pardon</button>
                       </div>
                     )}
                   </PunishmentDetails>

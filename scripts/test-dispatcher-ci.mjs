@@ -1466,6 +1466,26 @@ try {
   console.log('Verified late approval and concurrent nightly settlement through the reviewed request API.');
 
   sql(readFileSync('supabase/migrations/20261209_privilege_staff_accountability.sql', 'utf8'));
+  sql(readFileSync('supabase/migrations/20261224170000_punishment_pardon.sql', 'utf8'));
+  const pardonMember = raceMember('Pardon Smoke Fox');
+  for (const day of ['11', '12', '13']) {
+    await post('/api/mod', dbModCookie, {
+      ...rosterStrike, cycle_date: '2026-11-' + day, member_id: pardonMember, request_id: randomUUID(),
+    }, 200, origin);
+  }
+  const pardonTask = sql(`SELECT id FROM public.punishments WHERE member_id = '${pardonMember}'`);
+  const pardonSql = `SELECT public.moderate_punishment('${modId}', '${discordAccounts['database-mod']}',
+    '${pardonTask}', 'pardon', p_reason => 'Holiday exception')`;
+  const [firstPardon, retryPardon] = await concurrentSql(pardonSql, pardonSql);
+  assert.deepEqual(firstPardon, retryPardon);
+  assert.equal(firstPardon.item.status, 'pardoned');
+  assert.equal(firstPardon.open_count, 0);
+  assert.equal(sql(`SELECT count(*) FROM public.punishment_actions
+    WHERE punishment_id = '${pardonTask}' AND action = 'pardoned'`), '1');
+  await post(modTasks, dbModCookie, {
+    action: 'pardon', punishment_id: pardonTask, reason: 'Different exception',
+  }, 409, origin);
+
   const phaseMonth = DateTime.utc().setZone('Asia/Kolkata').startOf('month');
   const phaseMember = sql(`INSERT INTO public.members (discord_username, journal_url, bedtime_local, timezone,
       pending_effective_at, pending_bedtime_local, pending_timezone, strike_cycle_month,
