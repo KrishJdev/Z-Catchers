@@ -126,12 +126,9 @@ assert(
   'MemberCard must render "Wake Up Nag" action'
 );
 assert(
-  memberCardContent.includes('handleSendWakeUpNagNotif'),
-  'MemberCard must implement handleSendWakeUpNagNotif'
-);
-assert(
-  memberCardContent.includes("type: 'wake_up'"),
-  'MemberCard must pass type: wake_up to nag-notif API'
+  memberCardContent.includes("handleSendNagNotif('wake_up')") &&
+    memberCardContent.includes('JSON.stringify({ target_member_id: member.id, type })'),
+  'MemberCard must pass type: wake_up through the shared nag handler'
 );
 
 // Verify that for non-viewers (!isViewer), Wake Up (Undo) is NOT displayed
@@ -187,8 +184,8 @@ assert(
   'nag-notif route must check targetState.isPastWakeTime for wake-up reminders'
 );
 assert(
-  nagRouteContent.includes('MANUAL_NAG:WAKE_UP'),
-  'nag-notif route must deduplicate wake-up nags with MANUAL_NAG:WAKE_UP'
+  nagRouteContent.includes('MANUAL_NAG:${helperKey}') && !nagRouteContent.includes('MANUAL_NAG:WAKE_UP'),
+  'nag-notif route must use its shared claim key for wake-up nags'
 );
 assert(
   nagRouteContent.includes('Rise and Shine'),
@@ -201,9 +198,9 @@ assert(
 console.log('✅ PASSED: nag-notif route fully supports wake-up nags with time validation and anti-spam.');
 
 // -------------------------------------------------------------
-// 4. 15-Minute Cooldown & In-Button Countdown Verification
+// 4. Five-minute cooldown and in-button countdown
 // -------------------------------------------------------------
-console.log('\n--- 4. 15-Minute Cooldown & In-Button Countdown Verification ---');
+console.log('\n--- 4. Five-minute cooldown and in-button countdown ---');
 
 // Server-side cooldown validation
 assert(
@@ -216,7 +213,7 @@ assert(
 );
 assert(
   nagRouteContent.includes('status: 429'),
-  'nag-notif route must return HTTP 429 when sender is within the 15-minute cooldown window'
+  'nag-notif route must return HTTP 429 when sender is within the five-minute cooldown window'
 );
 
 // Client-side button countdown validation in MemberCard
@@ -233,9 +230,11 @@ assert(
   'MemberCard must show live countdown directly inside the nag button itself'
 );
 assert(
-  memberCardContent.includes('nag_cooldown_'),
-  'MemberCard must persist cooldown timestamp in localStorage across reloads'
+  memberCardContent.includes('nag_cooldown_v2_') &&
+    memberCardContent.includes('startNagCooldown(data.cooldownSeconds);') &&
+    memberCardContent.match(/disabled=\{isSendingNagNotif \|\| nagCooldownSeconds > 0\}/g)?.length === 3,
+  'Both bedtime actions and wake-up must use the same versioned timer and apply exact server retry seconds'
 );
-console.log('✅ PASSED: 15-minute cooldown is strictly enforced and displayed dynamically inside the button.');
+console.log('✅ PASSED: All reminder actions share the five-minute cooldown countdown.');
 
 console.log('\n🎉 ALL WAKE-UP NAG & AWAKE STATUS TESTS PASSED SUCCESSFULLY! ☀️⏰🦊\n');

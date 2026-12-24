@@ -8,6 +8,24 @@
   --safe-area-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+.roster-content {
+  padding-bottom: calc(var(--roster-footer-height, 4rem + var(--safe-area-bottom)) + 1rem);
+}
+
+.roster-footer {
+  padding-bottom: var(--safe-area-bottom);
+}
+
+@screen md {
+  .roster-content {
+    padding-bottom: 1.5rem;
+  }
+
+  .roster-footer {
+    padding-bottom: 0;
+  }
+}
+
 html,
 body {
   min-height: 100dvh;
@@ -45,6 +63,19 @@ nav {
   select,
   textarea {
     font-size: 16px !important;
+  }
+
+  button:not(:disabled),
+  a[href],
+  summary,
+  select,
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
   }
 }
 

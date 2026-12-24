@@ -1,5 +1,6 @@
 import webpush from 'web-push';
 import type { DateTime } from 'luxon';
+import type { PushAction } from '@/lib/pushActions';
 import { supabaseAdmin } from '@/lib/db';
 
 export function pushTtlBefore(deadline: DateTime, now: DateTime, maxSeconds: number): number {
@@ -22,6 +23,7 @@ export interface PushPayload {
   icon?: string;
   badge?: string;
   tag?: string;
+  actions?: PushAction[];
 }
 
 export interface PushSubscriptionKeys {

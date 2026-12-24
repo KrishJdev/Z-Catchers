@@ -1,13 +1,12 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin, Member, updateMemberSafe } from '@/lib/db';
 import {
-  createSessionToken,
-  setSessionCookie,
+  startDiscordSession,
   createClaimToken,
-  hasDatabaseModeratorRole,
   getAppBaseUrl,
 } from '@/lib/auth';
 import { DateTime } from 'luxon';
+import { DISCORD_ID_PATTERN, getCommunityAdmission, verifyCommunityGuild } from '@/lib/communityAdmission';
 
 /**
  * Computes a user's Discord avatar URL with fallback to default Discord avatars.
@@ -41,7 +40,7 @@ function computeDiscordAvatarUrl(
  * 2. Exchanges authorization code for access token.
  * 3. Fetches user profile from Discord API v10 (@me).
  * 4. Resolves moderator privileges and matches/links Supabase member profile.
- * 5. Issues 90-day persistent session cookie or redirects to onboarding claim step.
+ * 5. Issues a revocable session cookie or redirects to onboarding claim step.
  *
  * @param request - Incoming HTTP request with query parameters code & state
  * @returns NextResponse redirecting to dashboard or claim page
@@ -115,8 +114,7 @@ export async function GET(request: Request) {
     });
 
     if (!tokenResponse.ok) {
-      const errText = await tokenResponse.text();
-      console.error('[Discord OAuth] Token exchange failed:', tokenResponse.status, errText);
+      console.error('[Discord OAuth] Token exchange failed:', tokenResponse.status);
       return NextResponse.redirect(
         `${baseUrl}/join?error=${encodeURIComponent('Failed to exchange authorization token with Discord.')}`,
         { status: 302 }
@@ -125,6 +123,7 @@ export async function GET(request: Request) {
 
     const tokenData = await tokenResponse.json();
     const accessToken = tokenData.access_token;
+    if (typeof accessToken !== 'string' || !accessToken) throw new Error('Discord did not issue a sign-in token.');
 
     // 2. Fetch authenticated Discord user profile (@me)
     const userResponse = await fetch('https://discord.com/api/v10/users/@me', {
@@ -142,6 +141,9 @@ export async function GET(request: Request) {
 
     const discordUser = await userResponse.json();
     const discordId: string = discordUser.id;
+    if (typeof discordId !== 'string' || !DISCORD_ID_PATTERN.test(discordId)) {
+      throw new Error('Discord did not return a verified user ID.');
+    }
     const discordUsername: string = discordUser.global_name || discordUser.username;
     const discordHandle: string = discordUser.username
       ? (discordUser.username.startsWith('@') ? discordUser.username : `@${discordUser.username}`)
@@ -164,30 +166,28 @@ export async function GET(request: Request) {
       return NextResponse.redirect(`${baseUrl}/join?error=${encodeURIComponent('Your Discord profile is inactive. Contact a moderator.')}`, { status: 302 });
     }
 
+    const admission = await getCommunityAdmission(discordId);
+    if (admission.blocked) throw new Error('This Discord account is blocked. Contact the Owner.');
+    const alreadyAdmitted = admission.approved || (existingMemberData && admission.existing);
+    const verifiedGuildId = alreadyAdmitted ? null : await verifyCommunityGuild(accessToken, discordId);
+    if (!alreadyAdmitted && !verifiedGuildId) {
+      throw new Error('Join the community Discord server or contact the Owner for access.');
+    }
+
     if (existingMemberData) {
       // Returning Discord Member: update Discord handle and avatar
       const member = existingMemberData as Member;
-      const isModerator = hasDatabaseModeratorRole(member.role);
 
       await updateMemberSafe(member.id, {
         discord_username: member.discord_username || discordUsername,
         discord_handle: discordHandle || member.discord_handle,
+        verified_discord_handle: discordHandle,
         avatar_url: avatarUrl,
         updated_at: DateTime.utc().toISO() as string,
       });
 
-      // Issue 90-day persistent session token
-      const sessionToken = createSessionToken(
-        {
-          memberId: member.id,
-          discordId,
-          isModerator,
-        },
-        90
-      );
-
-      const response = NextResponse.redirect(`${baseUrl}/`, { status: 302 });
-      setSessionCookie(response, sessionToken);
+      const response = NextResponse.redirect(baseUrl + '/', { status: 302 });
+      await startDiscordSession(response, member, Boolean(verifiedGuildId));
 
       // Clear CSRF state cookie
       response.cookies.set({
@@ -200,7 +200,7 @@ export async function GET(request: Request) {
       return response;
     }
 
-    // Create signed claim token (valid for 60 minutes)
+    // A short-lived, signed proof carries the guild check through the onboarding form.
     const claimToken = createClaimToken(
       {
         discordId,
@@ -208,15 +208,16 @@ export async function GET(request: Request) {
         discordHandle,
         avatarUrl,
         isModerator: false,
+        verifiedGuildId,
       },
-      60
+      10
     );
 
     // Redirect user to /join to create their Discord-linked profile
-    const claimUrl = `${baseUrl}/join?claim_token=${encodeURIComponent(claimToken)}`;
+    const claimUrl = `${baseUrl}/join?claim=1`;
     const response = NextResponse.redirect(claimUrl, { status: 302 });
 
-    // Store claim token in cookie as backup
+    // Keep the claim proof in the HttpOnly cookie.
     response.cookies.set({
       name: 'zcatchers_claim_token',
       value: claimToken,
@@ -224,7 +225,7 @@ export async function GET(request: Request) {
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/',
-      maxAge: 60 * 60, // 1 hour
+      maxAge: 60 * 10,
     });
 
     // Clear CSRF state cookie
@@ -235,6 +236,7 @@ export async function GET(request: Request) {
       path: '/',
     });
 
+    response.headers.set('Cache-Control', 'private, no-store');
     return response;
   } catch (err: unknown) {
     console.error('[Discord OAuth Callback Error]:', err);

@@ -11,7 +11,7 @@ import { PUNISHMENT_ROLLOUT_CLOSED, PUNISHMENT_SERVICE_UNAVAILABLE,
 import { computeMemberState, getPunishmentDeadlineOptions, getPunishmentDeadlineState,
   punishmentDeadlineInputValue } from '../src/lib/sleepEngine.ts';
 import { withoutMetastrikeReasons } from '../src/lib/rosterPrivacy.ts';
-import { fetchMetastrikes, metastrikeDate, metastrikeQuotaLabel, metastrikeReasonError } from '../src/lib/metastrikeScreens.ts';
+import { fetchMetastrikes, metastrikeAvailability, metastrikeOutcome, metastrikeDate, metastrikeQuotaLabel, metastrikeReasonError } from '../src/lib/metastrikeScreens.ts';
 
 const render = (component, props) => renderToStaticMarkup(createElement(component, props));
 const member = {
@@ -38,7 +38,7 @@ for (const role of ['member', 'moderator']) {
   });
   assert.match(header, /Mod Panel/);
   assert.match(header, /aria-label="Notification settings\. Push notifications on for this device"/);
-  assert.match(header, /aria-label="Open profile"/);
+  assert.match(header, /aria-label="Open account settings"/);
   assert.match(header, /role="status"[^>]*>.*Sleep Shield active<\/span>/);
 }
 
@@ -49,9 +49,9 @@ const card = (currentMemberId, count) => render(MemberCard, {
   state,
   onOpenPunishments: () => {},
 });
-assert.match(card(member.id, 0), /View punishments, 0 open/);
-assert.doesNotMatch(card(member.id, null), /View punishments/);
-assert.doesNotMatch(card('other', 2), /View punishments/);
+assert.doesNotMatch(card(member.id, 0), /Punishments/);
+assert.doesNotMatch(card(member.id, null), /Punishments/);
+assert.doesNotMatch(card('other', 2), /Punishments/);
 
 for (const [status, label] of [
   ['pending', 'Pending'], ['awaiting_assignment', 'Awaiting assignment'],
@@ -69,6 +69,12 @@ for (const [status, label] of [
   if (status === 'assigned') assert.match(row, /Wind down.*&lt;two lines&gt;/);
   if (status === 'completed') assert.match(row, /2026-12-01T10:00:00Z/);
 }
+const queueTask = { status: 'awaiting_assignment', earned_cycle_date: '2026-11-30' };
+const queueRow = (memberHandle) => render(PunishmentDetails, { item: queueTask, memberName: 'Fox', memberHandle });
+assert.match(queueRow('@night_fox'), /Fox <span[^>]*>@night_fox<\/span>/);
+assert.match(queueRow('sleepy_fox'), /Fox <span[^>]*>@sleepy_fox<\/span>/);
+assert.match(queueRow(null), />Fox<\/span><\/p>/);
+assert.doesNotMatch(render(PunishmentDetails, { item: queueTask }), /@night_fox|>Fox</);
 const optionsAt = (input, zone, now) => getPunishmentDeadlineOptions(input, zone, DateTime.fromISO(now));
 for (const zone of ['Asia/Kolkata', 'GMT+05:30']) {
   assert.deepEqual(optionsAt('2026-12-05T23:30', zone, '2026-12-01T00:00Z'), {
@@ -122,6 +128,14 @@ for (const [status, action] of [['pending', 'Assignment'], ['assigned', 'Complet
   assert.match(render(PunishmentDetails, { item }), /Saved work.*Keep it/);
   assert.doesNotMatch(render(PunishmentDetails, { item: { ...item, metastrike_hold: false } }), /on hold/);
 }
+
+const requestWindow = { submissions_open: true, choices: [{ cycle_date: '2026-12-02', unavailable_reason: 'quota_full' }] };
+assert.equal(metastrikeAvailability(requestWindow, '2026-12-02'), 'Monthly limit reached');
+assert.equal(metastrikeAvailability(requestWindow, '2026-11-01'), 'Outside the request window');
+assert.equal(metastrikeOutcome({ status: 'checking' }), 'Approved · Checking this night');
+assert.equal(metastrikeOutcome({ status: 'approved', excused_strike: true }), 'Approved · Strike excused');
+assert.equal(metastrikeOutcome({ status: 'approved', excused_strike: false }), 'Approved · Night protected');
+assert.equal(metastrikeOutcome({ status: 'closed', decision_reason: 'This cycle has no strike to excuse.' }), 'No strike · Pass returned');
 
 assert.ok(metastrikeReasonError('  \t  '));
 assert.ok(metastrikeReasonError('🦊'.repeat(501)));

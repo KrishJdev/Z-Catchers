@@ -74,13 +74,38 @@ try {
   assert.equal(await complete(), true);
   assert.equal(await complete(), false);
   assert.equal((await db.query("select id from public.notification_logs where member_id=$1 and notification_type='BEDTIME_HIT'", [member.id])).rows.length, 1);
-  const claim = async at => (await db.query(
-    "select claim_manual_nag($1,'MANUAL_NAG:OVERDUE:anon_target','2026-11-19',$2) as remaining",
-    [member.id, at])).rows[0].remaining;
-  assert.equal(await claim('2026-11-19T23:00Z'), 0);
-  assert.equal(await claim('2026-11-19T23:00Z'), 900);
-  assert.equal(await claim('2026-11-19T23:14:59Z'), 1);
-  assert.equal(await claim('2026-11-19T23:15Z'), 0);
+  const claim = async (at, type = 'MANUAL_NAG:user_sender', cycle = '2026-11-19', recipient = member.id) => (await db.query(
+    'select public.claim_manual_nag($1,$2,$3,$4) as remaining',
+    [recipient, type, cycle, at])).rows[0].remaining;
+  const legacyWindDown = 'MANUAL_NAG:WIND_DOWN:user_sender';
+  const legacyOverdue = 'MANUAL_NAG:OVERDUE:user_sender';
+  const legacyWake = 'MANUAL_NAG:WAKE_UP:user_sender';
+  assert.equal(await claim('2026-11-19T22:55Z', legacyWindDown), 0);
+  assert.equal(await claim('2026-11-19T22:58Z', legacyOverdue), 0);
+  assert.equal(await claim('2026-11-19T22:59Z', legacyWake), 0);
+  assert.equal(await claim('2026-11-19T23:00Z', legacyWake), 840);
+  await db.exec('reset role');
+  const nagMigration = readFileSync('supabase/migrations/20261206_manual_nag_cooldown.sql', 'utf8');
+  assert.ok(schema.includes(nagMigration.slice(nagMigration.indexOf('CREATE OR REPLACE'), nagMigration.indexOf('\n\nCOMMIT;'))));
+  await db.exec(nagMigration);
+  await db.exec(nagMigration);
+  await db.exec('set role service_role');
+  assert.equal(await claim('2026-11-19T23:03:59.999Z'), 1);
+  assert.equal(await claim('2026-11-19T23:04:00Z'), 0);
+  assert.equal(await claim('2026-11-19T23:04:00Z', legacyOverdue), 300);
+  assert.equal(await claim('2026-11-19T23:04:00Z', 'MANUAL_NAG:user_other'), 0);
+  assert.equal(await claim('2026-11-19T23:04:00Z', 'MANUAL_NAG:user_sender', '2026-11-20'), 0);
+  const { rows: [anotherMember] } = await db.query('select id from members where id <> $1 limit 1', [member.id]);
+  assert.equal(await claim('2026-11-19T23:04:00Z', 'MANUAL_NAG:user_sender', '2026-11-19', anotherMember.id), 0);
+  assert.equal(await claim('2026-11-19T23:09:00Z', legacyOverdue), 0);
+  assert.equal(await claim('2026-11-19T23:09:01Z'), 299);
+  await db.exec('reset role');
+  const { rows: released } = await db.query(
+    'delete from public.notification_logs where member_id=$1 and notification_type=$2 and local_date=$3 and dispatched_at=$4 returning notification_type',
+    [member.id, legacyOverdue, '2026-11-19', '2026-11-19T23:09:00Z']);
+  assert.equal(released.length, 1);
+  await db.exec('set role service_role');
+  assert.equal(await claim('2026-11-19T23:09:01Z'), 0);
   const apply = async (cycle, previous, type) => {
     const { rows: [row] } = await db.query(
       "select apply_nightly_strike($1,$2,'2026-11',$3,$4,'test','2026-11-19 00:10Z','2026-11-01 00:00Z') as result",
@@ -128,6 +153,9 @@ try {
   await assert.rejects(apply('2026-11-21', null, 'strike'), /permission denied/);
   await assert.rejects(renew(), /permission denied/);
   await assert.rejects(complete(), /permission denied/);
+  await assert.rejects(claim('2026-11-19T23:10Z'), /permission denied/);
+  await db.exec('reset role; set role authenticated');
+  await assert.rejects(claim('2026-11-19T23:10Z'), /permission denied/);
   await db.exec(`reset role;
     create schema vault; create table vault.decrypted_secrets(name text, decrypted_secret text);
     create schema cron; create table cron.jobs(name text primary key, schedule text, command text);

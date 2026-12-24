@@ -5,7 +5,7 @@ import { PGlite } from '@electric-sql/pglite';
 
 process.env.NODE_ENV = 'test';
 process.env.SESSION_SECRET = 'phase-one-rotation-fixture';
-const { createSessionToken } = await import('../src/lib/auth.ts');
+const { createFixtureSession } = await import('./fixtures/member-session.mjs');
 const { supabaseAdmin } = await import('../src/lib/db.ts');
 const { POST } = await import('../src/app/api/push/subscribe/route.ts');
 const base = 'https://push.example.test';
@@ -47,6 +47,14 @@ try {
   for (const owner of owners) {
     await db.query('INSERT INTO members (id, discord_id) VALUES ($1, $2)', [owner.id, owner.discordId]);
   }
+  const cutover = readFileSync('supabase/migrations/20261214_privilege_push_rotation_cutover.sql', 'utf8');
+  await db.query(`INSERT INTO push_subscriptions (member_id, endpoint, p256dh_key, auth_key, notify_personal)
+    VALUES ($1, $2, $3, $4, false)`, [owners[0].id, at('legacy'), sub('legacy').keys.p256dh, sub('legacy').keys.auth]);
+  await assert.rejects(db.exec(cutover), /Repair active legacy push bindings/);
+  await db.exec('ROLLBACK');
+  await db.query('UPDATE members SET is_active = false WHERE id = $1', [owners[0].id]);
+  await db.exec(cutover);
+  await db.query('UPDATE members SET is_active = true WHERE id = $1', [owners[0].id]);
   const permissions = await db.query(`
     SELECT has_function_privilege('anon', oid, 'EXECUTE') AS anon,
            has_function_privilege('authenticated', oid, 'EXECUTE') AS authenticated,
@@ -66,7 +74,7 @@ try {
   const post = async (payload, status, owner, code) => {
     const request = new Request('https://zcatchers.test/api/push/subscribe', {
       method: 'POST',
-      headers: owner ? { Cookie: 'zcatchers_session=' + createSessionToken({
+      headers: owner ? { Cookie: 'zcatchers_session=' + createFixtureSession({
         memberId: owner.id, discordId: owner.discordId,
       }) } : {},
       body: JSON.stringify(payload),
@@ -88,7 +96,7 @@ try {
   await post(rotate('device', 'device-next'), 401, null, 'credential_required');
   await post(rotate('device', 'device-next', secondCredential), 409, null, 'stale_endpoint');
   await post(rotate('device', 'other', credential), 409, null, 'endpoint_conflict');
-  await post(enroll('device'), 409, owners[1], 'endpoint_conflict');
+  await post(enroll('device', { rotation_credential: secondCredential }), 409, owners[1], 'endpoint_conflict');
   assert.deepEqual((await db.query('SELECT * FROM push_subscriptions WHERE id = $1', [firstRow.id])).rows[0], firstRow);
 
   const replaced = await post({ ...rotate('device', 'device-next', credential), notify_community: true }, 200);
@@ -112,9 +120,11 @@ try {
   repair.old_endpoint = at('device-next');
   assert.equal((await post(repair, 200, owners[0])).notifyCommunity, false);
 
-  await post(enroll('legacy', { notify_personal: false }), 200, owners[0]);
-  assert.equal((await post(rotate('legacy', 'legacy-next'), 200)).notifyPersonal, false);
-  assert.equal((await post(rotate('legacy', 'legacy-next'), 200)).notifyPersonal, false);
+  await post(enroll('legacy', { notify_personal: false }), 401, owners[0], 'credential_required');
+  await post(rotate('legacy', 'legacy-next'), 401, null, 'credential_required');
+  const noDigest = await db.query('SELECT bind_push_subscription(NULL,NULL,$1,$2,$3,$4,NULL,NULL,NULL,NULL) AS value',
+    [at('legacy-next'), at('legacy'), sub('legacy-next').keys.p256dh, sub('legacy-next').keys.auth]);
+  assert.equal(noDigest.rows[0].value.code, 'credential_required');
   const legacyUpgrade = 'ef'.repeat(32);
   assert.equal((await post(enroll('legacy-next', {
     old_endpoint: at('legacy'), rotation_credential: legacyUpgrade,

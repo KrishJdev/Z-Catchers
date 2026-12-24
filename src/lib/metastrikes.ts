@@ -1,7 +1,13 @@
 import { DateTime } from 'luxon';
 import { getMemberByIdSafe, isSupabaseConfigured, safeDatabaseErrorCode, supabaseAdmin, type Member } from '@/lib/db';
 import { punishmentResponse } from '@/lib/punishments';
-import { checkCooldownPromotion, getNightScheduleDateTime, getSleepCycleDate, toValidLuxonZone } from '@/lib/sleepEngine';
+import {
+  BEDTIME_GRACE_MINUTES,
+  checkCooldownPromotion,
+  getNightScheduleDateTime,
+  getSleepCycleDate,
+  toValidLuxonZone,
+} from '@/lib/sleepEngine';
 
 export const METASTRIKE_MONTH = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -38,7 +44,7 @@ export function metastrikeCycleContext(member: Member, nowUtc: DateTime<true>, e
   const anchor = getSleepCycleDate(scheduledMember, nowUtc, inBed);
   const localAnchor = DateTime.fromISO(anchor, { zone: localTime.zone });
   const cutoffFor = (day: DateTime) => day.isValid
-    ? getNightScheduleDateTime(activeMember, day).bedtimeDateTime.plus({ minutes: 10 }).toUTC().toISO()
+    ? getNightScheduleDateTime(activeMember, day).bedtimeDateTime.plus({ minutes: BEDTIME_GRACE_MINUTES }).toUTC().toISO()
     : null;
   const choices = Array.from({ length: 7 }, (_, index) => localAnchor.plus({ days: index - 3 }));
 

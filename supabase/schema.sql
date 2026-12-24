@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS members (
 ALTER TABLE members ADD COLUMN IF NOT EXISTS discord_id TEXT;
 ALTER TABLE members ADD COLUMN IF NOT EXISTS is_moderator BOOLEAN DEFAULT FALSE;
 ALTER TABLE members ADD COLUMN IF NOT EXISTS onboarding_completed BOOLEAN DEFAULT FALSE;
+
 ALTER TABLE members ALTER COLUMN passcode_hash DROP NOT NULL;
 
 DO $$
@@ -453,18 +454,37 @@ CREATE OR REPLACE FUNCTION public.claim_manual_nag(
   p_member_id uuid, p_type text, p_cycle date, p_now timestamptz
 ) RETURNS integer LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
 DECLARE
+  sender_key text := substring(p_type from '^MANUAL_NAG:(?:(?:WIND_DOWN|OVERDUE|WAKE_UP):)?(user_[^:]+)$');
   previous_at timestamptz;
+  cooldown constant interval := interval '5 minutes';
 BEGIN
+  IF sender_key IS NULL THEN
+    RAISE EXCEPTION 'Invalid manual nag claim type' USING ERRCODE = '22023';
+  END IF;
+
+  -- Serialize the shared claim even when an older app instance still supplies a stage key.
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended(p_member_id::text || ':' || (p_cycle - DATE '2000-01-01')::text || ':' || sender_key, 0)
+  );
+
+  SELECT max(dispatched_at) INTO previous_at FROM public.notification_logs
+    WHERE member_id = p_member_id AND local_date = p_cycle
+      AND notification_type IN (
+        'MANUAL_NAG:' || sender_key,
+        'MANUAL_NAG:WIND_DOWN:' || sender_key,
+        'MANUAL_NAG:OVERDUE:' || sender_key,
+        'MANUAL_NAG:WAKE_UP:' || sender_key
+      );
+  IF previous_at > p_now - cooldown THEN
+    RETURN ceil(extract(epoch FROM previous_at + cooldown - p_now))::integer;
+  END IF;
+
+  -- Write the caller's key so its timestamp-guarded failed-send cleanup can release it.
   INSERT INTO public.notification_logs(member_id, notification_type, local_date, dispatched_at)
     VALUES (p_member_id, p_type, p_cycle, p_now)
     ON CONFLICT (member_id, notification_type, local_date) DO UPDATE
-    SET dispatched_at = excluded.dispatched_at
-    WHERE notification_logs.dispatched_at <= p_now - interval '15 minutes';
-  IF FOUND THEN RETURN 0; END IF;
-
-  SELECT dispatched_at INTO previous_at FROM public.notification_logs
-    WHERE member_id = p_member_id AND notification_type = p_type AND local_date = p_cycle;
-  RETURN greatest(1, ceil(extract(epoch FROM previous_at + interval '15 minutes' - p_now))::integer);
+    SET dispatched_at = excluded.dispatched_at;
+  RETURN 0;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.claim_manual_nag(uuid,text,date,timestamptz) FROM PUBLIC, anon, authenticated;
@@ -4448,5 +4468,2594 @@ GRANT EXECUTE ON FUNCTION public.moderate_punishment(uuid,text,uuid,text,text,te
   TO service_role;
 
 NOTIFY pgrst, 'reload schema';
+
+COMMIT;
+
+-- Allow Moderators to review Owner Metastrike requests through the existing workflow.
+BEGIN;
+
+CREATE OR REPLACE FUNCTION public.member_metastrikes(
+  p_member_id uuid, p_discord_id text, p_action text, p_id uuid DEFAULT NULL,
+  p_cycle date DEFAULT NULL, p_reason text DEFAULT NULL, p_context jsonb DEFAULT NULL, p_month date DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  rollout public.punishment_rollout;
+  m public.members;
+  item public.metastrike_requests;
+  nightly public.nightly_strike_logs;
+  anchor date := (p_context->>'anchor')::date;
+  now_at timestamptz;
+  window_items jsonb;
+  request_items jsonb;
+  selected_month date;
+  cutoff timestamptz;
+  is_open boolean;
+BEGIN
+  SELECT * INTO STRICT rollout FROM public.punishment_rollout WHERE singleton FOR SHARE;
+  IF p_action = 'list' THEN
+    SELECT * INTO m FROM public.members WHERE id = p_member_id AND discord_id = p_discord_id AND is_active FOR SHARE;
+  ELSE
+    SELECT * INTO m FROM public.members WHERE id = p_member_id AND discord_id = p_discord_id AND is_active FOR NO KEY UPDATE;
+  END IF;
+  IF m.id IS NULL THEN RAISE SQLSTATE 'PT403' USING MESSAGE = 'Sign in with the Discord account linked to this profile.'; END IF;
+  now_at := clock_timestamp();
+  is_open := rollout.metastrike_requests_open AND rollout.screens_visible;
+
+  IF p_action = 'withdraw' THEN
+    SELECT * INTO item FROM public.metastrike_requests WHERE member_id = m.id AND id = p_id;
+    IF NOT FOUND THEN RAISE SQLSTATE 'PT404' USING MESSAGE = 'Metastrike request not found.'; END IF;
+    IF item.status = 'pending' THEN
+      UPDATE public.metastrike_requests SET status = 'withdrawn', decided_at = now_at
+        WHERE member_id = m.id AND id = p_id RETURNING * INTO item;
+    ELSIF item.status <> 'withdrawn' THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'This request has already been decided.';
+    END IF;
+    RETURN jsonb_build_object('success', true, 'item', public.metastrike_member_item(item), 'quota', public.metastrike_quota(m, item.charge_month));
+  END IF;
+
+  IF p_action = 'submit' THEN
+    p_reason := public.metastrike_reason(p_reason);
+    IF p_cycle IS NULL OR p_id IS NULL OR p_reason IS NULL OR length(p_reason) > 500 THEN
+      RAISE SQLSTATE 'PT400' USING MESSAGE = 'Choose a sleep-cycle date and enter a reason of 1–500 characters.';
+    END IF;
+    SELECT * INTO item FROM public.metastrike_requests WHERE member_id = m.id AND id = p_id;
+    IF FOUND THEN
+      IF (item.cycle_date, item.reason) IS DISTINCT FROM (p_cycle, p_reason) THEN
+        RAISE SQLSTATE 'PT409' USING MESSAGE = 'This request ID was already used with different details.';
+      END IF;
+      RETURN jsonb_build_object('success', true, 'item', public.metastrike_member_item(item), 'quota', public.metastrike_quota(m, item.charge_month));
+    END IF;
+    IF NOT is_open THEN RAISE SQLSTATE 'PT409' USING MESSAGE = 'Metastrike requests are closed for now.'; END IF;
+    PERFORM public.metastrike_check_cycle_snapshot(m, p_context, now_at);
+    cutoff := (p_context->>'cutoff')::timestamptz;
+    IF anchor IS NULL OR p_cycle NOT BETWEEN anchor - 3 AND anchor + 3 OR cutoff IS NULL THEN
+      RAISE SQLSTATE 'PT400' USING MESSAGE = 'Choose the current sleep cycle or a date up to three cycles away.';
+    END IF;
+    SELECT * INTO nightly FROM public.nightly_strike_logs WHERE target_member_id = m.id AND sleep_cycle_date = p_cycle::text;
+    IF nightly.record_type = 'metastrike' OR EXISTS (SELECT FROM public.metastrike_requests
+      WHERE member_id = m.id AND cycle_date = p_cycle AND status = 'pending') THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'This sleep cycle already has a pass or a pending request.';
+    END IF;
+    IF nightly.record_type IS DISTINCT FROM 'strike' THEN
+      IF p_cycle < anchor THEN RAISE SQLSTATE 'PT409' USING MESSAGE = 'Past cycles require a recorded nightly strike.'; END IF;
+      IF public.metastrike_no_strike(m, p_cycle) OR cutoff < rollout.activated_at
+        OR m.created_at > cutoff - interval '10 minutes' THEN
+        RAISE SQLSTATE 'PT409' USING MESSAGE = 'This sleep cycle has no strike to excuse.';
+      END IF;
+    END IF;
+    selected_month := date_trunc('month', p_cycle::timestamp)::date;
+    IF (public.metastrike_quota(m, selected_month)->>'remaining')::integer < 1 THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'All three Metastrike slots are used or reserved for that month.';
+    END IF;
+    INSERT INTO public.metastrike_requests(member_id, id, cycle_date, timezone, cutoff_at, reason, submitted_at, submitted_source_id)
+    VALUES (m.id, p_id, p_cycle, p_context->>'timezone', cutoff, p_reason, now_at,
+      CASE WHEN nightly.record_type = 'strike' THEN nightly.id END)
+    ON CONFLICT (id) DO NOTHING RETURNING * INTO item;
+    IF NOT FOUND THEN RAISE SQLSTATE 'PT409' USING MESSAGE = 'This request ID is unavailable.'; END IF;
+    RETURN jsonb_build_object('success', true, 'item', public.metastrike_member_item(item), 'quota', public.metastrike_quota(m, selected_month));
+  END IF;
+
+  IF p_action IS DISTINCT FROM 'list' OR p_month IS NULL OR extract(day FROM p_month) <> 1 THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Choose a valid Metastrike action and month.';
+  END IF;
+  PERFORM public.metastrike_check_cycle_snapshot(m, p_context, now_at);
+  SELECT COALESCE(jsonb_agg(public.metastrike_member_item(r) ORDER BY r.submitted_at DESC, r.id), '[]')
+    INTO request_items FROM public.metastrike_requests r WHERE r.member_id = m.id AND r.charge_month = p_month;
+  SELECT jsonb_agg(jsonb_build_object('cycle_date', day.cycle, 'quota', quota.value,
+    'unavailable_reason', CASE
+      WHEN NOT is_open THEN 'submissions_closed'
+      WHEN n.record_type = 'metastrike' THEN 'pass_exists'
+      WHEN r.id IS NOT NULL THEN 'pending_request'
+      WHEN day.cycle < anchor AND n.record_type IS DISTINCT FROM 'strike' THEN 'nightly_strike_required'
+      WHEN n.record_type IS DISTINCT FROM 'strike' AND (public.metastrike_no_strike(m, day.cycle)
+        OR (p_context->'cutoffs'->>day.cycle::text)::timestamptz < rollout.activated_at
+        OR m.created_at > (p_context->'cutoffs'->>day.cycle::text)::timestamptz - interval '10 minutes') THEN 'no_strike'
+      WHEN (quota.value->>'remaining')::integer < 1 THEN 'quota_full' END) ORDER BY day.cycle)
+    INTO window_items FROM generate_series(-3, 3) days(delta)
+    CROSS JOIN LATERAL (SELECT anchor + days.delta AS cycle) day
+    CROSS JOIN LATERAL (SELECT public.metastrike_quota(m, date_trunc('month', day.cycle::timestamp)::date) AS value) quota
+    LEFT JOIN public.nightly_strike_logs n ON n.target_member_id = m.id AND n.sleep_cycle_date = day.cycle::text
+    LEFT JOIN public.metastrike_requests r ON r.member_id = m.id AND r.cycle_date = day.cycle AND r.status = 'pending';
+  RETURN jsonb_build_object('items', request_items, 'choices', window_items, 'submissions_open', is_open,
+    'timezone', p_context->>'timezone', 'current_cycle', anchor, 'quota', public.metastrike_quota(m, p_month));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_review_metastrike(p_actor_role text, p_target_role text)
+RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
+  SELECT (p_actor_role = 'owner' AND p_target_role IN ('member', 'moderator'))
+    OR (p_actor_role = 'moderator' AND p_target_role IN ('member', 'owner'));
+$$;
+
+REVOKE ALL ON FUNCTION public.can_review_metastrike(text,text) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.read_moderation_metastrikes(
+  p_actor_id uuid, p_actor_discord_id text, p_id uuid DEFAULT NULL,
+  p_pending boolean DEFAULT true, p_offset integer DEFAULT 0
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  actor_role text;
+  items jsonb;
+  pending_count integer;
+BEGIN
+  PERFORM FROM public.punishment_rollout WHERE singleton FOR SHARE;
+  actor_role := public.lock_moderation_actor(p_actor_id, p_actor_discord_id, false);
+  IF p_pending IS NULL OR p_offset IS NULL OR p_offset NOT BETWEEN 0 AND 2147483597 THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Invalid Metastrike queue filter.';
+  END IF;
+  IF p_id IS NOT NULL THEN
+    SELECT public.staff_metastrike_item(r, m) INTO items
+    FROM public.metastrike_requests r JOIN public.members m ON m.id = r.member_id
+    WHERE r.id = p_id AND m.id <> p_actor_id
+      AND public.can_review_metastrike(actor_role, m.role);
+    IF items IS NULL THEN RAISE SQLSTATE 'PT404' USING MESSAGE = 'Metastrike request not found.'; END IF;
+    RETURN jsonb_build_object('item', items);
+  END IF;
+  SELECT count(*) INTO pending_count
+    FROM public.metastrike_requests r JOIN public.members m ON m.id = r.member_id
+    WHERE r.status = 'pending' AND m.id <> p_actor_id
+      AND public.can_review_metastrike(actor_role, m.role);
+  SELECT COALESCE(jsonb_agg(public.staff_metastrike_item(page.item, page.member)
+    ORDER BY page.pending_at, page.decision_at DESC, page.id), '[]')
+  INTO items FROM (
+    SELECT r AS item, m AS member, CASE WHEN p_pending THEN r.submitted_at END AS pending_at,
+      r.decided_at AS decision_at, r.id
+    FROM public.metastrike_requests r JOIN public.members m ON m.id = r.member_id
+    WHERE (r.status = 'pending') = p_pending AND m.id <> p_actor_id
+      AND public.can_review_metastrike(actor_role, m.role)
+    ORDER BY pending_at, decision_at DESC, r.id LIMIT 51 OFFSET p_offset
+  ) page;
+  RETURN jsonb_build_object('items', CASE WHEN jsonb_array_length(items) > 50 THEN items - 50 ELSE items END,
+    'pending_count', pending_count, 'next_offset', CASE WHEN jsonb_array_length(items) > 50 THEN p_offset + 50 END);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.decide_metastrike(
+  p_actor_id uuid, p_actor_discord_id text, p_id uuid, p_action text,
+  p_source_id uuid DEFAULT NULL, p_reason text DEFAULT NULL, p_context jsonb DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  actor_role text;
+  m public.members;
+  item public.metastrike_requests;
+  nightly public.nightly_strike_logs;
+  live_source uuid;
+  pass_id uuid;
+  now_at timestamptz;
+  next_status text := 'approved';
+  explanation text;
+  quota jsonb;
+  projection jsonb;
+BEGIN
+  PERFORM FROM public.punishment_rollout WHERE singleton FOR SHARE;
+  SELECT * INTO item FROM public.metastrike_requests WHERE id = p_id;
+  -- Lock the protected Owner row first, matching Owner actions on Moderator profiles.
+  SELECT * INTO m FROM public.members
+    WHERE id = item.member_id AND id <> p_actor_id AND role = 'owner' FOR NO KEY UPDATE;
+  actor_role := public.lock_moderation_actor(p_actor_id, p_actor_discord_id, false);
+  IF item.id IS NULL THEN RAISE SQLSTATE 'PT404' USING MESSAGE = 'Metastrike request not found.'; END IF;
+  IF item.member_id = p_actor_id THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'Use self-service for your own profile.';
+  END IF;
+  IF m.id IS NULL THEN
+    SELECT * INTO m FROM public.members WHERE id = item.member_id FOR NO KEY UPDATE;
+    IF NOT FOUND THEN RAISE SQLSTATE 'PT404' USING MESSAGE = 'Member not found.'; END IF;
+  END IF;
+  IF NOT public.can_review_metastrike(actor_role, m.role) THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'You cannot manage this profile.';
+  END IF;
+  SELECT * INTO STRICT item FROM public.metastrike_requests WHERE id = p_id;
+  now_at := clock_timestamp();
+  p_reason := public.metastrike_reason(p_reason);
+  IF p_action IS NULL OR p_action NOT IN ('approve', 'decline')
+    OR (p_action = 'decline' AND (p_reason IS NULL OR length(p_reason) > 500))
+    OR (p_action = 'approve' AND p_reason IS NOT NULL) THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Declines require an explanation of 1–500 characters.';
+  END IF;
+  IF item.status <> 'pending' THEN
+    IF item.reviewer_id = p_actor_id AND (
+      (p_action = 'approve' AND item.status IN ('approved', 'closed') AND item.reviewed_source_id IS NOT DISTINCT FROM p_source_id)
+      OR (p_action = 'decline' AND item.status = 'declined' AND item.decision_reason = p_reason)) THEN
+      RETURN jsonb_build_object('success', true, 'item', public.staff_metastrike_item(item, m),
+        'projection', CASE WHEN item.status = 'approved' THEN jsonb_build_object(
+          'strikesUsed', m.strikes_used, 'metastrikesUsed', m.metastrikes_used, 'month', m.strike_cycle_month) END);
+    END IF;
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'This request has already been decided.';
+  END IF;
+
+  IF p_action = 'decline' THEN
+    next_status := 'declined';
+    explanation := p_reason;
+  ELSE
+    SELECT * INTO nightly FROM public.nightly_strike_logs
+      WHERE target_member_id = m.id AND sleep_cycle_date = item.cycle_date::text;
+    live_source := CASE WHEN nightly.record_type = 'strike' THEN nightly.id END;
+    IF live_source IS DISTINCT FROM p_source_id
+      OR (live_source IS NOT NULL AND item.submitted_source_id IS NOT NULL AND live_source <> item.submitted_source_id) THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'The nightly strike source changed. Refresh before deciding.';
+    END IF;
+    IF NOT m.is_active THEN
+      next_status := 'closed';
+      explanation := 'This profile is inactive.';
+    ELSIF nightly.record_type = 'metastrike' THEN
+      next_status := 'closed';
+      explanation := 'This cycle already has a Metastrike.';
+    ELSIF live_source IS NULL THEN
+      IF public.metastrike_no_strike(m, item.cycle_date) THEN
+        next_status := 'closed';
+        explanation := 'This cycle has no strike to excuse.';
+      ELSE
+        PERFORM public.metastrike_check_cycle_snapshot(m, p_context, now_at);
+        IF (p_context->>'cutoff') IS NULL OR (p_context->>'anchor') IS NULL
+          OR item.cycle_date < (p_context->>'anchor')::date
+          OR now_at >= least(item.cutoff_at, (p_context->>'cutoff')::timestamptz) THEN
+          RAISE SQLSTATE 'PT409' USING MESSAGE = 'The dispatcher has not confirmed this cycle yet. The request is still pending.';
+        END IF;
+      END IF;
+    END IF;
+  END IF;
+
+  IF next_status = 'approved' THEN
+    PERFORM public.ensure_strike_pass_month(m, item.charge_month);
+    quota := public.metastrike_quota(m, item.charge_month);
+    IF (quota->>'used')::integer >= 3 OR (quota->>'used')::integer + (quota->>'reserved')::integer > 3 THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'This month no longer has an available Metastrike slot.';
+    END IF;
+    pass_id := COALESCE(nightly.id, gen_random_uuid());
+  END IF;
+
+  UPDATE public.metastrike_requests SET status = next_status, decided_at = now_at, reviewer_id = p_actor_id,
+    decision_reason = explanation, reviewed_source_id = live_source, pass_source_id = pass_id
+    WHERE member_id = item.member_id AND id = item.id AND status = 'pending' RETURNING * INTO STRICT item;
+
+  IF next_status = 'approved' THEN
+    UPDATE public.strike_pass_months SET used = used + 1 WHERE member_id = m.id AND month_start = item.charge_month;
+    -- The shared roster still reads nightly reasons. Keep the private request reason in the request record.
+    INSERT INTO public.nightly_strike_logs(id, target_member_id, sleep_cycle_date, record_type, reason,
+      created_at, updated_at, pass_used_on, pass_charged_month)
+    VALUES (pass_id, m.id, item.cycle_date::text, 'metastrike', 'Approved Metastrike',
+      now_at, now_at, item.cycle_date, item.charge_month)
+    ON CONFLICT (target_member_id, sleep_cycle_date) DO UPDATE SET record_type = 'metastrike',
+      reason = excluded.reason, updated_at = excluded.updated_at, voter_ids = '[]'::jsonb,
+      replacement_until = NULL, pass_used_on = excluded.pass_used_on, pass_charged_month = excluded.pass_charged_month;
+    PERFORM public.reconcile_punishments(m, item.charge_month, now_at, p_actor_id::text);
+    projection := public.project_member_strikes(m, public.punishment_progress_month(m, now_at));
+  END IF;
+  RETURN jsonb_build_object('success', true, 'item', public.staff_metastrike_item(item, m), 'projection', projection);
+END;
+$$;
+
+COMMIT;
+
+-- Record the moderator decision independently of the dispatcher's nightly outcome.
+BEGIN;
+
+ALTER TABLE public.metastrike_requests DROP CONSTRAINT IF EXISTS metastrike_requests_status_check;
+ALTER TABLE public.metastrike_requests ADD CONSTRAINT metastrike_requests_status_check
+  CHECK (status IN ('pending', 'checking', 'approved', 'declined', 'withdrawn', 'closed'));
+ALTER TABLE public.metastrike_requests ADD COLUMN IF NOT EXISTS settled_at timestamptz;
+
+DROP INDEX IF EXISTS public.idx_metastrike_pending_cycle;
+CREATE UNIQUE INDEX idx_metastrike_pending_cycle ON public.metastrike_requests(member_id, cycle_date)
+  WHERE status IN ('pending', 'checking');
+
+CREATE OR REPLACE FUNCTION public.metastrike_quota(m public.members, p_month date)
+RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT jsonb_build_object('month', to_char(p_month, 'YYYY-MM'), 'used', balance.used,
+    'reserved', pending.total, 'remaining', greatest(0, 3 - balance.used - pending.total))
+  FROM (SELECT COALESCE((SELECT used FROM public.strike_pass_months
+      WHERE member_id = m.id AND month_start = p_month), public.legacy_strike_passes(m, p_month)) AS used) balance
+  CROSS JOIN (SELECT count(*) AS total FROM public.metastrike_requests
+    WHERE member_id = m.id AND charge_month = p_month AND status IN ('pending', 'checking')) pending;
+$$;
+
+CREATE OR REPLACE FUNCTION public.metastrike_member_item(item public.metastrike_requests)
+RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT jsonb_build_object('excused_strike', item.reviewed_source_id IS NOT NULL) || to_jsonb(item) - ARRAY['member_id', 'reviewer_id', 'reviewed_source_id', 'submitted_source_id', 'pass_source_id'];
+$$;
+
+CREATE OR REPLACE FUNCTION public.staff_metastrike_item(item public.metastrike_requests, m public.members)
+RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT to_jsonb(item) || jsonb_build_object('excused_strike', item.reviewed_source_id IS NOT NULL, 'member_name', m.discord_username, 'member_active', m.is_active,
+    'nightly_type', n.record_type, 'strike_source_id', CASE WHEN n.record_type = 'strike' THEN n.id END,
+    'no_strike_confirmed', public.metastrike_no_strike(m, item.cycle_date),
+    'quota', public.metastrike_quota(m, item.charge_month))
+  FROM (SELECT 1) seed LEFT JOIN public.nightly_strike_logs n
+    ON n.target_member_id = m.id AND n.sleep_cycle_date = item.cycle_date::text;
+$$;
+
+CREATE OR REPLACE FUNCTION public.metastrike_task_held(
+  task public.punishments, m public.members, now_at timestamptz, include_submission_window boolean
+) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  WITH local_day AS (
+    SELECT (now_at AT TIME ZONE public.strike_member_zone(CASE WHEN m.pending_effective_at <= now_at
+      THEN COALESCE(NULLIF(m.pending_timezone, ''), m.timezone) ELSE m.timezone END))::date AS value
+  ), sources AS (
+    SELECT s.*, EXISTS (SELECT FROM public.metastrike_requests r
+      WHERE r.member_id = m.id AND r.cycle_date = s.cycle_date AND r.status IN ('pending', 'checking')
+        AND (r.submitted_source_id IS NULL OR r.submitted_source_id = s.source_id)) AS has_request
+    FROM public.verified_monthly_strikes(m, task.earned_month) s
+  )
+  SELECT count(*) >= task.threshold_number * 3
+    AND count(*) - count(*) FILTER (WHERE source_type = 'nightly' AND has_request)
+      - least((public.metastrike_quota(m, task.earned_month)->>'remaining')::integer,
+        count(*) FILTER (WHERE source_type = 'nightly' AND NOT has_request
+          AND include_submission_window AND m.is_active AND m.role <> 'owner'
+          -- The Luxon anchor can still be yesterday around midnight or while a check-in is open.
+          AND cycle_date >= (SELECT value - 4 FROM local_day))) < task.threshold_number * 3
+  FROM sources;
+$$;
+
+CREATE OR REPLACE FUNCTION public.require_reviewed_metastrike()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  reviewed boolean;
+BEGIN
+  IF NEW.record_type = 'metastrike' AND (TG_OP = 'INSERT' OR OLD.record_type <> 'metastrike') THEN
+    SELECT reviewed_metastrikes_required INTO STRICT reviewed FROM public.punishment_rollout WHERE singleton FOR SHARE;
+    IF reviewed AND NOT EXISTS (
+      SELECT FROM public.metastrike_requests r WHERE r.pass_source_id = NEW.id AND r.member_id = NEW.target_member_id
+        AND r.cycle_date::text = NEW.sleep_cycle_date AND r.status = 'approved' AND COALESCE(r.settled_at, r.decided_at) = NEW.updated_at
+        AND r.charge_month = NEW.pass_charged_month AND r.cycle_date = NEW.pass_used_on
+    ) THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'Metastrikes now require a reviewed request.';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.member_metastrikes(
+  p_member_id uuid, p_discord_id text, p_action text, p_id uuid DEFAULT NULL,
+  p_cycle date DEFAULT NULL, p_reason text DEFAULT NULL, p_context jsonb DEFAULT NULL, p_month date DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  rollout public.punishment_rollout;
+  m public.members;
+  item public.metastrike_requests;
+  nightly public.nightly_strike_logs;
+  anchor date := (p_context->>'anchor')::date;
+  now_at timestamptz;
+  window_items jsonb;
+  request_items jsonb;
+  selected_month date;
+  cutoff timestamptz;
+  is_open boolean;
+BEGIN
+  SELECT * INTO STRICT rollout FROM public.punishment_rollout WHERE singleton FOR SHARE;
+  IF p_action = 'list' THEN
+    SELECT * INTO m FROM public.members WHERE id = p_member_id AND discord_id = p_discord_id AND is_active FOR SHARE;
+  ELSE
+    SELECT * INTO m FROM public.members WHERE id = p_member_id AND discord_id = p_discord_id AND is_active FOR NO KEY UPDATE;
+  END IF;
+  IF m.id IS NULL THEN RAISE SQLSTATE 'PT403' USING MESSAGE = 'Sign in with the Discord account linked to this profile.'; END IF;
+  now_at := clock_timestamp();
+  is_open := rollout.metastrike_requests_open AND rollout.screens_visible;
+
+  IF p_action = 'withdraw' THEN
+    SELECT * INTO item FROM public.metastrike_requests WHERE member_id = m.id AND id = p_id;
+    IF NOT FOUND THEN RAISE SQLSTATE 'PT404' USING MESSAGE = 'Metastrike request not found.'; END IF;
+    IF item.status = 'pending' THEN
+      UPDATE public.metastrike_requests SET status = 'withdrawn', decided_at = now_at
+        WHERE member_id = m.id AND id = p_id RETURNING * INTO item;
+    ELSIF item.status <> 'withdrawn' THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'This request has already been decided.';
+    END IF;
+    RETURN jsonb_build_object('success', true, 'item', public.metastrike_member_item(item), 'quota', public.metastrike_quota(m, item.charge_month));
+  END IF;
+
+  IF p_action = 'submit' THEN
+    p_reason := public.metastrike_reason(p_reason);
+    IF p_cycle IS NULL OR p_id IS NULL OR p_reason IS NULL OR length(p_reason) > 500 THEN
+      RAISE SQLSTATE 'PT400' USING MESSAGE = 'Choose a sleep-cycle date and enter a reason of 1–500 characters.';
+    END IF;
+    SELECT * INTO item FROM public.metastrike_requests WHERE member_id = m.id AND id = p_id;
+    IF FOUND THEN
+      IF (item.cycle_date, item.reason) IS DISTINCT FROM (p_cycle, p_reason) THEN
+        RAISE SQLSTATE 'PT409' USING MESSAGE = 'This request ID was already used with different details.';
+      END IF;
+      RETURN jsonb_build_object('success', true, 'item', public.metastrike_member_item(item), 'quota', public.metastrike_quota(m, item.charge_month));
+    END IF;
+    IF NOT is_open THEN RAISE SQLSTATE 'PT409' USING MESSAGE = 'Metastrike requests are closed for now.'; END IF;
+    PERFORM public.metastrike_check_cycle_snapshot(m, p_context, now_at);
+    cutoff := (p_context->>'cutoff')::timestamptz;
+    IF anchor IS NULL OR p_cycle NOT BETWEEN anchor - 3 AND anchor + 3 OR cutoff IS NULL THEN
+      RAISE SQLSTATE 'PT400' USING MESSAGE = 'Choose the current sleep cycle or a date up to three cycles away.';
+    END IF;
+    SELECT * INTO nightly FROM public.nightly_strike_logs WHERE target_member_id = m.id AND sleep_cycle_date = p_cycle::text;
+    IF nightly.record_type = 'metastrike' OR EXISTS (SELECT FROM public.metastrike_requests
+      WHERE member_id = m.id AND cycle_date = p_cycle AND status IN ('pending', 'checking')) THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'This sleep cycle already has a pass or a pending request.';
+    END IF;
+    IF nightly.record_type IS DISTINCT FROM 'strike' THEN
+      IF p_cycle < anchor THEN RAISE SQLSTATE 'PT409' USING MESSAGE = 'Past cycles require a recorded nightly strike.'; END IF;
+      IF public.metastrike_no_strike(m, p_cycle) OR cutoff < rollout.activated_at
+        OR m.created_at > cutoff - interval '10 minutes' THEN
+        RAISE SQLSTATE 'PT409' USING MESSAGE = 'This sleep cycle has no strike to excuse.';
+      END IF;
+    END IF;
+    selected_month := date_trunc('month', p_cycle::timestamp)::date;
+    IF (public.metastrike_quota(m, selected_month)->>'remaining')::integer < 1 THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'All three Metastrike slots are used or reserved for that month.';
+    END IF;
+    INSERT INTO public.metastrike_requests(member_id, id, cycle_date, timezone, cutoff_at, reason, submitted_at, submitted_source_id)
+    VALUES (m.id, p_id, p_cycle, p_context->>'timezone', cutoff, p_reason, now_at,
+      CASE WHEN nightly.record_type = 'strike' THEN nightly.id END)
+    ON CONFLICT (id) DO NOTHING RETURNING * INTO item;
+    IF NOT FOUND THEN RAISE SQLSTATE 'PT409' USING MESSAGE = 'This request ID is unavailable.'; END IF;
+    RETURN jsonb_build_object('success', true, 'item', public.metastrike_member_item(item), 'quota', public.metastrike_quota(m, selected_month));
+  END IF;
+
+  IF p_action IS DISTINCT FROM 'list' OR p_month IS NULL OR extract(day FROM p_month) <> 1 THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Choose a valid Metastrike action and month.';
+  END IF;
+  PERFORM public.metastrike_check_cycle_snapshot(m, p_context, now_at);
+  SELECT COALESCE(jsonb_agg(public.metastrike_member_item(r) ORDER BY r.submitted_at DESC, r.id), '[]')
+    INTO request_items FROM public.metastrike_requests r WHERE r.member_id = m.id AND r.charge_month = p_month;
+  SELECT jsonb_agg(jsonb_build_object('cycle_date', day.cycle, 'quota', quota.value,
+    'unavailable_reason', CASE
+      WHEN NOT is_open THEN 'submissions_closed'
+      WHEN n.record_type = 'metastrike' THEN 'pass_exists'
+      WHEN r.status = 'checking' THEN 'checking'
+      WHEN r.id IS NOT NULL THEN 'pending_request'
+      WHEN day.cycle < anchor AND n.record_type IS DISTINCT FROM 'strike' THEN 'nightly_strike_required'
+      WHEN n.record_type IS DISTINCT FROM 'strike' AND (public.metastrike_no_strike(m, day.cycle)
+        OR (p_context->'cutoffs'->>day.cycle::text)::timestamptz < rollout.activated_at
+        OR m.created_at > (p_context->'cutoffs'->>day.cycle::text)::timestamptz - interval '10 minutes') THEN 'no_strike'
+      WHEN (quota.value->>'remaining')::integer < 1 THEN 'quota_full' END) ORDER BY day.cycle)
+    INTO window_items FROM generate_series(-3, 3) days(delta)
+    CROSS JOIN LATERAL (SELECT anchor + days.delta AS cycle) day
+    CROSS JOIN LATERAL (SELECT public.metastrike_quota(m, date_trunc('month', day.cycle::timestamp)::date) AS value) quota
+    LEFT JOIN public.nightly_strike_logs n ON n.target_member_id = m.id AND n.sleep_cycle_date = day.cycle::text
+    LEFT JOIN public.metastrike_requests r ON r.member_id = m.id AND r.cycle_date = day.cycle AND r.status IN ('pending', 'checking');
+  RETURN jsonb_build_object('items', request_items, 'choices', window_items, 'submissions_open', is_open,
+    'timezone', p_context->>'timezone', 'current_cycle', anchor, 'quota', public.metastrike_quota(m, p_month));
+END;
+$$;
+
+-- The caller holds the member lock and has exchanged the reservation for an approved request.
+CREATE OR REPLACE FUNCTION public.record_reviewed_pass(m public.members, item public.metastrike_requests, now_at timestamptz)
+RETURNS jsonb LANGUAGE plpgsql SET search_path = '' AS $$
+BEGIN
+  UPDATE public.strike_pass_months SET used = used + 1 WHERE member_id = m.id AND month_start = item.charge_month;
+  -- The shared roster still reads nightly reasons. Keep the private request reason in the request record.
+  INSERT INTO public.nightly_strike_logs(id, target_member_id, sleep_cycle_date, record_type, reason,
+    created_at, updated_at, pass_used_on, pass_charged_month)
+  VALUES (item.pass_source_id, m.id, item.cycle_date::text, 'metastrike', 'Approved Metastrike',
+    now_at, now_at, item.cycle_date, item.charge_month)
+  ON CONFLICT (target_member_id, sleep_cycle_date) DO UPDATE SET record_type = 'metastrike',
+    reason = excluded.reason, updated_at = excluded.updated_at, voter_ids = '[]'::jsonb,
+    replacement_until = NULL, pass_used_on = excluded.pass_used_on, pass_charged_month = excluded.pass_charged_month;
+  PERFORM public.reconcile_punishments(m, item.charge_month, now_at, item.reviewer_id::text);
+  RETURN public.project_member_strikes(m, public.punishment_progress_month(m, now_at));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.decide_metastrike(
+  p_actor_id uuid, p_actor_discord_id text, p_id uuid, p_action text,
+  p_source_id uuid DEFAULT NULL, p_reason text DEFAULT NULL, p_context jsonb DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  actor_role text;
+  m public.members;
+  item public.metastrike_requests;
+  nightly public.nightly_strike_logs;
+  live_source uuid;
+  pass_id uuid;
+  now_at timestamptz;
+  next_status text := 'approved';
+  explanation text;
+  quota jsonb;
+  projection jsonb;
+BEGIN
+  PERFORM FROM public.punishment_rollout WHERE singleton FOR SHARE;
+  SELECT * INTO item FROM public.metastrike_requests WHERE id = p_id;
+  -- Lock the protected Owner row first, matching Owner actions on Moderator profiles.
+  SELECT * INTO m FROM public.members
+    WHERE id = item.member_id AND id <> p_actor_id AND role = 'owner' FOR NO KEY UPDATE;
+  actor_role := public.lock_moderation_actor(p_actor_id, p_actor_discord_id, false);
+  IF item.id IS NULL THEN RAISE SQLSTATE 'PT404' USING MESSAGE = 'Metastrike request not found.'; END IF;
+  IF item.member_id = p_actor_id THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'Use self-service for your own profile.';
+  END IF;
+  IF m.id IS NULL THEN
+    SELECT * INTO m FROM public.members WHERE id = item.member_id FOR NO KEY UPDATE;
+    IF NOT FOUND THEN RAISE SQLSTATE 'PT404' USING MESSAGE = 'Member not found.'; END IF;
+  END IF;
+  IF NOT public.can_review_metastrike(actor_role, m.role) THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'You cannot manage this profile.';
+  END IF;
+  SELECT * INTO STRICT item FROM public.metastrike_requests WHERE id = p_id;
+  now_at := clock_timestamp();
+  p_reason := public.metastrike_reason(p_reason);
+  IF p_action IS NULL OR p_action NOT IN ('approve', 'decline')
+    OR (p_action = 'decline' AND (p_reason IS NULL OR length(p_reason) > 500))
+    OR (p_action = 'approve' AND p_reason IS NOT NULL) THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Declines require an explanation of 1–500 characters.';
+  END IF;
+  IF item.status <> 'pending' THEN
+    IF item.reviewer_id = p_actor_id AND (
+      (p_action = 'approve' AND item.status IN ('checking', 'approved', 'closed')
+        AND (item.reviewed_source_id IS NOT DISTINCT FROM p_source_id OR (p_source_id IS NULL AND item.submitted_source_id IS NULL)))
+      OR (p_action = 'decline' AND item.status = 'declined' AND item.decision_reason = p_reason)) THEN
+      RETURN jsonb_build_object('success', true, 'item', public.staff_metastrike_item(item, m),
+        'projection', CASE WHEN item.status = 'approved' THEN jsonb_build_object(
+          'strikesUsed', m.strikes_used, 'metastrikesUsed', m.metastrikes_used, 'month', m.strike_cycle_month) END);
+    END IF;
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'This request has already been decided.';
+  END IF;
+
+  IF p_action = 'decline' THEN
+    next_status := 'declined';
+    explanation := p_reason;
+  ELSE
+    SELECT * INTO nightly FROM public.nightly_strike_logs
+      WHERE target_member_id = m.id AND sleep_cycle_date = item.cycle_date::text;
+    live_source := CASE WHEN nightly.record_type = 'strike' THEN nightly.id END;
+    IF (p_source_id IS NOT NULL AND live_source IS DISTINCT FROM p_source_id)
+      OR (item.submitted_source_id IS NOT NULL AND live_source IS DISTINCT FROM item.submitted_source_id
+        AND (live_source IS NOT NULL OR NOT public.metastrike_no_strike(m, item.cycle_date))) THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'The nightly strike source changed. Refresh before deciding.';
+    END IF;
+    IF NOT m.is_active THEN
+      next_status := 'closed';
+      explanation := 'This profile is inactive.';
+    ELSIF nightly.record_type = 'metastrike' THEN
+      next_status := 'closed';
+      explanation := 'This cycle already has a Metastrike.';
+    ELSIF live_source IS NULL THEN
+      IF public.metastrike_no_strike(m, item.cycle_date) THEN
+        next_status := 'closed';
+        explanation := 'This cycle has no strike to excuse.';
+      ELSE
+        PERFORM public.metastrike_check_cycle_snapshot(m, p_context, now_at);
+        IF (p_context->>'cutoff') IS NULL OR (p_context->>'anchor') IS NULL
+          OR item.cycle_date < (p_context->>'anchor')::date
+          OR now_at >= least(item.cutoff_at, (p_context->>'cutoff')::timestamptz) THEN
+          next_status := 'checking';
+        END IF;
+      END IF;
+    END IF;
+  END IF;
+
+  IF next_status = 'approved' THEN
+    PERFORM public.ensure_strike_pass_month(m, item.charge_month);
+    quota := public.metastrike_quota(m, item.charge_month);
+    IF (quota->>'used')::integer >= 3 OR (quota->>'used')::integer + (quota->>'reserved')::integer > 3 THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'This month no longer has an available Metastrike slot.';
+    END IF;
+    pass_id := COALESCE(nightly.id, gen_random_uuid());
+  END IF;
+
+  UPDATE public.metastrike_requests SET status = next_status, decided_at = now_at, reviewer_id = p_actor_id,
+    decision_reason = explanation, reviewed_source_id = live_source, pass_source_id = pass_id
+    WHERE member_id = item.member_id AND id = item.id AND status = 'pending' RETURNING * INTO STRICT item;
+
+  IF next_status = 'approved' THEN
+    projection := public.record_reviewed_pass(m, item, now_at);
+  END IF;
+  RETURN jsonb_build_object('success', true, 'item', public.staff_metastrike_item(item, m), 'projection', projection);
+END;
+$$;
+
+-- Called under the same member lock as nightly writes. A retry sees a terminal request.
+CREATE OR REPLACE FUNCTION public.settle_checking_metastrike(m public.members, cycle date)
+RETURNS boolean LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+  item public.metastrike_requests;
+  nightly public.nightly_strike_logs;
+  explanation text;
+  now_at timestamptz := clock_timestamp();
+BEGIN
+  SELECT * INTO item FROM public.metastrike_requests
+    WHERE member_id = m.id AND cycle_date = cycle AND status = 'checking';
+  IF NOT FOUND THEN RETURN false; END IF;
+  SELECT * INTO nightly FROM public.nightly_strike_logs WHERE target_member_id = m.id AND sleep_cycle_date = cycle::text;
+  IF NOT m.is_active THEN
+    explanation := 'This profile is inactive.';
+  ELSIF nightly.record_type = 'metastrike' THEN
+    explanation := 'This cycle already has a Metastrike.';
+  ELSIF nightly.record_type = 'strike' THEN
+    PERFORM public.ensure_strike_pass_month(m, item.charge_month);
+    UPDATE public.metastrike_requests SET status = 'approved', settled_at = now_at,
+      reviewed_source_id = nightly.id, pass_source_id = nightly.id
+      WHERE id = item.id RETURNING * INTO item;
+    PERFORM public.record_reviewed_pass(m, item, now_at);
+    RETURN true;
+  -- Dispatch can backfill the previous local night. Earlier nights without a strike are final.
+  ELSIF public.metastrike_no_strike(m, cycle) OR (
+    cycle < (now_at AT TIME ZONE public.punishment_member_zone(m, now_at, true))::date - 1
+    AND NOT EXISTS (SELECT FROM public.cron_locks WHERE lock_key = 'notif:' || m.id || ':' || cycle || ':AUTO_BEDTIME_STRIKE'
+      AND metadata->>'state' = 'processing' AND expires_at > now_at)
+  ) THEN
+    explanation := 'This cycle has no strike to excuse.';
+  ELSE
+    RETURN false;
+  END IF;
+  UPDATE public.metastrike_requests SET status = 'closed', settled_at = now_at, decision_reason = explanation
+    WHERE id = item.id;
+  RETURN true;
+END;
+$$;
+
+-- Recheck durable evidence even after a restart, a skipped check-in cycle, or profile deactivation.
+-- Busy members can be picked up on the next minute tick.
+CREATE OR REPLACE FUNCTION public.reconcile_checking_metastrikes(p_member_id uuid DEFAULT NULL)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  target record;
+  m public.members;
+BEGIN
+  PERFORM FROM public.punishment_rollout WHERE singleton FOR SHARE;
+  FOR target IN SELECT r.member_id, r.cycle_date FROM public.metastrike_requests r
+    WHERE r.status = 'checking' AND (p_member_id IS NULL OR r.member_id = p_member_id)
+    ORDER BY r.member_id, r.cycle_date
+  LOOP
+    SELECT * INTO m FROM public.members WHERE id = target.member_id FOR NO KEY UPDATE SKIP LOCKED;
+    IF FOUND THEN PERFORM public.settle_checking_metastrike(m, target.cycle_date); END IF;
+  END LOOP;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.apply_nightly_strike(
+  p_member_id uuid, p_cycle text, p_month text, p_previous_type text, p_type text,
+  p_reason text, p_now timestamptz, p_month_start timestamptz,
+  p_strike_cutoff timestamptz, p_replacement_until timestamptz, p_moderator text, p_schedule_revision integer
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  activation timestamptz;
+  m public.members%ROWTYPE;
+  nightly public.nightly_strike_logs%ROWTYPE;
+  cycle date := public.strike_cycle_day(p_cycle);
+  local_day date;
+  current_month date;
+  cycle_month date;
+  pass_month date;
+  passes integer;
+  projection jsonb;
+  now_at timestamptz;
+BEGIN
+  SELECT activated_at INTO STRICT activation FROM public.punishment_rollout WHERE singleton FOR SHARE;
+  IF activation IS NULL THEN
+    projection := public.apply_legacy_nightly_strike(p_member_id, p_cycle, p_month, p_previous_type,
+      p_type, p_reason, p_now, p_month_start);
+    IF p_type = 'metastrike' THEN
+      SELECT * INTO STRICT m FROM public.members WHERE id = p_member_id;
+      UPDATE public.nightly_strike_logs SET pass_used_on = (p_now AT TIME ZONE public.strike_member_zone(m.timezone))::date
+        WHERE target_member_id = p_member_id AND sleep_cycle_date = p_cycle;
+    END IF;
+    IF (p_type = 'clear' OR (p_type = 'metastrike' AND p_moderator IS NOT NULL)) AND cycle IS NOT NULL THEN
+      INSERT INTO public.strike_moderator_corrections(member_id, cycle_date, action, actor, reason, details, recorded_at)
+        VALUES (p_member_id, cycle, CASE WHEN p_type = 'clear' THEN 'clear_nightly' ELSE 'moderator_pass' END,
+          p_moderator, p_reason, projection->'log', p_now);
+    END IF;
+    RETURN projection;
+  END IF;
+  IF cycle IS NULL THEN RAISE SQLSTATE 'PT400' USING MESSAGE = 'Invalid sleep cycle date.'; END IF;
+  SELECT * INTO STRICT m FROM public.members WHERE id = p_member_id FOR NO KEY UPDATE;
+  now_at := greatest(p_now, clock_timestamp());
+  local_day := (now_at AT TIME ZONE public.punishment_member_zone(m, now_at, true))::date;
+  current_month := date_trunc('month', local_day::timestamp)::date;
+  cycle_month := date_trunc('month', cycle::timestamp)::date;
+  SELECT * INTO nightly FROM public.nightly_strike_logs WHERE target_member_id = m.id AND sleep_cycle_date = p_cycle;
+  IF p_type = 'strike' AND nightly.record_type IN ('strike', 'metastrike') THEN
+    RETURN jsonb_build_object('reason', CASE WHEN nightly.record_type = 'strike' THEN 'already_issued' ELSE 'metastrike_active' END,
+      'log', to_jsonb(nightly));
+  END IF;
+  IF p_type = 'clear' AND nightly.id IS NULL THEN RETURN '{}'::jsonb; END IF;
+  IF nightly.record_type IS DISTINCT FROM p_previous_type THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'The nightly record changed. Refresh and retry.';
+  END IF;
+
+  IF p_type = 'strike' THEN
+    IF m.strike_schedule_revision IS DISTINCT FROM p_schedule_revision OR m.pending_effective_at <= now_at THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'The sleep schedule changed. Re-evaluate the cycle with the current schedule.';
+    END IF;
+    IF cycle_month < date '2026-11-01' OR p_strike_cutoff < activation THEN
+      RETURN jsonb_build_object('reason', 'cycle_before_activation');
+    END IF;
+    IF p_strike_cutoff IS NULL OR p_strike_cutoff > p_now OR p_replacement_until IS NULL THEN
+      RAISE SQLSTATE 'PT400' USING MESSAGE = 'The strike cutoff or replacement deadline is invalid.';
+    END IF;
+    IF EXISTS (SELECT FROM public.strike_moderator_corrections
+      WHERE member_id = m.id AND cycle_date = cycle AND action = 'clear_nightly') THEN
+      RETURN jsonb_build_object('reason', 'moderator_cleared');
+    END IF;
+    IF NOT m.is_active OR (m.last_notified_stage = 'IN_BED_EARLY' AND m.last_notified_cycle_date = p_cycle)
+       OR m.last_wake_cycle_date = p_cycle
+       OR EXISTS (SELECT FROM public.notification_logs WHERE member_id = m.id
+         AND local_date = cycle AND notification_type IN ('IN_BED_EARLY', 'WOKE_UP'))
+       OR EXISTS (SELECT FROM public.sleep_logs WHERE member_id = m.id
+         AND cycle_date = p_cycle AND (in_bed_at IS NOT NULL OR woke_up_at IS NOT NULL)) THEN
+      RETURN jsonb_build_object('reason', 'already_checked_in');
+    END IF;
+  ELSIF p_type = 'metastrike' THEN
+    IF nightly.record_type = 'strike' AND p_moderator IS NULL AND now_at >=
+      COALESCE(nightly.replacement_until, public.legacy_strike_deadline(m, cycle)) THEN
+      RAISE SQLSTATE 'PT400' USING MESSAGE = 'The window to replace this strike with a Metastrike has expired.';
+    END IF;
+    IF nightly.record_type = 'metastrike' THEN
+      RAISE SQLSTATE 'PT400' USING MESSAGE = 'This cycle already has a pass.';
+    END IF;
+    -- A replacement uses the allowance for the sleep cycle it excuses.
+    pass_month := CASE WHEN nightly.record_type = 'strike' THEN cycle_month ELSE current_month END;
+    passes := public.ensure_strike_pass_month(m, pass_month);
+    IF passes >= 3 THEN
+      RAISE SQLSTATE 'PT400' USING MESSAGE = 'You have used all 3 Metastrikes for ' || to_char(pass_month, 'FMMonth YYYY') || '.';
+    END IF;
+    UPDATE public.strike_pass_months SET used = passes + 1 WHERE member_id = m.id AND month_start = pass_month;
+    IF p_moderator IS NOT NULL THEN
+      INSERT INTO public.strike_moderator_corrections(member_id, cycle_date, action, actor, reason, details, recorded_at)
+        VALUES (m.id, cycle, 'moderator_pass', p_moderator, p_reason, to_jsonb(nightly), now_at);
+    END IF;
+  ELSIF p_type = 'clear' THEN
+    IF nullif(btrim(p_moderator), '') IS NULL THEN
+      RAISE SQLSTATE 'PT400' USING MESSAGE = 'Moderator identity is required to clear the nightly record.';
+    END IF;
+    IF nightly.record_type = 'metastrike' THEN
+      pass_month := COALESCE(nightly.pass_charged_month, date_trunc('month', COALESCE(nightly.pass_used_on,
+        (nightly.updated_at AT TIME ZONE public.strike_member_zone(m.timezone))::date)::timestamp)::date);
+      passes := public.ensure_strike_pass_month(m, pass_month);
+      UPDATE public.strike_pass_months SET used = greatest(passes - 1, 0)
+        WHERE member_id = m.id AND month_start = pass_month;
+    END IF;
+    INSERT INTO public.strike_moderator_corrections(member_id, cycle_date, action, source_id, actor, reason, details, recorded_at)
+      VALUES (m.id, cycle, 'clear_nightly', nightly.id, p_moderator, p_reason, to_jsonb(nightly), now_at);
+  ELSE
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Invalid nightly record type.';
+  END IF;
+
+  IF p_type = 'clear' THEN
+    DELETE FROM public.nightly_strike_logs WHERE id = nightly.id;
+  ELSE
+    INSERT INTO public.nightly_strike_logs(target_member_id, sleep_cycle_date, record_type, reason, created_at, updated_at,
+      replacement_until, pass_used_on, pass_charged_month)
+    VALUES (m.id, p_cycle, p_type, p_reason, now_at, now_at,
+      CASE WHEN p_type = 'strike' THEN p_replacement_until END,
+      CASE WHEN p_type = 'metastrike' THEN local_day END,
+      CASE WHEN p_type = 'metastrike' THEN pass_month END)
+    ON CONFLICT (target_member_id, sleep_cycle_date) DO UPDATE SET record_type = excluded.record_type,
+      reason = excluded.reason, updated_at = excluded.updated_at, voter_ids = '[]'::jsonb,
+      replacement_until = excluded.replacement_until, pass_used_on = excluded.pass_used_on,
+      pass_charged_month = excluded.pass_charged_month
+    RETURNING * INTO nightly;
+  END IF;
+
+  -- Resolve an accepted late request before creating tasks or returning a strike for notification.
+  IF p_type = 'strike' AND public.settle_checking_metastrike(m, cycle) THEN
+    SELECT * INTO STRICT nightly FROM public.nightly_strike_logs WHERE target_member_id = m.id AND sleep_cycle_date = p_cycle;
+    RETURN jsonb_build_object('reason', 'metastrike_active', 'log', to_jsonb(nightly));
+  END IF;
+  PERFORM public.reconcile_punishments(m, cycle_month, now_at, p_moderator);
+  projection := public.project_member_strikes(m, current_month);
+  RETURN projection || jsonb_build_object('log', CASE WHEN p_type <> 'clear' THEN to_jsonb(nightly) END,
+    'cycleStrikesUsed', (SELECT count(*) FROM public.verified_monthly_strikes(m, cycle_month)));
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.record_reviewed_pass(public.members,public.metastrike_requests,timestamptz),
+  public.settle_checking_metastrike(public.members,date), public.reconcile_checking_metastrikes(uuid)
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.reconcile_checking_metastrikes(uuid) TO service_role;
+
+COMMIT;
+
+-- Serialize staff actions and give due schedule promotion one transactional writer.
+BEGIN;
+
+CREATE OR REPLACE FUNCTION public.lock_staff_target(
+  p_actor_id uuid, p_actor_discord_id text, p_target_id uuid
+) RETURNS public.members LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+  profile public.members;
+  actor public.members;
+  target public.members;
+BEGIN
+  -- The protected Owner sorts first in existing role assignment and recovery.
+  -- Member and Moderator IDs keep a stable order through role changes.
+  FOR profile IN SELECT * FROM public.members WHERE id IN (p_actor_id, p_target_id)
+    ORDER BY (role = 'owner') DESC, id FOR NO KEY UPDATE
+  LOOP
+    IF profile.id = p_actor_id THEN actor := profile; END IF;
+    IF profile.id = p_target_id THEN target := profile; END IF;
+  END LOOP;
+  IF actor.id IS NULL OR NOT actor.is_active OR actor.discord_id IS NULL
+    OR actor.discord_id IS DISTINCT FROM p_actor_discord_id OR actor.role NOT IN ('owner', 'moderator') THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'Your staff access has changed.';
+  END IF;
+  IF target.id IS NULL THEN RAISE SQLSTATE 'PT404' USING MESSAGE = 'Member not found.'; END IF;
+  RETURN target;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.lock_staff_roster_target(
+  p_actor_id uuid, p_actor_discord_id text, p_target_id uuid, p_owner_only boolean, p_allow_owner_self boolean
+) RETURNS public.members LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+  target public.members := public.lock_staff_target(p_actor_id, p_actor_discord_id, p_target_id);
+  actor_role text;
+BEGIN
+  SELECT role INTO STRICT actor_role FROM public.members WHERE id = p_actor_id;
+  IF p_owner_only AND actor_role <> 'owner' THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'Owner access is required.';
+  END IF;
+  IF target.id = p_actor_id THEN
+    IF actor_role = 'owner' AND p_allow_owner_self THEN RETURN target; END IF;
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'Use self-service for your own profile.';
+  END IF;
+  IF target.role = 'owner' OR (actor_role = 'moderator' AND target.role <> 'member') THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'You cannot manage this profile.';
+  END IF;
+  RETURN target;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.lock_moderation_target(
+  p_actor_id uuid, p_actor_discord_id text, p_target_id uuid, p_owner_only boolean DEFAULT false
+) RETURNS public.members LANGUAGE sql SET search_path = '' AS $$
+  SELECT public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, p_target_id, p_owner_only, false);
+$$;
+
+CREATE OR REPLACE FUNCTION public.pending_schedule_matches(m public.members, expected jsonb)
+RETURNS boolean LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT COALESCE(jsonb_typeof(expected) = 'object'
+    AND expected ?& ARRAY['pending_effective_at', 'pending_bedtime_local', 'pending_wake_time_local',
+      'pending_timezone', 'pending_weekend_bedtime_local', 'pending_weekend_wake_time_local', 'pending_weekly_schedule']
+    AND ROW(m.pending_effective_at, m.pending_bedtime_local, m.pending_wake_time_local, m.pending_timezone,
+      m.pending_weekend_bedtime_local, m.pending_weekend_wake_time_local, m.pending_weekly_schedule)
+      IS NOT DISTINCT FROM
+    ROW(reviewed.pending_effective_at, reviewed.pending_bedtime_local, reviewed.pending_wake_time_local,
+      reviewed.pending_timezone, reviewed.pending_weekend_bedtime_local, reviewed.pending_weekend_wake_time_local,
+      reviewed.pending_weekly_schedule), false)
+  FROM jsonb_populate_record(NULL::public.members, expected) AS reviewed;
+$$;
+
+CREATE OR REPLACE FUNCTION public.assert_reviewed_schedule(m public.members, expected jsonb)
+RETURNS void LANGUAGE plpgsql SET search_path = '' AS $$
+BEGIN
+  IF NOT public.pending_schedule_matches(m, expected) OR m.pending_effective_at <= clock_timestamp() THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'The pending schedule changed. Refresh and review it again.';
+  END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.apply_reviewed_schedule(m public.members, apply_schedule boolean)
+RETURNS public.members LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+  next_schedule jsonb := m.weekly_schedule;
+  base_bed text := COALESCE(m.pending_bedtime_local, m.bedtime_local);
+  base_wake text := COALESCE(m.pending_wake_time_local, m.wake_time_local);
+  legacy_partial boolean := m.pending_weekly_schedule IS NULL AND m.weekly_schedule IS NOT NULL;
+BEGIN
+  IF apply_schedule THEN
+    SELECT COALESCE(m.pending_weekly_schedule, jsonb_object_agg(day, jsonb_build_object(
+      'bedtime', CASE WHEN day IN ('fri', 'sat') THEN COALESCE(m.pending_weekend_bedtime_local,
+        m.weekly_schedule->day->>'bedtime', base_bed)
+        ELSE COALESCE(m.pending_bedtime_local, m.weekly_schedule->day->>'bedtime', base_bed) END,
+      'wake_time', CASE WHEN day IN ('fri', 'sat') THEN COALESCE(m.pending_weekend_wake_time_local,
+        m.weekly_schedule->day->>'wake_time', base_wake)
+        ELSE COALESCE(m.pending_wake_time_local, m.weekly_schedule->day->>'wake_time', base_wake) END
+    ))) INTO next_schedule FROM unnest(ARRAY['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']) AS days(day);
+  END IF;
+  UPDATE public.members SET
+    bedtime_local = CASE WHEN apply_schedule THEN base_bed ELSE m.bedtime_local END,
+    wake_time_local = CASE WHEN apply_schedule THEN base_wake ELSE m.wake_time_local END,
+    timezone = CASE WHEN apply_schedule THEN COALESCE(m.pending_timezone, m.timezone) ELSE m.timezone END,
+    weekend_bedtime_local = CASE WHEN NOT apply_schedule OR (legacy_partial AND m.pending_weekend_bedtime_local IS NULL)
+      THEN m.weekend_bedtime_local ELSE m.pending_weekend_bedtime_local END,
+    weekend_wake_time_local = CASE WHEN NOT apply_schedule OR (legacy_partial AND m.pending_weekend_wake_time_local IS NULL)
+      THEN m.weekend_wake_time_local ELSE m.pending_weekend_wake_time_local END,
+    weekly_schedule = next_schedule, pending_effective_at = NULL, pending_bedtime_local = NULL, pending_wake_time_local = NULL,
+    pending_timezone = NULL, pending_weekend_bedtime_local = NULL, pending_weekend_wake_time_local = NULL,
+    pending_weekly_schedule = NULL, updated_at = clock_timestamp()
+    WHERE id = m.id RETURNING * INTO m;
+  RETURN m;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.promote_due_schedule(
+  p_member_id uuid, p_expected_revision integer, p_expected_pending jsonb, p_as_of timestamptz
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members;
+BEGIN
+  SELECT * INTO m FROM public.members WHERE id = p_member_id AND is_active FOR NO KEY UPDATE;
+  IF NOT FOUND OR m.pending_effective_at IS NULL OR p_as_of IS NULL
+    OR m.pending_effective_at > least(p_as_of, clock_timestamp())
+    OR m.strike_schedule_revision IS DISTINCT FROM p_expected_revision
+    OR NOT public.pending_schedule_matches(m, p_expected_pending) THEN RETURN NULL; END IF;
+  RETURN to_jsonb(public.apply_reviewed_schedule(m, true));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.queue_own_schedule(
+  p_member_id uuid, p_discord_id text, p_expected_updated_at timestamptz, p_updates jsonb,
+  p_expected_revision integer, p_expected_pending jsonb, p_reviewed_due boolean
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members;
+  queued public.members;
+  now_at timestamptz;
+  was_due boolean;
+BEGIN
+  SELECT * INTO m FROM public.members
+    WHERE id = p_member_id AND discord_id = p_discord_id AND is_active FOR NO KEY UPDATE;
+  IF NOT FOUND THEN RAISE SQLSTATE 'PT403' USING MESSAGE = 'This profile is no longer available.'; END IF;
+  now_at := clock_timestamp();
+  was_due := COALESCE(m.pending_effective_at <= now_at, false);
+  IF m.updated_at IS DISTINCT FROM p_expected_updated_at
+    OR m.strike_schedule_revision IS DISTINCT FROM p_expected_revision
+    OR NOT public.pending_schedule_matches(m, p_expected_pending)
+    OR was_due IS DISTINCT FROM p_reviewed_due THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Your schedule changed. Refresh and try again.';
+  END IF;
+  -- The API compared the new submission with the effective schedule at this revision.
+  -- Save that version before queueing the next one, under the same profile lock.
+  IF was_due THEN m := public.apply_reviewed_schedule(m, true); END IF;
+  queued := jsonb_populate_record(m, p_updates);
+  UPDATE public.members SET discord_username = queued.discord_username, discord_handle = queued.discord_handle,
+    journal_url = queued.journal_url, pending_bedtime_local = queued.pending_bedtime_local,
+    pending_wake_time_local = queued.pending_wake_time_local, pending_timezone = queued.pending_timezone,
+    pending_weekend_bedtime_local = queued.pending_weekend_bedtime_local,
+    pending_weekend_wake_time_local = queued.pending_weekend_wake_time_local,
+    pending_weekly_schedule = queued.pending_weekly_schedule, pending_effective_at = now_at + interval '48 hours',
+    updated_at = clock_timestamp() WHERE id = m.id RETURNING * INTO m;
+  RETURN to_jsonb(m);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.cancel_own_pending_schedule(
+  p_member_id uuid, p_discord_id text, p_expected_pending jsonb, p_cycle date, p_expected_updated_at timestamptz
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members;
+BEGIN
+  SELECT * INTO m FROM public.members
+    WHERE id = p_member_id AND discord_id = p_discord_id AND is_active FOR NO KEY UPDATE;
+  IF NOT FOUND THEN RAISE SQLSTATE 'PT403' USING MESSAGE = 'This profile is no longer available.'; END IF;
+  IF p_cycle IS NOT NULL THEN
+    IF NOT public.pending_schedule_matches(m, p_expected_pending) THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'The pending schedule changed. Refresh and review it again.';
+    END IF;
+    IF m.updated_at IS DISTINCT FROM p_expected_updated_at THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'The sleep record changed. Refresh and review it again.';
+    END IF;
+    RETURN to_jsonb(public.cancel_sleep_check_in(m.id, p_cycle, COALESCE(m.pending_effective_at > clock_timestamp(), false)));
+  END IF;
+  PERFORM public.assert_reviewed_schedule(m, p_expected_pending);
+  RETURN to_jsonb(public.apply_reviewed_schedule(m, false));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.moderate_cancel_pending_check_in(
+  p_actor_id uuid, p_actor_discord_id text, p_target_id uuid, p_cycle date, p_now timestamptz,
+  p_expected_updated_at timestamptz, p_expected_pending jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members := public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, p_target_id, false, true);
+BEGIN
+  IF NOT public.pending_schedule_matches(m, p_expected_pending) THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'The pending schedule changed. Refresh and review it again.';
+  END IF;
+  RETURN public.moderate_sleep(p_actor_id, p_actor_discord_id, p_target_id,
+    CASE WHEN m.pending_effective_at > clock_timestamp() THEN 'cancel_pending_and_checkin' ELSE 'cancel_checkin' END, p_cycle,
+    p_now, p_expected_updated_at);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.read_member_strike_projection(p_member_id uuid, p_now timestamptz)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members;
+  projection_month date;
+  month_label text;
+BEGIN
+  SELECT * INTO STRICT m FROM public.members WHERE id = p_member_id;
+  projection_month := public.punishment_progress_month(m, p_now);
+  month_label := to_char(projection_month, 'YYYY-MM');
+  IF EXISTS (SELECT FROM public.punishment_rollout WHERE singleton AND activated_at IS NOT NULL) THEN
+    RETURN jsonb_build_object('strikesUsed', (SELECT count(*) FROM public.verified_monthly_strikes(m, projection_month)),
+      'metastrikesUsed', COALESCE((SELECT used FROM public.strike_pass_months
+        WHERE member_id = m.id AND strike_pass_months.month_start = projection_month),
+        public.legacy_strike_passes(m, projection_month)),
+      'month', month_label, 'reset', m.strike_cycle_month IS DISTINCT FROM month_label);
+  END IF;
+  IF m.strike_cycle_month < month_label THEN
+    RETURN jsonb_build_object('strikesUsed', 0, 'metastrikesUsed', 0, 'month', month_label, 'reset', true);
+  END IF;
+  RETURN jsonb_build_object('strikesUsed', greatest(m.strikes_used, m.strikes_count),
+    'metastrikesUsed', greatest(m.metastrikes_used, m.metastrikes_count),
+    'month', COALESCE(m.strike_cycle_month, month_label), 'reset', false);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.moderate_roster_member(
+  p_actor_id uuid, p_actor_discord_id text, p_target_id uuid, p_action text,
+  p_updates jsonb DEFAULT '{}', p_expected_updated_at timestamptz DEFAULT NULL,
+  p_expected_pending jsonb DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members;
+  edited public.members;
+BEGIN
+  m := public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, p_target_id,
+    p_action IN ('toggle_active', 'delete_member'),
+    p_action IN ('approve_cooldown', 'cancel_cooldown', 'edit_member', 'edit_schedule'));
+  IF p_action = 'delete_member' THEN
+    DELETE FROM public.members WHERE id = m.id;
+  ELSIF p_action = 'toggle_active' THEN
+    UPDATE public.members SET is_active = (p_updates->>'is_active')::boolean,
+      updated_at = statement_timestamp() WHERE id = m.id RETURNING * INTO m;
+  ELSIF p_action IN ('approve_cooldown', 'cancel_cooldown') THEN
+    IF NOT m.is_active THEN RAISE SQLSTATE 'PT403' USING MESSAGE = 'This profile is inactive.'; END IF;
+    IF m.pending_effective_at IS NULL THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'There is no pending schedule to review.';
+    END IF;
+    PERFORM public.assert_reviewed_schedule(m, p_expected_pending);
+    m := public.apply_reviewed_schedule(m, p_action = 'approve_cooldown');
+  ELSIF p_action IN ('edit_member', 'edit_schedule') THEN
+    IF m.updated_at IS DISTINCT FROM p_expected_updated_at THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'The profile changed. Refresh the roster and try again.';
+    END IF;
+    edited := jsonb_populate_record(m, CASE WHEN p_action = 'edit_schedule' THEN p_updates
+      ELSE p_updates - ARRAY['bedtime_local', 'wake_time_local', 'timezone', 'weekend_bedtime_local',
+        'weekend_wake_time_local', 'weekly_schedule', 'pending_bedtime_local', 'pending_wake_time_local',
+        'pending_timezone', 'pending_weekend_bedtime_local', 'pending_weekend_wake_time_local',
+        'pending_weekly_schedule', 'pending_effective_at'] END);
+    UPDATE public.members SET discord_username = edited.discord_username, discord_handle = edited.discord_handle,
+      journal_url = edited.journal_url, bedtime_local = edited.bedtime_local, wake_time_local = edited.wake_time_local,
+      timezone = edited.timezone, weekend_bedtime_local = edited.weekend_bedtime_local,
+      weekend_wake_time_local = edited.weekend_wake_time_local, weekly_schedule = edited.weekly_schedule,
+      pending_bedtime_local = edited.pending_bedtime_local, pending_wake_time_local = edited.pending_wake_time_local,
+      pending_timezone = edited.pending_timezone, pending_weekend_bedtime_local = edited.pending_weekend_bedtime_local,
+      pending_weekend_wake_time_local = edited.pending_weekend_wake_time_local, pending_weekly_schedule = edited.pending_weekly_schedule,
+      pending_effective_at = edited.pending_effective_at, updated_at = statement_timestamp()
+      WHERE id = m.id RETURNING * INTO m;
+  ELSE
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Unknown roster action.';
+  END IF;
+
+  INSERT INTO public.moderation_actions(actor_id, target_id, action) VALUES (p_actor_id, p_target_id, p_action);
+  RETURN to_jsonb(m);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.moderate_sleep(
+  p_actor_id uuid, p_actor_discord_id text, p_target_id uuid, p_action text, p_cycle date, p_now timestamptz,
+  p_expected_updated_at timestamptz, p_entry jsonb DEFAULT NULL, p_guarded boolean DEFAULT false,
+  p_expected_in_bed_at timestamptz DEFAULT NULL, p_expected_sleep_updated_at timestamptz DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members;
+  saved public.sleep_logs;
+  entry public.sleep_logs;
+  checked_in_at timestamptz;
+  receipt text;
+  result jsonb;
+BEGIN
+  m := public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, p_target_id, false, true);
+  IF NOT m.is_active THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'This profile is inactive.';
+  END IF;
+  IF m.updated_at IS DISTINCT FROM p_expected_updated_at THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'This profile changed. Refresh and try again.';
+  END IF;
+
+  IF p_guarded AND p_action = 'log_wake' THEN
+    result := public.complete_active_check_in(m.discord_id, p_expected_in_bed_at,
+      p_entry || jsonb_build_object('member_id', m.id, 'cycle_date', p_cycle::text));
+  ELSIF p_action IN ('cancel_checkin', 'cancel_pending_and_checkin') THEN
+    m := public.cancel_sleep_check_in(m.id, p_cycle, p_action = 'cancel_pending_and_checkin');
+    result := jsonb_build_object('member', to_jsonb(m));
+  ELSIF p_action IN ('check_in', 'wake_up', 'log_wake') THEN
+    SELECT * INTO saved FROM public.sleep_logs WHERE member_id = m.id AND cycle_date = p_cycle::text;
+    IF p_action = 'log_wake' THEN
+      -- The route uses sleep history first and falls back to the check-in receipt.
+      SELECT COALESCE(saved.in_bed_at, (
+        SELECT dispatched_at FROM public.notification_logs
+          WHERE member_id = m.id AND local_date = p_cycle AND notification_type = 'IN_BED_EARLY'
+      )) INTO checked_in_at;
+      IF saved.updated_at IS DISTINCT FROM p_expected_sleep_updated_at OR
+        checked_in_at IS DISTINCT FROM p_expected_in_bed_at THEN
+        RAISE SQLSTATE 'PT409' USING MESSAGE = 'The sleep evidence changed. Refresh and try again.';
+      END IF;
+    END IF;
+    entry := jsonb_populate_record(saved, p_entry);
+    INSERT INTO public.sleep_logs (
+      member_id, cycle_date, timezone, target_bedtime, target_wake_time, in_bed_at, in_bed_local_time,
+      woke_up_at, woke_up_local_time, wake_source, duration_minutes, status
+    ) VALUES (
+      m.id, p_cycle::text, CASE WHEN m.pending_effective_at <= p_now THEN COALESCE(m.pending_timezone, m.timezone)
+        ELSE m.timezone END, entry.target_bedtime, entry.target_wake_time, entry.in_bed_at, entry.in_bed_local_time,
+      entry.woke_up_at, entry.woke_up_local_time, entry.wake_source, entry.duration_minutes, COALESCE(entry.status, 'on_time')
+    ) ON CONFLICT (member_id, cycle_date) DO UPDATE SET
+      timezone = EXCLUDED.timezone, target_bedtime = EXCLUDED.target_bedtime,
+      target_wake_time = EXCLUDED.target_wake_time, in_bed_at = EXCLUDED.in_bed_at, in_bed_local_time = EXCLUDED.in_bed_local_time,
+      woke_up_at = EXCLUDED.woke_up_at, woke_up_local_time = EXCLUDED.woke_up_local_time, wake_source = EXCLUDED.wake_source,
+      duration_minutes = EXCLUDED.duration_minutes, status = EXCLUDED.status, updated_at = statement_timestamp()
+    RETURNING * INTO saved;
+
+    receipt := CASE WHEN p_action = 'check_in' THEN 'IN_BED_EARLY' ELSE 'WOKE_UP' END;
+    IF p_action <> 'log_wake' THEN
+      DELETE FROM public.notification_logs WHERE member_id = m.id AND local_date = p_cycle
+        AND notification_type IN ('IN_BED_EARLY', 'WOKE_UP') AND notification_type <> receipt;
+    END IF;
+    INSERT INTO public.notification_logs (member_id, notification_type, local_date, dispatched_at)
+      VALUES (m.id, receipt, p_cycle, p_now)
+      ON CONFLICT (member_id, notification_type, local_date) DO UPDATE SET dispatched_at = EXCLUDED.dispatched_at;
+
+    UPDATE public.members SET
+      last_notified_stage = CASE WHEN p_action = 'check_in' THEN receipt
+        WHEN last_notified_stage = 'IN_BED_EARLY' AND last_notified_cycle_date = p_cycle::text THEN NULL
+        ELSE last_notified_stage END,
+      last_notified_cycle_date = CASE WHEN p_action = 'check_in' THEN p_cycle::text ELSE last_notified_cycle_date END,
+      last_woke_up_at = CASE WHEN p_action = 'check_in' THEN NULL
+        WHEN last_woke_up_at IS NULL OR entry.woke_up_at >= last_woke_up_at THEN entry.woke_up_at ELSE last_woke_up_at END,
+      last_wake_cycle_date = CASE WHEN p_action = 'check_in' THEN NULL
+        WHEN last_woke_up_at IS NULL OR entry.woke_up_at >= last_woke_up_at THEN p_cycle::text ELSE last_wake_cycle_date END,
+      updated_at = statement_timestamp()
+      WHERE id = m.id RETURNING * INTO m;
+    result := jsonb_build_object('member', to_jsonb(m), 'sleep_log', to_jsonb(saved));
+  ELSE
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Unknown sleep correction.';
+  END IF;
+
+  INSERT INTO public.moderation_actions(actor_id, target_id, action) VALUES (p_actor_id, p_target_id, p_action);
+  RETURN result;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.lock_staff_target(uuid,text,uuid),
+  public.lock_staff_roster_target(uuid,text,uuid,boolean,boolean),
+  public.pending_schedule_matches(public.members,jsonb),
+  public.assert_reviewed_schedule(public.members,jsonb), public.apply_reviewed_schedule(public.members,boolean)
+  FROM PUBLIC, anon, authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.promote_due_schedule(uuid,integer,jsonb,timestamptz),
+  public.queue_own_schedule(uuid,text,timestamptz,jsonb,integer,jsonb,boolean),
+  public.cancel_own_pending_schedule(uuid,text,jsonb,date,timestamptz),
+  public.moderate_cancel_pending_check_in(uuid,text,uuid,date,timestamptz,timestamptz,jsonb),
+  public.read_member_strike_projection(uuid,timestamptz) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.promote_due_schedule(uuid,integer,jsonb,timestamptz),
+  public.queue_own_schedule(uuid,text,timestamptz,jsonb,integer,jsonb,boolean),
+  public.cancel_own_pending_schedule(uuid,text,jsonb,date,timestamptz),
+  public.moderate_cancel_pending_check_in(uuid,text,uuid,date,timestamptz,timestamptz,jsonb),
+  public.read_member_strike_projection(uuid,timestamptz) TO service_role;
+
+COMMIT;
+
+-- Apply the same live accountability permissions to staff queue reads and writes.
+BEGIN;
+
+CREATE OR REPLACE FUNCTION public.can_use_accountability(
+  p_actor_id uuid, p_actor_role text, p_target_id uuid, p_target_role text
+) RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
+  SELECT p_target_role IN ('owner', 'moderator', 'member')
+    AND (p_actor_role = 'owner' OR (p_actor_role = 'moderator' AND p_actor_id <> p_target_id));
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_access_staff_punishment(p_actor_id uuid, p_actor_role text, target public.members)
+RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
+  SELECT public.can_use_accountability(p_actor_id, p_actor_role, target.id, target.role)
+    AND (target.is_active OR target.role = 'member' OR (p_actor_role = 'owner' AND target.role = 'moderator'));
+$$;
+
+CREATE OR REPLACE FUNCTION public.read_moderation_punishments(
+  p_actor_id uuid, p_actor_discord_id text, p_id uuid, p_status text, p_offset integer
+) RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  actor_role text;
+  target public.members;
+  items jsonb;
+BEGIN
+  SELECT role INTO actor_role FROM public.members
+    WHERE id = p_actor_id AND discord_id = p_actor_discord_id AND is_active;
+  IF actor_role IS NULL OR actor_role NOT IN ('owner', 'moderator') THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'Your staff access has changed.';
+  END IF;
+  PERFORM public.require_punishment_visibility();
+  IF p_id IS NOT NULL THEN
+    SELECT m.* INTO target FROM public.members AS m
+      JOIN public.punishment_task_status AS p ON p.member_id = m.id WHERE p.id = p_id;
+    IF NOT FOUND THEN RAISE SQLSTATE 'PT404' USING MESSAGE = 'Punishment not found.'; END IF;
+    IF NOT public.can_access_staff_punishment(p_actor_id, actor_role, target) THEN
+      RAISE SQLSTATE 'PT403' USING MESSAGE = 'You cannot manage this profile.';
+    END IF;
+    RETURN public.get_moderator_punishments(p_id, p_status, p_offset);
+  END IF;
+  IF p_status IS NULL OR p_status NOT IN ('awaiting_assignment', 'assigned', 'pending')
+    OR p_offset IS NULL OR p_offset < 0 OR p_offset > 2147483597 THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Invalid punishment queue filter.';
+  END IF;
+  SELECT COALESCE(jsonb_agg(to_jsonb(p) - 'effective_status'
+    || jsonb_build_object('status', p.effective_status) ORDER BY earned_cycle_date, id), '[]') INTO items
+  FROM (
+    SELECT p.*, m.discord_username AS member_name FROM public.punishment_task_status AS p
+      JOIN public.members AS m ON m.id = p.member_id
+      WHERE p.effective_status = p_status AND public.can_access_staff_punishment(p_actor_id, actor_role, m)
+      ORDER BY p.earned_cycle_date, p.id LIMIT 51 OFFSET p_offset
+  ) AS p;
+  RETURN CASE WHEN jsonb_array_length(items) > 50
+    THEN jsonb_build_object('items', items - 50, 'next_offset', p_offset + 50)
+    ELSE jsonb_build_object('items', items, 'next_offset', NULL) END;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.moderate_punishment(
+  p_actor_id uuid, p_actor_discord_id text, p_id uuid, p_action text, p_title text,
+  p_instructions text, p_cycle date, p_source uuid,
+  p_reason text, p_request_id uuid, p_due_at timestamptz
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  target_id uuid;
+  target public.members;
+  actor_role text;
+BEGIN
+  PERFORM FROM public.punishment_rollout WHERE singleton FOR SHARE;
+  PERFORM public.require_punishment_visibility();
+  SELECT member_id INTO target_id FROM public.punishment_task_status WHERE id = p_id;
+  IF NOT FOUND THEN RAISE SQLSTATE 'PT404' USING MESSAGE = 'Punishment not found.'; END IF;
+  target := public.lock_staff_target(p_actor_id, p_actor_discord_id, target_id);
+  SELECT role INTO STRICT actor_role FROM public.members WHERE id = p_actor_id;
+  IF NOT public.can_access_staff_punishment(p_actor_id, actor_role, target) THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'You cannot manage this profile.';
+  END IF;
+  -- Resolve ownership again after locking the profile, before changing the item.
+  IF NOT EXISTS (SELECT FROM public.punishments WHERE id = p_id AND member_id = target.id) THEN
+    RAISE SQLSTATE 'PT404' USING MESSAGE = 'Punishment not found.';
+  END IF;
+  RETURN public.update_punishment(p_id, p_action, p_actor_id::text, p_title, p_instructions,
+    p_cycle, p_source, p_reason, p_request_id, p_due_at);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.moderate_punishment(
+  p_actor_id uuid, p_actor_discord_id text, p_id uuid, p_action text, p_title text DEFAULT NULL,
+  p_instructions text DEFAULT NULL, p_cycle date DEFAULT NULL, p_source uuid DEFAULT NULL,
+  p_reason text DEFAULT NULL, p_request_id uuid DEFAULT NULL
+) RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path = '' AS $$
+  SELECT public.moderate_punishment(p_actor_id, p_actor_discord_id, p_id, p_action, p_title, p_instructions,
+    p_cycle, p_source, p_reason, p_request_id, NULL);
+$$;
+
+CREATE OR REPLACE FUNCTION public.read_moderation_strike_month(
+  p_actor_id uuid, p_actor_discord_id text, p_member_id uuid, p_month date
+) RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  actor_role text;
+  target public.members;
+BEGIN
+  SELECT role INTO actor_role FROM public.members
+    WHERE id = p_actor_id AND discord_id = p_actor_discord_id AND is_active;
+  IF actor_role IS NULL OR actor_role NOT IN ('owner', 'moderator') THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'Your staff access has changed.';
+  END IF;
+  SELECT * INTO target FROM public.members WHERE id = p_member_id;
+  IF NOT FOUND THEN RAISE SQLSTATE 'PT404' USING MESSAGE = 'Member not found.'; END IF;
+  IF NOT public.can_use_accountability(p_actor_id, actor_role, target.id, target.role) THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'Another Moderator or the Owner can correct your strikes.';
+  END IF;
+  RETURN public.staff_strike_month(target, p_month);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.moderate_dated_strike(
+  p_actor_id uuid, p_actor_discord_id text, p_member_id uuid, p_action text,
+  p_cycle date, p_source uuid, p_reason text, p_request_id uuid
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  actor_role text;
+  target public.members;
+  correction_id uuid;
+  activation timestamptz;
+  current_month date;
+  cycle_month date := date_trunc('month', p_cycle::timestamp)::date;
+  charge_month date;
+  correction_action text;
+  already_recorded boolean;
+  reconciliation_required boolean := false;
+  legacy_count integer;
+  evidence text := 'roster:' || p_request_id;
+BEGIN
+  IF p_cycle IS NULL OR p_request_id IS NULL OR p_action IS NULL
+    OR p_action NOT IN ('add_strike', 'remove_strike')
+    OR (p_action = 'remove_strike') <> (p_source IS NOT NULL)
+    OR nullif(btrim(p_reason), '') IS NULL OR length(btrim(p_reason)) > 500 THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Enter a cycle date, reason and request ID. Removal requires a strike source.';
+  END IF;
+
+  SELECT activated_at INTO STRICT activation FROM public.punishment_rollout WHERE singleton FOR SHARE;
+  target := public.lock_staff_target(p_actor_id, p_actor_discord_id, p_member_id);
+  SELECT role INTO STRICT actor_role FROM public.members WHERE id = p_actor_id;
+  IF NOT public.can_use_accountability(p_actor_id, actor_role, target.id, target.role) THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'Another Moderator or the Owner can correct your strikes.';
+  END IF;
+  SELECT EXISTS (SELECT FROM public.strike_moderator_corrections WHERE evidence_key = evidence)
+    INTO already_recorded;
+
+  -- Same-member retries serialize on the member lock. The unique evidence key
+  -- also rejects a simultaneous reuse of the UUID on a different profile.
+  BEGIN
+    correction_id := public.record_dated_strike_correction(target.id, p_cycle, evidence,
+      p_actor_id::text, btrim(p_reason), p_source);
+  EXCEPTION WHEN unique_violation THEN
+    IF EXISTS (SELECT FROM public.strike_moderator_corrections WHERE evidence_key = evidence) THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'This request ID already records a different correction.';
+    END IF;
+    RAISE;
+  END;
+
+  current_month := public.punishment_progress_month(target, statement_timestamp());
+  -- The legacy dispatcher still uses the compatibility counters. Apply each
+  -- correction once without deriving a balance from incomplete history.
+  IF activation IS NULL AND NOT already_recorded THEN
+    IF p_action = 'remove_strike' THEN
+      -- Nightly charges belong to the recorded balance month, even when a
+      -- timezone change temporarily moves the member's local calendar back.
+      SELECT c.action, CASE WHEN c.action = 'clear_nightly' THEN
+        COALESCE((c.details->>'legacy_strike_charge_month')::date,
+          CASE WHEN h.issued_at IS NOT NULL AND NULLIF(h.issuance_timezone, '') IS NOT NULL THEN
+            date_trunc('month', h.issued_at AT TIME ZONE public.strike_member_zone(h.issuance_timezone))::date END)
+        WHEN cycle_month = current_month THEN cycle_month END
+      INTO STRICT correction_action, charge_month
+      FROM public.strike_moderator_corrections c
+      LEFT JOIN public.nightly_strike_history h ON h.source_id = c.source_id AND h.record_type = 'strike'
+      WHERE c.id = correction_id;
+      IF correction_action = 'clear_nightly' AND charge_month IS NULL THEN
+        UPDATE public.strike_moderator_corrections SET details = COALESCE(details, '{}'::jsonb)
+          || jsonb_build_object('balance_reconciliation_required', true) WHERE id = correction_id;
+      END IF;
+    ELSIF cycle_month = current_month THEN
+      charge_month := cycle_month;
+      IF target.strike_cycle_month < to_char(current_month, 'YYYY-MM') THEN
+        PERFORM public.refresh_member_strike_projection(target.id, statement_timestamp());
+        SELECT * INTO target FROM public.members WHERE id = p_member_id;
+      END IF;
+    END IF;
+    IF target.strike_cycle_month = to_char(charge_month, 'YYYY-MM') THEN
+      legacy_count := greatest(0, greatest(target.strikes_used, target.strikes_count)
+        + CASE WHEN p_action = 'add_strike' THEN 1 ELSE -1 END);
+      UPDATE public.members SET strikes_used = legacy_count, strikes_count = legacy_count,
+        updated_at = clock_timestamp() WHERE id = target.id RETURNING * INTO target;
+    END IF;
+  ELSIF activation IS NOT NULL AND NOT already_recorded THEN
+    SELECT * INTO STRICT target FROM public.members WHERE id = p_member_id;
+  END IF;
+
+  IF p_action = 'remove_strike' THEN
+    SELECT COALESCE(details @> '{"balance_reconciliation_required":true}'::jsonb, false)
+      INTO STRICT reconciliation_required FROM public.strike_moderator_corrections WHERE id = correction_id;
+  END IF;
+  -- A retry can arrive after a timezone change makes its saved month unavailable.
+  RETURN public.staff_strike_month(target, least(cycle_month, current_month))
+    || jsonb_build_object('success', true, 'correction_id', correction_id,
+      'balance_reconciliation_required', reconciliation_required);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.read_moderation_metastrikes(
+  p_actor_id uuid, p_actor_discord_id text, p_id uuid DEFAULT NULL,
+  p_pending boolean DEFAULT true, p_offset integer DEFAULT 0
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  actor_role text;
+  items jsonb;
+  pending_count integer;
+BEGIN
+  PERFORM FROM public.punishment_rollout WHERE singleton FOR SHARE;
+  actor_role := public.lock_moderation_actor(p_actor_id, p_actor_discord_id, false);
+  IF p_pending IS NULL OR p_offset IS NULL OR p_offset NOT BETWEEN 0 AND 2147483597 THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Invalid Metastrike queue filter.';
+  END IF;
+  IF p_id IS NOT NULL THEN
+    SELECT public.staff_metastrike_item(r, m) INTO items
+    FROM public.metastrike_requests r JOIN public.members m ON m.id = r.member_id
+    WHERE r.id = p_id
+      AND public.can_use_accountability(p_actor_id, actor_role, m.id, m.role)
+      AND (m.is_active OR public.can_review_metastrike(actor_role, m.role));
+    IF items IS NULL THEN RAISE SQLSTATE 'PT404' USING MESSAGE = 'Metastrike request not found.'; END IF;
+    RETURN jsonb_build_object('item', items);
+  END IF;
+  SELECT count(*) INTO pending_count
+    FROM public.metastrike_requests r JOIN public.members m ON m.id = r.member_id
+    WHERE r.status = 'pending'
+      AND public.can_use_accountability(p_actor_id, actor_role, m.id, m.role)
+      AND (m.is_active OR public.can_review_metastrike(actor_role, m.role));
+  SELECT COALESCE(jsonb_agg(public.staff_metastrike_item(page.item, page.member)
+    ORDER BY page.pending_at, page.decision_at DESC, page.id), '[]')
+  INTO items FROM (
+    SELECT r AS item, m AS member, CASE WHEN p_pending THEN r.submitted_at END AS pending_at,
+      r.decided_at AS decision_at, r.id
+    FROM public.metastrike_requests r JOIN public.members m ON m.id = r.member_id
+    WHERE (r.status = 'pending') = p_pending
+      AND public.can_use_accountability(p_actor_id, actor_role, m.id, m.role)
+      AND (m.is_active OR public.can_review_metastrike(actor_role, m.role))
+    ORDER BY pending_at, decision_at DESC, r.id LIMIT 51 OFFSET p_offset
+  ) page;
+  RETURN jsonb_build_object('items', CASE WHEN jsonb_array_length(items) > 50 THEN items - 50 ELSE items END,
+    'pending_count', pending_count, 'next_offset', CASE WHEN jsonb_array_length(items) > 50 THEN p_offset + 50 END);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.decide_metastrike(
+  p_actor_id uuid, p_actor_discord_id text, p_id uuid, p_action text,
+  p_source_id uuid DEFAULT NULL, p_reason text DEFAULT NULL, p_context jsonb DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  actor_role text;
+  m public.members;
+  item public.metastrike_requests;
+  nightly public.nightly_strike_logs;
+  live_source uuid;
+  pass_id uuid;
+  now_at timestamptz;
+  next_status text := 'approved';
+  explanation text;
+  quota jsonb;
+  projection jsonb;
+BEGIN
+  PERFORM FROM public.punishment_rollout WHERE singleton FOR SHARE;
+  SELECT * INTO item FROM public.metastrike_requests WHERE id = p_id;
+  IF item.id IS NULL THEN
+    PERFORM public.lock_moderation_actor(p_actor_id, p_actor_discord_id, false);
+    RAISE SQLSTATE 'PT404' USING MESSAGE = 'Metastrike request not found.';
+  END IF;
+  m := public.lock_staff_target(p_actor_id, p_actor_discord_id, item.member_id);
+  SELECT role INTO STRICT actor_role FROM public.members WHERE id = p_actor_id;
+  IF NOT public.can_use_accountability(p_actor_id, actor_role, m.id, m.role)
+    OR (NOT m.is_active AND NOT public.can_review_metastrike(actor_role, m.role)) THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'You cannot manage this profile.';
+  END IF;
+  SELECT * INTO item FROM public.metastrike_requests WHERE id = p_id AND member_id = m.id;
+  IF NOT FOUND THEN RAISE SQLSTATE 'PT404' USING MESSAGE = 'Metastrike request not found.'; END IF;
+  now_at := clock_timestamp();
+  p_reason := public.metastrike_reason(p_reason);
+  IF p_action IS NULL OR p_action NOT IN ('approve', 'decline')
+    OR (p_action = 'decline' AND (p_reason IS NULL OR length(p_reason) > 500))
+    OR (p_action = 'approve' AND p_reason IS NOT NULL) THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Declines require an explanation of 1–500 characters.';
+  END IF;
+  IF item.status <> 'pending' THEN
+    IF item.reviewer_id = p_actor_id AND (
+      (p_action = 'approve' AND item.status IN ('checking', 'approved', 'closed')
+        AND (item.reviewed_source_id IS NOT DISTINCT FROM p_source_id OR (p_source_id IS NULL AND item.submitted_source_id IS NULL)))
+      OR (p_action = 'decline' AND item.status = 'declined' AND item.decision_reason = p_reason)) THEN
+      RETURN jsonb_build_object('success', true, 'item', public.staff_metastrike_item(item, m),
+        'projection', CASE WHEN item.status = 'approved' THEN jsonb_build_object(
+          'strikesUsed', m.strikes_used, 'metastrikesUsed', m.metastrikes_used, 'month', m.strike_cycle_month) END);
+    END IF;
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'This request has already been decided.';
+  END IF;
+
+  IF p_action = 'decline' THEN
+    next_status := 'declined';
+    explanation := p_reason;
+  ELSE
+    SELECT * INTO nightly FROM public.nightly_strike_logs
+      WHERE target_member_id = m.id AND sleep_cycle_date = item.cycle_date::text;
+    live_source := CASE WHEN nightly.record_type = 'strike' THEN nightly.id END;
+    IF (p_source_id IS NOT NULL AND live_source IS DISTINCT FROM p_source_id)
+      OR (item.submitted_source_id IS NOT NULL AND live_source IS DISTINCT FROM item.submitted_source_id
+        AND (live_source IS NOT NULL OR NOT public.metastrike_no_strike(m, item.cycle_date))) THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'The nightly strike source changed. Refresh before deciding.';
+    END IF;
+    IF NOT m.is_active THEN
+      next_status := 'closed';
+      explanation := 'This profile is inactive.';
+    ELSIF nightly.record_type = 'metastrike' THEN
+      next_status := 'closed';
+      explanation := 'This cycle already has a Metastrike.';
+    ELSIF live_source IS NULL THEN
+      IF public.metastrike_no_strike(m, item.cycle_date) THEN
+        next_status := 'closed';
+        explanation := 'This cycle has no strike to excuse.';
+      ELSE
+        PERFORM public.metastrike_check_cycle_snapshot(m, p_context, now_at);
+        IF (p_context->>'cutoff') IS NULL OR (p_context->>'anchor') IS NULL
+          OR item.cycle_date < (p_context->>'anchor')::date
+          OR now_at >= least(item.cutoff_at, (p_context->>'cutoff')::timestamptz) THEN
+          next_status := 'checking';
+        END IF;
+      END IF;
+    END IF;
+  END IF;
+
+  IF next_status = 'approved' THEN
+    PERFORM public.ensure_strike_pass_month(m, item.charge_month);
+    quota := public.metastrike_quota(m, item.charge_month);
+    IF (quota->>'used')::integer >= 3 OR (quota->>'used')::integer + (quota->>'reserved')::integer > 3 THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'This month no longer has an available Metastrike slot.';
+    END IF;
+    pass_id := COALESCE(nightly.id, gen_random_uuid());
+  END IF;
+
+  UPDATE public.metastrike_requests SET status = next_status, decided_at = now_at, reviewer_id = p_actor_id,
+    decision_reason = explanation, reviewed_source_id = live_source, pass_source_id = pass_id
+    WHERE member_id = item.member_id AND id = item.id AND status = 'pending' RETURNING * INTO STRICT item;
+
+  INSERT INTO public.moderation_actions(actor_id, target_id, action)
+    VALUES (p_actor_id, m.id, 'metastrike_' || p_action);
+
+  IF next_status = 'approved' THEN
+    projection := public.record_reviewed_pass(m, item, now_at);
+  END IF;
+  RETURN jsonb_build_object('success', true, 'item', public.staff_metastrike_item(item, m), 'projection', projection);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.metastrike_task_held(
+  task public.punishments, m public.members, now_at timestamptz, include_submission_window boolean
+) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  WITH local_day AS (
+    SELECT (now_at AT TIME ZONE public.strike_member_zone(CASE WHEN m.pending_effective_at <= now_at
+      THEN COALESCE(NULLIF(m.pending_timezone, ''), m.timezone) ELSE m.timezone END))::date AS value
+  ), sources AS (
+    SELECT s.*, EXISTS (SELECT FROM public.metastrike_requests r
+      WHERE r.member_id = m.id AND r.cycle_date = s.cycle_date AND r.status IN ('pending', 'checking')
+        AND (r.submitted_source_id IS NULL OR r.submitted_source_id = s.source_id)) AS has_request
+    FROM public.verified_monthly_strikes(m, task.earned_month) s
+  )
+  SELECT count(*) >= task.threshold_number * 3
+    AND count(*) - count(*) FILTER (WHERE source_type = 'nightly' AND has_request)
+      - least((public.metastrike_quota(m, task.earned_month)->>'remaining')::integer,
+        count(*) FILTER (WHERE source_type = 'nightly' AND NOT has_request
+          AND include_submission_window AND m.is_active
+          -- The Luxon anchor can still be yesterday around midnight or while a check-in is open.
+          AND cycle_date >= (SELECT value - 4 FROM local_day))) < task.threshold_number * 3
+  FROM sources;
+$$;
+
+REVOKE ALL ON FUNCTION public.can_use_accountability(uuid,text,uuid,text),
+  public.can_access_staff_punishment(uuid,text,public.members) FROM PUBLIC, anon, authenticated, service_role;
+
+COMMIT;
+
+-- Store revocable Discord sessions and make account-status changes atomic.
+BEGIN;
+
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS access_version uuid NOT NULL DEFAULT gen_random_uuid();
+
+CREATE TABLE IF NOT EXISTS public.member_sessions (
+  token_digest text PRIMARY KEY CHECK (token_digest ~ '^[0-9a-f]{64}$'),
+  member_id uuid NOT NULL REFERENCES public.members(id) ON DELETE CASCADE,
+  discord_id text NOT NULL CHECK (discord_id ~ '^[0-9]+$'),
+  access_version uuid NOT NULL,
+  signed_in_at timestamptz NOT NULL,
+  idle_expires_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  revoked_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS member_sessions_member ON public.member_sessions(member_id);
+CREATE INDEX IF NOT EXISTS member_sessions_expiration ON public.member_sessions(expires_at);
+
+-- Phase 3 uses the same Discord-keyed block records for admission.
+CREATE TABLE IF NOT EXISTS public.community_admission_blocks (
+  discord_id text PRIMARY KEY CHECK (discord_id ~ '^[0-9]+$'),
+  blocked_at timestamptz NOT NULL DEFAULT statement_timestamp()
+);
+
+ALTER TABLE public.member_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.community_admission_blocks ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.member_sessions, public.community_admission_blocks FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.invalidate_changed_member_access()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF NEW.is_active IS DISTINCT FROM OLD.is_active OR NEW.role IS DISTINCT FROM OLD.role
+    OR NEW.discord_id IS DISTINCT FROM OLD.discord_id THEN
+    IF NEW.is_active AND NOT OLD.is_active AND EXISTS (
+      SELECT FROM public.community_admission_blocks WHERE discord_id = NEW.discord_id
+    ) THEN
+      RAISE SQLSTATE 'PT403' USING MESSAGE = 'An Owner must lift the admission block before reactivation.';
+    END IF;
+    NEW.access_version := gen_random_uuid();
+    UPDATE public.member_sessions SET revoked_at = clock_timestamp()
+      WHERE member_id = OLD.id AND revoked_at IS NULL;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS invalidate_changed_member_access ON public.members;
+CREATE TRIGGER invalidate_changed_member_access
+  BEFORE UPDATE OF is_active, role, discord_id ON public.members
+  FOR EACH ROW EXECUTE FUNCTION public.invalidate_changed_member_access();
+
+CREATE OR REPLACE FUNCTION public.create_member_session(
+  p_member_id uuid, p_discord_id text, p_access_version uuid, p_token_digest text,
+  p_idle_seconds integer, p_staff_seconds integer, p_member_seconds integer
+) RETURNS timestamptz LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  profile public.members;
+  signed_in timestamptz;
+  expires timestamptz;
+BEGIN
+  SELECT * INTO profile FROM public.members WHERE id = p_member_id AND discord_id = p_discord_id
+    AND is_active AND access_version = p_access_version FOR SHARE;
+  IF NOT FOUND THEN RAISE SQLSTATE 'PT403' USING MESSAGE = 'Your linked profile changed. Sign in again.'; END IF;
+  signed_in := clock_timestamp();
+  expires := signed_in + make_interval(secs => CASE WHEN profile.role = 'member' THEN p_member_seconds ELSE p_staff_seconds END);
+  -- Remove expired rows opportunistically without waiting on active requests for other profiles.
+  DELETE FROM public.member_sessions WHERE token_digest IN (
+    SELECT token_digest FROM public.member_sessions WHERE expires_at <= signed_in
+    ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED
+  );
+  INSERT INTO public.member_sessions (token_digest, member_id, discord_id, access_version, signed_in_at,
+    idle_expires_at, expires_at)
+  VALUES (p_token_digest, profile.id, profile.discord_id, profile.access_version, signed_in,
+    least(expires, signed_in + make_interval(secs => p_idle_seconds)), expires);
+  RETURN expires;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.read_member_session(p_token_digest text, p_idle_seconds integer, p_touch boolean)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  profile public.members;
+  session public.member_sessions;
+  checked_at timestamptz;
+BEGIN
+  SELECT m.* INTO profile FROM public.members m JOIN public.member_sessions s ON s.member_id = m.id
+    WHERE s.token_digest = p_token_digest AND s.revoked_at IS NULL AND m.is_active
+      AND m.discord_id = s.discord_id AND m.access_version = s.access_version FOR SHARE OF m;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+
+  SELECT * INTO session FROM public.member_sessions WHERE token_digest = p_token_digest FOR UPDATE;
+  checked_at := clock_timestamp();
+  IF session.token_digest IS NULL OR session.revoked_at IS NOT NULL
+    OR session.idle_expires_at <= checked_at OR session.expires_at <= checked_at THEN
+    RETURN NULL;
+  END IF;
+  IF p_touch THEN
+    UPDATE public.member_sessions SET idle_expires_at = least(expires_at, checked_at + make_interval(secs => p_idle_seconds))
+      WHERE token_digest = p_token_digest;
+  END IF;
+
+  RETURN jsonb_build_object('memberId', profile.id, 'discordId', session.discord_id, 'role', profile.role,
+    'signedInAt', session.signed_in_at);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.revoke_member_session(p_token_digest text)
+RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = '' AS $$
+  UPDATE public.member_sessions SET revoked_at = clock_timestamp()
+    WHERE token_digest = p_token_digest AND revoked_at IS NULL;
+$$;
+
+CREATE OR REPLACE FUNCTION public.require_recent_staff_session(
+  p_actor_id uuid, p_session_digest text, p_recent_seconds integer
+) RETURNS void LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+  session public.member_sessions;
+  checked_at timestamptz;
+BEGIN
+  -- The caller has already locked the live actor and target.
+  SELECT * INTO session FROM public.member_sessions
+    WHERE token_digest = p_session_digest AND member_id = p_actor_id FOR SHARE;
+  checked_at := clock_timestamp();
+  IF session.token_digest IS NULL OR session.revoked_at IS NOT NULL
+    OR session.idle_expires_at <= checked_at OR session.expires_at <= checked_at THEN
+    RAISE SQLSTATE 'PT401' USING MESSAGE = 'Sign in with your linked Discord account.';
+  END IF;
+  IF p_recent_seconds IS NULL OR p_recent_seconds NOT BETWEEN 1 AND 3600
+    OR session.signed_in_at + make_interval(secs => p_recent_seconds) <= checked_at THEN
+    RAISE SQLSTATE 'PT428' USING MESSAGE = 'Sign in again with Discord to confirm this action.';
+  END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.set_member_active(
+  p_actor_id uuid, p_actor_discord_id text, p_session_digest text, p_recent_seconds integer,
+  p_target_id uuid, p_expected_active boolean, p_expected_access_version uuid, p_active boolean
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  target public.members;
+BEGIN
+  IF p_expected_active IS NULL OR p_active IS NULL OR p_expected_access_version IS NULL
+    OR p_expected_active = p_active THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Choose a change to the reviewed account status.';
+  END IF;
+  target := public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, p_target_id, false, false);
+  PERFORM public.require_recent_staff_session(p_actor_id, p_session_digest, p_recent_seconds);
+  IF target.is_active IS DISTINCT FROM p_expected_active OR target.access_version <> p_expected_access_version THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Account access changed. Refresh the roster and review it again.';
+  END IF;
+  -- The member trigger checks admission blocks and revokes sessions in this same transaction.
+  UPDATE public.members SET is_active = p_active, updated_at = statement_timestamp()
+    WHERE id = target.id RETURNING * INTO target;
+  INSERT INTO public.moderation_actions (actor_id, target_id, action)
+    VALUES (p_actor_id, target.id, CASE WHEN p_active THEN 'reactivate_member' ELSE 'deactivate_member' END);
+  RETURN to_jsonb(target);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.set_moderator_with_session(
+  p_actor_id uuid, p_actor_discord_id text, p_session_digest text, p_recent_seconds integer,
+  p_target_id uuid, p_expected_role text, p_new_role text
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  PERFORM public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, p_target_id, true, false);
+  PERFORM public.require_recent_staff_session(p_actor_id, p_session_digest, p_recent_seconds);
+  RETURN public.set_moderator(p_actor_id, p_actor_discord_id, p_target_id, p_expected_role, p_new_role);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.delete_member_with_session(
+  p_actor_id uuid, p_actor_discord_id text, p_session_digest text, p_recent_seconds integer, p_target_id uuid
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  PERFORM public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, p_target_id, true, false);
+  PERFORM public.require_recent_staff_session(p_actor_id, p_session_digest, p_recent_seconds);
+  RETURN public.moderate_roster_member(p_actor_id, p_actor_discord_id, p_target_id, 'delete_member');
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.invalidate_changed_member_access(),
+  public.require_recent_staff_session(uuid,text,integer),
+  public.create_member_session(uuid,text,uuid,text,integer,integer,integer),
+  public.read_member_session(text,integer,boolean),
+  public.revoke_member_session(text),
+  public.set_member_active(uuid,text,text,integer,uuid,boolean,uuid,boolean),
+  public.set_moderator_with_session(uuid,text,text,integer,uuid,text,text),
+  public.delete_member_with_session(uuid,text,text,integer,uuid)
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.create_member_session(uuid,text,uuid,text,integer,integer,integer),
+  public.read_member_session(text,integer,boolean),
+  public.revoke_member_session(text),
+  public.set_member_active(uuid,text,text,integer,uuid,boolean,uuid,boolean),
+  public.set_moderator_with_session(uuid,text,text,integer,uuid,text,text),
+  public.delete_member_with_session(uuid,text,text,integer,uuid)
+  TO service_role;
+
+COMMIT;
+
+-- Protect new enrollment and persist Discord-keyed admission decisions.
+BEGIN;
+
+ALTER TABLE public.members ADD COLUMN admission_recheck boolean NOT NULL DEFAULT false,
+  ADD COLUMN verified_discord_handle text;
+-- Previously linked profiles retain their admission. New profiles verify again on sign-in.
+ALTER TABLE public.members ALTER COLUMN admission_recheck SET DEFAULT true;
+
+-- The older app inserts directly with service_role. The admission RPC runs as
+-- its database owner and keeps enrollment open only through the checked path.
+REVOKE INSERT ON TABLE public.members FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE TABLE public.community_admission_exceptions (
+  discord_id text PRIMARY KEY CHECK (discord_id ~ '^[0-9]{1,20}$'),
+  approved_at timestamptz NOT NULL DEFAULT statement_timestamp()
+);
+CREATE TABLE public.community_admission_actions (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  actor_id uuid NOT NULL,
+  actor_discord_id text NOT NULL,
+  target_discord_id text NOT NULL,
+  action text NOT NULL CHECK (action IN ('approve', 'revoke', 'block', 'lift')),
+  recorded_at timestamptz NOT NULL DEFAULT statement_timestamp()
+);
+ALTER TABLE public.community_admission_exceptions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.community_admission_actions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.community_admission_exceptions, public.community_admission_actions
+  FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public.lock_community_identity(p_discord_id text)
+RETURNS void LANGUAGE sql SET search_path = '' AS $$
+  SELECT pg_advisory_xact_lock(hashtextextended('community-admission:' || p_discord_id, 0));
+$$;
+
+CREATE FUNCTION public.get_community_admission(p_discord_id text)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  SELECT jsonb_build_object(
+    'blocked', EXISTS (SELECT FROM public.community_admission_blocks WHERE discord_id = p_discord_id),
+    'approved', EXISTS (SELECT FROM public.community_admission_exceptions WHERE discord_id = p_discord_id),
+    'existing', EXISTS (SELECT FROM public.members WHERE discord_id = p_discord_id
+      AND (role = 'owner' OR NOT admission_recheck))
+  );
+$$;
+
+CREATE FUNCTION public.check_community_admission(p_discord_id text, p_guild_verified boolean, p_returning boolean)
+RETURNS void LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+  admission jsonb := public.get_community_admission(p_discord_id);
+BEGIN
+  IF (admission->>'blocked')::boolean THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'This Discord account is blocked. Contact the Owner.';
+  END IF;
+  IF p_guild_verified IS NOT TRUE AND NOT (admission->>'approved')::boolean
+    AND NOT (p_returning AND (admission->>'existing')::boolean) THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'Join the community Discord server or contact the Owner for access.';
+  END IF;
+END;
+$$;
+
+CREATE FUNCTION public.guard_admission_identity()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.discord_id IS NOT DISTINCT FROM OLD.discord_id THEN RETURN NEW; END IF;
+    NEW.admission_recheck := true;
+    NEW.verified_discord_handle := NULL;
+  END IF;
+  IF NEW.is_active AND EXISTS (SELECT FROM public.community_admission_blocks WHERE discord_id = NEW.discord_id) THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'This Discord account is blocked. Contact the Owner.';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER guard_admission_identity BEFORE INSERT OR UPDATE OF discord_id ON public.members
+  FOR EACH ROW EXECUTE FUNCTION public.guard_admission_identity();
+
+CREATE FUNCTION public.create_admitted_profile(
+  p_discord_id text, p_guild_verified boolean, p_profile jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  profile public.members;
+BEGIN
+  PERFORM public.lock_community_identity(p_discord_id);
+  PERFORM public.check_community_admission(p_discord_id, p_guild_verified, false);
+  INSERT INTO public.members (discord_id, discord_username, discord_handle, verified_discord_handle,
+    avatar_url, journal_url, bedtime_local, wake_time_local, timezone, weekly_schedule,
+    weekend_bedtime_local, weekend_wake_time_local, onboarding_completed, strike_cycle_month)
+  VALUES (p_discord_id, p_profile->>'discord_username', p_profile->>'discord_handle',
+    p_profile->>'verified_discord_handle', p_profile->>'avatar_url', p_profile->>'journal_url',
+    p_profile->>'bedtime_local', p_profile->>'wake_time_local', p_profile->>'timezone',
+    p_profile->'weekly_schedule', p_profile->>'weekend_bedtime_local',
+    p_profile->>'weekend_wake_time_local', true, p_profile->>'strike_cycle_month')
+  RETURNING * INTO profile;
+  RETURN to_jsonb(profile);
+END;
+$$;
+
+CREATE FUNCTION public.create_admitted_member_session(
+  p_member_id uuid, p_discord_id text, p_access_version uuid, p_token_digest text,
+  p_idle_seconds integer, p_staff_seconds integer, p_member_seconds integer, p_guild_verified boolean
+) RETURNS timestamptz LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  PERFORM public.lock_community_identity(p_discord_id);
+  PERFORM public.check_community_admission(p_discord_id, p_guild_verified, true);
+  RETURN public.create_member_session(p_member_id, p_discord_id, p_access_version, p_token_digest,
+    p_idle_seconds, p_staff_seconds, p_member_seconds);
+END;
+$$;
+
+CREATE FUNCTION public.set_community_admission(
+  p_actor_id uuid, p_actor_discord_id text, p_session_digest text, p_recent_seconds integer,
+  p_target_discord_id text, p_action text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  target public.members;
+  target_id uuid;
+  changed boolean;
+BEGIN
+  IF p_target_discord_id IS NULL OR p_target_discord_id !~ '^[0-9]{1,20}$'
+    OR p_action IS NULL OR p_action NOT IN ('approve', 'revoke', 'block', 'lift') THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Choose an admission action and a verified Discord user ID.';
+  END IF;
+  PERFORM public.lock_community_identity(p_target_discord_id);
+  SELECT id INTO target_id FROM public.members WHERE discord_id = p_target_discord_id;
+  IF target_id IS NULL THEN
+    PERFORM public.lock_moderation_actor(p_actor_id, p_actor_discord_id, true);
+  ELSE
+    target := public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, target_id, true, false);
+    IF target.discord_id IS DISTINCT FROM p_target_discord_id THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'The linked Discord account changed. Review the ID again.';
+    END IF;
+  END IF;
+  PERFORM public.require_recent_staff_session(p_actor_id, p_session_digest, p_recent_seconds);
+
+  CASE p_action
+    WHEN 'approve' THEN
+      INSERT INTO public.community_admission_exceptions (discord_id)
+        VALUES (p_target_discord_id) ON CONFLICT DO NOTHING;
+    WHEN 'revoke' THEN
+      DELETE FROM public.community_admission_exceptions WHERE discord_id = p_target_discord_id;
+    WHEN 'block' THEN
+      INSERT INTO public.community_admission_blocks (discord_id)
+        VALUES (p_target_discord_id) ON CONFLICT DO NOTHING;
+    WHEN 'lift' THEN
+      DELETE FROM public.community_admission_blocks WHERE discord_id = p_target_discord_id;
+  END CASE;
+  changed := FOUND;
+
+  IF p_action = 'block' AND target.is_active THEN
+    UPDATE public.members SET is_active = false, updated_at = statement_timestamp() WHERE id = target.id;
+  ELSIF p_action = 'revoke' AND changed AND target.admission_recheck THEN
+    UPDATE public.member_sessions SET revoked_at = clock_timestamp()
+      WHERE member_id = target.id AND revoked_at IS NULL;
+  END IF;
+  IF changed THEN
+    INSERT INTO public.community_admission_actions (actor_id, actor_discord_id, target_discord_id, action)
+      VALUES (p_actor_id, p_actor_discord_id, p_target_discord_id, p_action);
+  END IF;
+  RETURN public.get_community_admission(p_target_discord_id);
+END;
+$$;
+
+-- The old signature remains available during the Phase 2 app to Phase 3 migration window.
+CREATE FUNCTION public.set_moderator_with_session(
+  p_actor_id uuid, p_actor_discord_id text, p_session_digest text, p_recent_seconds integer,
+  p_target_id uuid, p_expected_role text, p_new_role text,
+  p_expected_discord_id text, p_expected_access_version uuid
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  target public.members := public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, p_target_id, true, false);
+BEGIN
+  PERFORM public.require_recent_staff_session(p_actor_id, p_session_digest, p_recent_seconds);
+  IF target.discord_id IS DISTINCT FROM p_expected_discord_id
+    OR target.access_version IS DISTINCT FROM p_expected_access_version THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'The reviewed account changed. Refresh the roster and review it again.';
+  END IF;
+  RETURN public.set_moderator(p_actor_id, p_actor_discord_id, p_target_id, p_expected_role, p_new_role);
+END;
+$$;
+
+CREATE FUNCTION public.record_community_nag_assist(
+  p_actor_id uuid, p_actor_discord_id text, p_session_digest text, p_target_id uuid, p_cycle_date date
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  already_assisted boolean;
+  checked_at timestamptz;
+  session public.member_sessions;
+BEGIN
+  IF p_actor_id = p_target_id THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Choose another member to help.';
+  END IF;
+  PERFORM 1 FROM public.members WHERE id IN (p_actor_id, p_target_id)
+    ORDER BY (role = 'owner') DESC, id FOR SHARE;
+  IF NOT EXISTS (SELECT FROM public.members WHERE id = p_target_id AND is_active) THEN
+    RAISE SQLSTATE 'PT404' USING MESSAGE = 'Member not found.';
+  END IF;
+  SELECT s.* INTO session FROM public.member_sessions s JOIN public.members m ON m.id = s.member_id
+    WHERE s.token_digest = p_session_digest AND m.id = p_actor_id AND m.discord_id = p_actor_discord_id
+      AND m.is_active AND s.discord_id = m.discord_id AND s.access_version = m.access_version FOR SHARE OF s;
+  checked_at := clock_timestamp();
+  IF session.token_digest IS NULL OR session.revoked_at IS NOT NULL
+    OR session.idle_expires_at <= checked_at OR session.expires_at <= checked_at THEN
+    RAISE SQLSTATE 'PT401' USING MESSAGE = 'Sign in with Discord.';
+  END IF;
+  INSERT INTO public.notification_logs (member_id, notification_type, local_date, dispatched_at)
+    VALUES (p_target_id, 'NAG_ASSIST:user_' || p_actor_id, p_cycle_date, statement_timestamp())
+    ON CONFLICT (member_id, notification_type, local_date) DO NOTHING;
+  already_assisted := NOT FOUND;
+  RETURN jsonb_build_object('alreadyAssisted', already_assisted, 'totalAssists', (
+    SELECT count(*) FROM public.notification_logs WHERE member_id = p_target_id
+      AND local_date = p_cycle_date AND notification_type LIKE 'NAG_ASSIST:%'
+  ));
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.lock_community_identity(text), public.check_community_admission(text,boolean,boolean),
+  public.guard_admission_identity(), public.get_community_admission(text),
+  public.create_admitted_profile(text,boolean,jsonb),
+  public.create_admitted_member_session(uuid,text,uuid,text,integer,integer,integer,boolean),
+  public.set_community_admission(uuid,text,text,integer,text,text),
+  public.set_moderator_with_session(uuid,text,text,integer,uuid,text,text,text,uuid),
+  public.record_community_nag_assist(uuid,text,text,uuid,date) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.get_community_admission(text), public.create_admitted_profile(text,boolean,jsonb),
+  public.create_admitted_member_session(uuid,text,uuid,text,integer,integer,integer,boolean),
+  public.set_community_admission(uuid,text,text,integer,text,text),
+  public.set_moderator_with_session(uuid,text,text,integer,uuid,text,text,text,uuid),
+  public.record_community_nag_assist(uuid,text,text,uuid,date) TO service_role;
+
+COMMIT;
+
+-- Close direct browser access and retain richer evidence for staff roster and activation writes.
+BEGIN;
+SET LOCAL search_path = pg_catalog;
+
+-- Supabase can grant both global and schema-specific defaults. PostgreSQL's
+-- built-in PUBLIC execute default can only be revoked at the global level.
+ALTER DEFAULT PRIVILEGES REVOKE ALL ON TABLES FROM PUBLIC, anon, authenticated;
+ALTER DEFAULT PRIVILEGES REVOKE ALL ON SEQUENCES FROM PUBLIC, anon, authenticated;
+ALTER DEFAULT PRIVILEGES REVOKE ALL ON FUNCTIONS FROM PUBLIC, anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM PUBLIC, anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM PUBLIC, anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM PUBLIC, anon, authenticated;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC, anon, authenticated;
+
+-- Application objects in public use the server Data API role. Include all
+-- current overloads and sequences, while leaving extension objects alone.
+DO $$
+DECLARE
+  object record;
+BEGIN
+  FOR object IN
+    SELECT c.oid::regclass AS name, c.relkind = 'S' AS is_sequence
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+      AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass
+        AND d.objid = c.oid AND d.deptype = 'e')
+    ORDER BY c.oid
+  LOOP
+    EXECUTE format('REVOKE ALL ON %s %s FROM PUBLIC, anon, authenticated',
+      CASE WHEN object.is_sequence THEN 'SEQUENCE' ELSE 'TABLE' END, object.name);
+  END LOOP;
+
+  FOR object IN
+    SELECT p.oid::regprocedure AS signature
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public'
+      AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
+        AND d.objid = p.oid AND d.deptype = 'e')
+    ORDER BY p.oid
+  LOOP
+    EXECUTE format('REVOKE ALL ON ROUTINE %s FROM PUBLIC, anon, authenticated', object.signature);
+  END LOOP;
+END;
+$$;
+
+-- Historical rows keep their original evidence. Audit snapshots deliberately
+-- omit session credentials, journal links, and other profile details.
+ALTER TABLE public.moderation_actions
+  ADD COLUMN IF NOT EXISTS actor_discord_id text,
+  ADD COLUMN IF NOT EXISTS details jsonb;
+
+CREATE OR REPLACE FUNCTION public.staff_roster_audit_state(m public.members, action text)
+RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT CASE
+    WHEN action IN ('approve_cooldown', 'cancel_cooldown', 'edit_schedule') THEN
+      jsonb_build_object('timezone', m.timezone, 'weekly_schedule', m.weekly_schedule,
+        'bedtime_local', m.bedtime_local, 'wake_time_local', m.wake_time_local,
+        'weekend_bedtime_local', m.weekend_bedtime_local, 'weekend_wake_time_local', m.weekend_wake_time_local,
+        'pending_timezone', m.pending_timezone, 'pending_weekly_schedule', m.pending_weekly_schedule,
+        'pending_bedtime_local', m.pending_bedtime_local, 'pending_wake_time_local', m.pending_wake_time_local,
+        'pending_weekend_bedtime_local', m.pending_weekend_bedtime_local,
+        'pending_weekend_wake_time_local', m.pending_weekend_wake_time_local,
+        'pending_effective_at', m.pending_effective_at)
+    WHEN action IN ('delete_member', 'toggle_active') THEN
+      jsonb_build_object('role', m.role, 'is_active', m.is_active)
+    ELSE jsonb_build_object('updated_at', m.updated_at)
+  END;
+$$;
+REVOKE ALL ON FUNCTION public.staff_roster_audit_state(public.members,text)
+  FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.moderate_roster_member(
+  p_actor_id uuid, p_actor_discord_id text, p_target_id uuid, p_action text,
+  p_updates jsonb DEFAULT '{}', p_expected_updated_at timestamptz DEFAULT NULL,
+  p_expected_pending jsonb DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members;
+  edited public.members;
+  before_state jsonb;
+  after_state jsonb;
+BEGIN
+  m := public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, p_target_id,
+    p_action IN ('toggle_active', 'delete_member'),
+    p_action IN ('approve_cooldown', 'cancel_cooldown', 'edit_member', 'edit_schedule'));
+  before_state := public.staff_roster_audit_state(m, p_action);
+  IF p_action = 'delete_member' THEN
+    DELETE FROM public.members WHERE id = m.id;
+  ELSIF p_action = 'toggle_active' THEN
+    UPDATE public.members SET is_active = (p_updates->>'is_active')::boolean,
+      updated_at = statement_timestamp() WHERE id = m.id RETURNING * INTO m;
+  ELSIF p_action IN ('approve_cooldown', 'cancel_cooldown') THEN
+    IF NOT m.is_active THEN RAISE SQLSTATE 'PT403' USING MESSAGE = 'This profile is inactive.'; END IF;
+    IF m.pending_effective_at IS NULL THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'There is no pending schedule to review.';
+    END IF;
+    PERFORM public.assert_reviewed_schedule(m, p_expected_pending);
+    m := public.apply_reviewed_schedule(m, p_action = 'approve_cooldown');
+  ELSIF p_action IN ('edit_member', 'edit_schedule') THEN
+    IF m.updated_at IS DISTINCT FROM p_expected_updated_at THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'The profile changed. Refresh the roster and try again.';
+    END IF;
+    edited := jsonb_populate_record(m, CASE WHEN p_action = 'edit_schedule' THEN p_updates
+      ELSE p_updates - ARRAY['bedtime_local', 'wake_time_local', 'timezone', 'weekend_bedtime_local',
+        'weekend_wake_time_local', 'weekly_schedule', 'pending_bedtime_local', 'pending_wake_time_local',
+        'pending_timezone', 'pending_weekend_bedtime_local', 'pending_weekend_wake_time_local',
+        'pending_weekly_schedule', 'pending_effective_at'] END);
+    UPDATE public.members SET discord_username = edited.discord_username, discord_handle = edited.discord_handle,
+      journal_url = edited.journal_url, bedtime_local = edited.bedtime_local, wake_time_local = edited.wake_time_local,
+      timezone = edited.timezone, weekend_bedtime_local = edited.weekend_bedtime_local,
+      weekend_wake_time_local = edited.weekend_wake_time_local, weekly_schedule = edited.weekly_schedule,
+      pending_bedtime_local = edited.pending_bedtime_local, pending_wake_time_local = edited.pending_wake_time_local,
+      pending_timezone = edited.pending_timezone, pending_weekend_bedtime_local = edited.pending_weekend_bedtime_local,
+      pending_weekend_wake_time_local = edited.pending_weekend_wake_time_local, pending_weekly_schedule = edited.pending_weekly_schedule,
+      pending_effective_at = edited.pending_effective_at, updated_at = statement_timestamp()
+      WHERE id = m.id RETURNING * INTO m;
+  ELSE
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Unknown roster action.';
+  END IF;
+
+  IF p_action <> 'delete_member' THEN
+    after_state := public.staff_roster_audit_state(m, p_action);
+  END IF;
+  INSERT INTO public.moderation_actions (actor_id, target_id, action, actor_discord_id, details)
+    VALUES (p_actor_id, m.id, p_action, p_actor_discord_id,
+      jsonb_build_object('before', before_state, 'after', after_state));
+  RETURN to_jsonb(m);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.set_member_active(
+  p_actor_id uuid, p_actor_discord_id text, p_session_digest text, p_recent_seconds integer,
+  p_target_id uuid, p_expected_active boolean, p_expected_access_version uuid, p_active boolean
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  target public.members;
+  before_state jsonb;
+BEGIN
+  IF p_expected_active IS NULL OR p_active IS NULL OR p_expected_access_version IS NULL
+    OR p_expected_active = p_active THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Choose a change to the reviewed account status.';
+  END IF;
+  target := public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, p_target_id, false, false);
+  PERFORM public.require_recent_staff_session(p_actor_id, p_session_digest, p_recent_seconds);
+  IF target.is_active IS DISTINCT FROM p_expected_active OR target.access_version <> p_expected_access_version THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Account access changed. Refresh the roster and review it again.';
+  END IF;
+  before_state := public.staff_roster_audit_state(target, 'toggle_active');
+  -- The member trigger checks admission blocks and revokes sessions in this same transaction.
+  UPDATE public.members SET is_active = p_active, updated_at = statement_timestamp()
+    WHERE id = target.id RETURNING * INTO target;
+  INSERT INTO public.moderation_actions (actor_id, target_id, action, actor_discord_id, details)
+    VALUES (p_actor_id, target.id, CASE WHEN p_active THEN 'reactivate_member' ELSE 'deactivate_member' END,
+      p_actor_discord_id, jsonb_build_object('before', before_state,
+        'after', public.staff_roster_audit_state(target, 'toggle_active')));
+  RETURN to_jsonb(target);
+END;
+$$;
+
+COMMIT;
+
+-- Keep correction evidence in the staff write transaction.
+BEGIN;
+
+CREATE OR REPLACE FUNCTION public.require_staff_correction_reason(p_reason text)
+RETURNS text LANGUAGE plpgsql IMMUTABLE SET search_path = '' AS $$
+DECLARE
+  reason text := regexp_replace(p_reason, '^[[:space:]]+|[[:space:]]+$', '', 'g');
+BEGIN
+  IF reason IS NULL OR char_length(reason) NOT BETWEEN 1 AND 500 THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Enter a reason of 1–500 characters.';
+  END IF;
+  RETURN reason;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.staff_sleep_audit_state(m public.members, p_cycle date)
+RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT jsonb_build_object('pending_effective_at', m.pending_effective_at,
+    'checked_in_at', COALESCE(s.in_bed_at, (
+      SELECT dispatched_at FROM public.notification_logs
+      WHERE member_id = m.id AND local_date = p_cycle AND notification_type = 'IN_BED_EARLY')),
+    'woke_up_at', COALESCE(s.woke_up_at, (
+      SELECT dispatched_at FROM public.notification_logs
+      WHERE member_id = m.id AND local_date = p_cycle AND notification_type = 'WOKE_UP')))
+  FROM (SELECT 1) AS cycle
+  LEFT JOIN public.sleep_logs AS s ON s.member_id = m.id AND s.cycle_date = p_cycle::text;
+$$;
+
+ALTER TABLE public.moderation_actions ADD COLUMN IF NOT EXISTS reason text;
+
+CREATE OR REPLACE FUNCTION public.moderate_sleep(
+  p_actor_id uuid, p_actor_discord_id text, p_target_id uuid, p_action text, p_cycle date, p_now timestamptz,
+  p_expected_updated_at timestamptz, p_entry jsonb DEFAULT NULL, p_guarded boolean DEFAULT false,
+  p_expected_in_bed_at timestamptz DEFAULT NULL, p_expected_sleep_updated_at timestamptz DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members;
+  saved public.sleep_logs;
+  entry public.sleep_logs;
+  checked_in_at timestamptz;
+  receipt text;
+  result jsonb;
+  before_state jsonb;
+  audit_reason text;
+BEGIN
+  m := public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, p_target_id, false, true);
+  IF NOT m.is_active THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'This profile is inactive.';
+  END IF;
+  IF m.updated_at IS DISTINCT FROM p_expected_updated_at THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'This profile changed. Refresh and try again.';
+  END IF;
+
+  -- Existing app releases can complete their already-open staff requests during the migration window.
+  IF p_entry ? 'staff_reason' THEN
+    audit_reason := public.require_staff_correction_reason(p_entry->>'staff_reason');
+    p_entry := p_entry - 'staff_reason';
+  END IF;
+  before_state := public.staff_sleep_audit_state(m, p_cycle);
+
+  IF p_guarded AND p_action = 'log_wake' THEN
+    result := public.complete_active_check_in(m.discord_id, p_expected_in_bed_at,
+      p_entry || jsonb_build_object('member_id', m.id, 'cycle_date', p_cycle::text));
+  ELSIF p_action IN ('cancel_checkin', 'cancel_pending_and_checkin') THEN
+    m := public.cancel_sleep_check_in(m.id, p_cycle, p_action = 'cancel_pending_and_checkin');
+    result := jsonb_build_object('member', to_jsonb(m));
+  ELSIF p_action IN ('check_in', 'wake_up', 'log_wake') THEN
+    SELECT * INTO saved FROM public.sleep_logs WHERE member_id = m.id AND cycle_date = p_cycle::text;
+    IF p_action = 'log_wake' THEN
+      -- The route uses sleep history first and falls back to the check-in receipt.
+      SELECT COALESCE(saved.in_bed_at, (
+        SELECT dispatched_at FROM public.notification_logs
+          WHERE member_id = m.id AND local_date = p_cycle AND notification_type = 'IN_BED_EARLY'
+      )) INTO checked_in_at;
+      IF saved.updated_at IS DISTINCT FROM p_expected_sleep_updated_at OR
+        checked_in_at IS DISTINCT FROM p_expected_in_bed_at THEN
+        RAISE SQLSTATE 'PT409' USING MESSAGE = 'The sleep evidence changed. Refresh and try again.';
+      END IF;
+    END IF;
+    entry := jsonb_populate_record(saved, p_entry);
+    INSERT INTO public.sleep_logs (
+      member_id, cycle_date, timezone, target_bedtime, target_wake_time, in_bed_at, in_bed_local_time,
+      woke_up_at, woke_up_local_time, wake_source, duration_minutes, status
+    ) VALUES (
+      m.id, p_cycle::text, CASE WHEN m.pending_effective_at <= p_now THEN COALESCE(m.pending_timezone, m.timezone)
+        ELSE m.timezone END, entry.target_bedtime, entry.target_wake_time, entry.in_bed_at, entry.in_bed_local_time,
+      entry.woke_up_at, entry.woke_up_local_time, entry.wake_source, entry.duration_minutes, COALESCE(entry.status, 'on_time')
+    ) ON CONFLICT (member_id, cycle_date) DO UPDATE SET
+      timezone = EXCLUDED.timezone, target_bedtime = EXCLUDED.target_bedtime,
+      target_wake_time = EXCLUDED.target_wake_time, in_bed_at = EXCLUDED.in_bed_at, in_bed_local_time = EXCLUDED.in_bed_local_time,
+      woke_up_at = EXCLUDED.woke_up_at, woke_up_local_time = EXCLUDED.woke_up_local_time, wake_source = EXCLUDED.wake_source,
+      duration_minutes = EXCLUDED.duration_minutes, status = EXCLUDED.status, updated_at = statement_timestamp()
+    RETURNING * INTO saved;
+
+    receipt := CASE WHEN p_action = 'check_in' THEN 'IN_BED_EARLY' ELSE 'WOKE_UP' END;
+    IF p_action <> 'log_wake' THEN
+      DELETE FROM public.notification_logs WHERE member_id = m.id AND local_date = p_cycle
+        AND notification_type IN ('IN_BED_EARLY', 'WOKE_UP') AND notification_type <> receipt;
+    END IF;
+    INSERT INTO public.notification_logs (member_id, notification_type, local_date, dispatched_at)
+      VALUES (m.id, receipt, p_cycle, p_now)
+      ON CONFLICT (member_id, notification_type, local_date) DO UPDATE SET dispatched_at = EXCLUDED.dispatched_at;
+
+    UPDATE public.members SET
+      last_notified_stage = CASE WHEN p_action = 'check_in' THEN receipt
+        WHEN last_notified_stage = 'IN_BED_EARLY' AND last_notified_cycle_date = p_cycle::text THEN NULL
+        ELSE last_notified_stage END,
+      last_notified_cycle_date = CASE WHEN p_action = 'check_in' THEN p_cycle::text ELSE last_notified_cycle_date END,
+      last_woke_up_at = CASE WHEN p_action = 'check_in' THEN NULL
+        WHEN last_woke_up_at IS NULL OR entry.woke_up_at >= last_woke_up_at THEN entry.woke_up_at ELSE last_woke_up_at END,
+      last_wake_cycle_date = CASE WHEN p_action = 'check_in' THEN NULL
+        WHEN last_woke_up_at IS NULL OR entry.woke_up_at >= last_woke_up_at THEN p_cycle::text ELSE last_wake_cycle_date END,
+      updated_at = statement_timestamp()
+      WHERE id = m.id RETURNING * INTO m;
+    result := jsonb_build_object('member', to_jsonb(m), 'sleep_log', to_jsonb(saved));
+  ELSE
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Unknown sleep correction.';
+  END IF;
+
+  SELECT * INTO STRICT m FROM public.members WHERE id = p_target_id;
+  INSERT INTO public.moderation_actions(actor_id, target_id, action, actor_discord_id, reason, details)
+    VALUES (p_actor_id, p_target_id, p_action, p_actor_discord_id, audit_reason,
+      jsonb_build_object('cycle_date', p_cycle, 'before', before_state,
+        'after', public.staff_sleep_audit_state(m, p_cycle)));
+  RETURN result;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.moderate_cancel_pending_check_in(
+  p_actor_id uuid, p_actor_discord_id text, p_target_id uuid, p_cycle date, p_now timestamptz,
+  p_expected_updated_at timestamptz, p_expected_pending jsonb, p_reason text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members := public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, p_target_id, false, true);
+BEGIN
+  IF NOT public.pending_schedule_matches(m, p_expected_pending) THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'The pending schedule changed. Refresh and review it again.';
+  END IF;
+  RETURN public.moderate_sleep(p_actor_id, p_actor_discord_id, p_target_id,
+    CASE WHEN m.pending_effective_at > clock_timestamp() THEN 'cancel_pending_and_checkin' ELSE 'cancel_checkin' END, p_cycle,
+    p_now, p_expected_updated_at, jsonb_build_object('staff_reason', p_reason));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.moderate_roster_member(
+  p_actor_id uuid, p_actor_discord_id text, p_target_id uuid, p_action text,
+  p_updates jsonb DEFAULT '{}', p_expected_updated_at timestamptz DEFAULT NULL,
+  p_expected_pending jsonb DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members;
+  edited public.members;
+  before_state jsonb;
+  after_state jsonb;
+  audit_reason text;
+BEGIN
+  m := public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, p_target_id,
+    p_action IN ('toggle_active', 'delete_member'),
+    p_action IN ('approve_cooldown', 'cancel_cooldown', 'edit_member', 'edit_schedule'));
+  before_state := public.staff_roster_audit_state(m, p_action);
+  IF p_action = 'delete_member' THEN
+    IF p_updates ? 'staff_reason' THEN
+      audit_reason := public.require_staff_correction_reason(p_updates->>'staff_reason');
+    END IF;
+    DELETE FROM public.members WHERE id = m.id;
+  ELSIF p_action = 'toggle_active' THEN
+    UPDATE public.members SET is_active = (p_updates->>'is_active')::boolean,
+      updated_at = statement_timestamp() WHERE id = m.id RETURNING * INTO m;
+  ELSIF p_action IN ('approve_cooldown', 'cancel_cooldown') THEN
+    IF NOT m.is_active THEN RAISE SQLSTATE 'PT403' USING MESSAGE = 'This profile is inactive.'; END IF;
+    IF m.pending_effective_at IS NULL THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'There is no pending schedule to review.';
+    END IF;
+    PERFORM public.assert_reviewed_schedule(m, p_expected_pending);
+    m := public.apply_reviewed_schedule(m, p_action = 'approve_cooldown');
+  ELSIF p_action IN ('edit_member', 'edit_schedule') THEN
+    IF m.updated_at IS DISTINCT FROM p_expected_updated_at THEN
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'The profile changed. Refresh the roster and try again.';
+    END IF;
+    edited := jsonb_populate_record(m, CASE WHEN p_action = 'edit_schedule' THEN p_updates
+      ELSE p_updates - ARRAY['bedtime_local', 'wake_time_local', 'timezone', 'weekend_bedtime_local',
+        'weekend_wake_time_local', 'weekly_schedule', 'pending_bedtime_local', 'pending_wake_time_local',
+        'pending_timezone', 'pending_weekend_bedtime_local', 'pending_weekend_wake_time_local',
+        'pending_weekly_schedule', 'pending_effective_at'] END);
+    UPDATE public.members SET discord_username = edited.discord_username, discord_handle = edited.discord_handle,
+      journal_url = edited.journal_url, bedtime_local = edited.bedtime_local, wake_time_local = edited.wake_time_local,
+      timezone = edited.timezone, weekend_bedtime_local = edited.weekend_bedtime_local,
+      weekend_wake_time_local = edited.weekend_wake_time_local, weekly_schedule = edited.weekly_schedule,
+      pending_bedtime_local = edited.pending_bedtime_local, pending_wake_time_local = edited.pending_wake_time_local,
+      pending_timezone = edited.pending_timezone, pending_weekend_bedtime_local = edited.pending_weekend_bedtime_local,
+      pending_weekend_wake_time_local = edited.pending_weekend_wake_time_local, pending_weekly_schedule = edited.pending_weekly_schedule,
+      pending_effective_at = edited.pending_effective_at, updated_at = statement_timestamp()
+      WHERE id = m.id RETURNING * INTO m;
+  ELSE
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Unknown roster action.';
+  END IF;
+
+  IF p_action <> 'delete_member' THEN
+    after_state := public.staff_roster_audit_state(m, p_action);
+  END IF;
+  INSERT INTO public.moderation_actions (actor_id, target_id, action, actor_discord_id, reason, details)
+    VALUES (p_actor_id, m.id, p_action, p_actor_discord_id, audit_reason,
+      jsonb_build_object('before', before_state, 'after', after_state));
+  RETURN to_jsonb(m);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.delete_member_with_session(
+  p_actor_id uuid, p_actor_discord_id text, p_session_digest text, p_recent_seconds integer, p_target_id uuid, p_reason text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  PERFORM public.lock_staff_roster_target(p_actor_id, p_actor_discord_id, p_target_id, true, false);
+  PERFORM public.require_recent_staff_session(p_actor_id, p_session_digest, p_recent_seconds);
+  RETURN public.moderate_roster_member(p_actor_id, p_actor_discord_id, p_target_id, 'delete_member', jsonb_build_object('staff_reason', p_reason));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.purge_moderation_demo_members(
+  p_actor_id uuid, p_actor_discord_id text, p_profiles jsonb, p_reason text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  purged jsonb;
+  audit_reason text;
+BEGIN
+  PERFORM public.lock_moderation_actor(p_actor_id, p_actor_discord_id, true);
+  audit_reason := public.require_staff_correction_reason(p_reason);
+  WITH removed AS (
+    DELETE FROM public.members AS m
+    USING jsonb_to_recordset(p_profiles) AS demo(id uuid, discord_username text, discord_handle text, journal_url text)
+    WHERE m.id = demo.id AND m.role <> 'owner' AND m.discord_id IS NULL
+      AND (m.discord_username, m.discord_handle, m.journal_url)
+        IS NOT DISTINCT FROM (demo.discord_username, demo.discord_handle, demo.journal_url)
+    RETURNING m.id, m.discord_username, m.role, m.is_active
+  ), audited AS (
+    INSERT INTO public.moderation_actions(actor_id, target_id, action, actor_discord_id, reason, details)
+      SELECT p_actor_id, id, 'purge_seed_member', p_actor_discord_id, audit_reason,
+        jsonb_build_object('before', jsonb_build_object('role', role, 'is_active', is_active), 'after', NULL)
+      FROM removed
+  )
+  SELECT COALESCE(jsonb_agg(jsonb_build_object('id', id, 'discord_username', discord_username)), '[]'::jsonb) INTO purged FROM removed;
+  RETURN purged;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.purge_moderation_demo_members(
+  p_actor_id uuid, p_actor_discord_id text, p_profiles jsonb
+) RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path = '' AS $$
+  SELECT public.purge_moderation_demo_members(p_actor_id, p_actor_discord_id, p_profiles, 'Remove verified demo profiles');
+$$;
+
+CREATE OR REPLACE FUNCTION public.moderate_strike_counts(
+  p_actor_id uuid, p_actor_discord_id text, p_member_id uuid, p_strikes integer, p_passes integer, p_relative boolean,
+  p_reason text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  audit_reason text := public.require_staff_correction_reason(p_reason);
+  projection jsonb;
+BEGIN
+  projection := public.moderate_strike_counts(p_actor_id, p_actor_discord_id, p_member_id, p_strikes,
+    p_passes, p_relative);
+  INSERT INTO public.moderation_actions(actor_id, target_id, action, actor_discord_id, reason, details)
+    VALUES (p_actor_id, p_member_id, 'adjust_passes', p_actor_discord_id, audit_reason,
+      jsonb_build_object('month', projection->>'month', 'metastrikes_used', projection->'metastrikesUsed'));
+  RETURN projection;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.moderate_nightly_strike(
+  p_actor_id uuid, p_actor_discord_id text, p_member_id uuid, p_cycle text, p_month text,
+  p_previous_type text, p_type text, p_reason text, p_now timestamptz, p_month_start timestamptz,
+  p_strike_cutoff timestamptz, p_replacement_until timestamptz, p_schedule_revision integer
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  target public.members;
+  audit_reason text := p_reason;
+  outcome jsonb;
+BEGIN
+  IF p_type IS NULL OR p_type NOT IN ('clear', 'metastrike') THEN
+    RAISE SQLSTATE 'PT400' USING MESSAGE = 'Unsupported staff strike action.';
+  END IF;
+  PERFORM FROM public.punishment_rollout WHERE singleton FOR SHARE;
+  target := public.lock_moderation_target(p_actor_id, p_actor_discord_id, p_member_id, p_type = 'clear');
+  IF p_type = 'clear' AND p_previous_type IS DISTINCT FROM 'metastrike' THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Use Review strikes to remove a dated strike.';
+  END IF;
+  IF p_type = 'metastrike' AND NOT target.is_active THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'This profile is inactive.';
+  END IF;
+  IF p_type = 'clear' THEN
+    audit_reason := public.require_staff_correction_reason(audit_reason);
+  END IF;
+  outcome := public.apply_nightly_strike(p_member_id, p_cycle, p_month, p_previous_type, p_type,
+    audit_reason, p_now, p_month_start, p_strike_cutoff, p_replacement_until, p_actor_id::text, p_schedule_revision);
+  IF p_type = 'clear' AND outcome ? 'metastrikesUsed' THEN
+    INSERT INTO public.moderation_actions(actor_id, target_id, action, actor_discord_id, reason, details)
+      VALUES (p_actor_id, target.id, 'clear_metastrike', p_actor_discord_id, audit_reason,
+        jsonb_build_object('cycle_date', p_cycle, 'month', outcome->>'month',
+          'metastrikes_used', outcome->'metastrikesUsed'));
+  END IF;
+  RETURN outcome;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.require_staff_correction_reason(text), public.staff_sleep_audit_state(public.members,date),
+  public.moderate_cancel_pending_check_in(uuid,text,uuid,date,timestamptz,timestamptz,jsonb,text),
+  public.delete_member_with_session(uuid,text,text,integer,uuid,text),
+  public.purge_moderation_demo_members(uuid,text,jsonb,text),
+  public.moderate_strike_counts(uuid,text,uuid,integer,integer,boolean,text)
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION
+  public.moderate_cancel_pending_check_in(uuid,text,uuid,date,timestamptz,timestamptz,jsonb,text),
+  public.delete_member_with_session(uuid,text,text,integer,uuid,text),
+  public.purge_moderation_demo_members(uuid,text,jsonb,text),
+  public.moderate_strike_counts(uuid,text,uuid,integer,integer,boolean,text) TO service_role;
+
+COMMIT;
+
+-- Take a fresh inventory under the write lock before closing the legacy rotation path.
+BEGIN;
+LOCK TABLE public.push_subscriptions IN SHARE ROW EXCLUSIVE MODE;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM public.push_subscriptions AS subscription
+    JOIN public.members AS member ON member.id = subscription.member_id
+    WHERE member.is_active AND subscription.rotation_digest IS NULL) THEN
+    RAISE EXCEPTION 'Repair active legacy push bindings before applying this migration.';
+  END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.bind_push_subscription(
+  p_member_id uuid, p_discord_id text, p_endpoint text, p_previous text,
+  p_p256dh text, p_auth text, p_digest text, p_personal boolean,
+  p_community boolean, p_user_agent text
+) RETURNS jsonb
+LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+  binding public.push_subscriptions%ROWTYPE;
+  background boolean := p_member_id IS NULL;
+BEGIN
+  IF p_digest IS NULL OR p_digest !~ '^[a-f0-9]{64}$' OR (background AND p_previous IS NULL) THEN
+    RETURN jsonb_build_object('code', 'credential_required');
+  END IF;
+
+  IF background THEN
+    SELECT * INTO binding FROM public.push_subscriptions
+      WHERE rotation_digest = p_digest FOR UPDATE;
+  ELSE
+    SELECT * INTO binding FROM public.push_subscriptions
+      WHERE endpoint = COALESCE(p_previous, p_endpoint) FOR UPDATE;
+    IF NOT FOUND AND p_previous IS NOT NULL THEN
+      -- Recover the exact retry of a rotation whose response was lost.
+      SELECT * INTO binding FROM public.push_subscriptions
+        WHERE endpoint = p_endpoint AND previous_endpoint = p_previous FOR UPDATE;
+      IF NOT FOUND AND NOT background THEN
+        SELECT * INTO binding FROM public.push_subscriptions
+          WHERE member_id = p_member_id AND rotation_digest = p_digest FOR UPDATE;
+      END IF;
+    END IF;
+  END IF;
+
+  IF binding.id IS NULL AND background THEN
+    RETURN jsonb_build_object('code', 'credential_required');
+  END IF;
+  IF NOT background AND binding.id IS NOT NULL AND binding.member_id <> p_member_id THEN
+    RETURN jsonb_build_object('code', 'endpoint_conflict');
+  END IF;
+
+  -- Recheck active identity while holding a lock that excludes profile deactivation.
+  PERFORM 1 FROM public.members
+    WHERE id = COALESCE(p_member_id, binding.member_id) AND is_active
+      AND (background OR discord_id = p_discord_id)
+    FOR SHARE;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('code', 'inactive_owner');
+  END IF;
+
+  IF binding.id IS NULL THEN
+    IF p_previous IS NOT NULL THEN
+      RETURN jsonb_build_object('code', 'binding_missing');
+    END IF;
+    INSERT INTO public.push_subscriptions (
+      member_id, endpoint, p256dh_key, auth_key, notify_personal,
+      notify_community, user_agent, rotation_digest
+    ) VALUES (
+      p_member_id, p_endpoint, p_p256dh, p_auth, COALESCE(p_personal, true),
+      COALESCE(p_community, true), p_user_agent, p_digest
+    ) RETURNING * INTO binding;
+  ELSIF p_previous IS NOT NULL AND binding.endpoint <> p_previous THEN
+    IF binding.previous_endpoint IS DISTINCT FROM p_previous
+       OR binding.endpoint <> p_endpoint OR binding.p256dh_key <> p_p256dh
+       OR binding.auth_key <> p_auth THEN
+      IF NOT background AND binding.rotation_digest = p_digest THEN
+        RETURN jsonb_build_object('code', 'stale_endpoint', 'confirmed_endpoint', binding.endpoint);
+      END IF;
+      RETURN jsonb_build_object('code', 'stale_endpoint');
+    END IF;
+    IF NOT background AND (p_personal IS NOT NULL OR p_community IS NOT NULL
+       OR binding.rotation_digest IS DISTINCT FROM p_digest) THEN
+      UPDATE public.push_subscriptions SET
+        notify_personal = COALESCE(p_personal, notify_personal),
+        notify_community = COALESCE(p_community, notify_community),
+        rotation_digest = p_digest
+      WHERE id = binding.id RETURNING * INTO binding;
+    END IF;
+  ELSE
+    IF background AND binding.endpoint = p_endpoint
+       AND (binding.p256dh_key <> p_p256dh OR binding.auth_key <> p_auth) THEN
+      RETURN jsonb_build_object('code', 'stale_endpoint');
+    END IF;
+    UPDATE public.push_subscriptions SET
+      previous_endpoint = CASE WHEN endpoint <> p_endpoint THEN endpoint ELSE previous_endpoint END,
+      endpoint = p_endpoint,
+      p256dh_key = p_p256dh,
+      auth_key = p_auth,
+      notify_personal = CASE WHEN background THEN notify_personal ELSE COALESCE(p_personal, notify_personal) END,
+      notify_community = CASE WHEN background THEN notify_community ELSE COALESCE(p_community, notify_community) END,
+      user_agent = COALESCE(p_user_agent, user_agent),
+      rotation_digest = p_digest
+    WHERE id = binding.id RETURNING * INTO binding;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'code', 'ok',
+    'notify_personal', binding.notify_personal,
+    'notify_community', binding.notify_community
+  );
+EXCEPTION WHEN unique_violation THEN
+  RETURN jsonb_build_object('code', 'endpoint_conflict');
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.bind_push_subscription(uuid,text,text,text,text,text,text,boolean,boolean,text)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.bind_push_subscription(uuid,text,text,text,text,text,text,boolean,boolean,text)
+  TO service_role;
 
 COMMIT;

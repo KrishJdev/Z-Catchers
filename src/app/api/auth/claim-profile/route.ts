@@ -1,33 +1,38 @@
 import { NextResponse } from 'next/server';
-import { supabaseAdmin, insertMemberSafe } from '@/lib/db';
+import { supabaseAdmin } from '@/lib/db';
 import {
   verifyClaimToken,
-  createSessionToken,
-  setSessionCookie,
+  isSameOriginMutation,
+  SessionUnavailableError,
+  startDiscordSession,
   sanitizeMember,
-  hasDatabaseModeratorRole,
 } from '@/lib/auth';
 import { isValidTimezone, DAY_KEYS, type WeeklySchedule } from '@/lib/timezone';
 import { DateTime } from 'luxon';
+import { DISCORD_ID_PATTERN, getCommunityAdmission, getCommunityGuildId } from '@/lib/communityAdmission';
+import { punishmentResponse } from '@/lib/punishments';
 
 const DISCORD_JOURNAL_REGEX = /^https:\/\/(ptb\.|canary\.)?discord\.com\/channels\/\d+\/\d+(\/\d+)?$/;
 const TIME_FORMAT_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 
+function hasGuildProof(verifiedGuildId: string | null | undefined): boolean {
+  return Boolean(verifiedGuildId && verifiedGuildId === getCommunityGuildId());
+}
+
+function readClaim(request: Request) {
+  const cookieMatch = (request.headers.get('cookie') || '').match(/(?:^|;\s*)zcatchers_claim_token=([^;]+)/);
+  return verifyClaimToken(cookieMatch?.[1]);
+}
+
 /**
  * GET: Retrieve the verified Discord identity for onboarding.
  *
- * @param request - Incoming HTTP request with claim_token query or cookie
+ * @param request - Incoming HTTP request with the HttpOnly claim cookie
  * @returns JSON response with verified Discord user details
  */
 export async function GET(request: Request) {
   try {
-    const { searchParams } = new URL(request.url);
-    const queryToken = searchParams.get('claim_token');
-    const cookieHeader = request.headers.get('cookie') || '';
-    const cookieMatch = cookieHeader.match(/zcatchers_claim_token=([^;]+)/);
-    const token = queryToken || (cookieMatch ? decodeURIComponent(cookieMatch[1]) : null);
-
-    const payload = verifyClaimToken(token);
+    const payload = readClaim(request);
     if (!payload) {
       return NextResponse.json(
         { valid: false, error: 'Invalid or expired claim session. Please log in with Discord again.' },
@@ -35,7 +40,11 @@ export async function GET(request: Request) {
       );
     }
 
-    return NextResponse.json({
+    const admission = await getCommunityAdmission(payload.discordId);
+    if (admission.blocked || (!admission.approved && !hasGuildProof(payload.verifiedGuildId))) {
+      return punishmentResponse({ valid: false, error: 'Your Discord account is not eligible for enrollment.' }, 403);
+    }
+    return punishmentResponse({
       valid: true,
       discordUser: {
         id: payload.discordId,
@@ -55,18 +64,21 @@ export async function GET(request: Request) {
  * POST: Finalize first-time Discord onboarding.
  * Creates a Discord-linked member with an initial bedtime, timezone, and journal URL.
  *
- * @param request - Incoming HTTP request containing claim_token, option, and schedule parameters
- * @returns JSON response with 90-day session cookie and sanitized member profile
+ * @param request - Incoming HTTP request with the claim cookie and schedule parameters
+ * @returns JSON response with revocable session cookie and sanitized member profile
  */
 export async function POST(request: Request) {
   try {
+    if (!isSameOriginMutation(request)) {
+      return NextResponse.json({ error: 'Use a same-origin request.' }, { status: 403 });
+    }
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return NextResponse.json({ error: 'Invalid onboarding request.' }, { status: 400 });
     }
     const {
-      claim_token,
       option,
+      expected_discord_id,
       discord_username,
       discord_handle,
       journal_url,
@@ -82,18 +94,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'This endpoint only supports new Discord profiles.' }, { status: 400 });
     }
 
-    const stringFields = ['claim_token', 'discord_username', 'discord_handle', 'journal_url', 'bedtime_local',
+    const stringFields = ['discord_username', 'discord_handle', 'journal_url', 'bedtime_local',
       'wake_time_local', 'timezone', 'weekend_bedtime_local', 'weekend_wake_time_local'];
     if (stringFields.some(field => body[field] != null && typeof body[field] !== 'string')) {
       return NextResponse.json({ error: 'Onboarding text fields must be strings.' }, { status: 400 });
     }
 
     // Verify the signed onboarding token
-    const cookieHeader = request.headers.get('cookie') || '';
-    const cookieMatch = cookieHeader.match(/zcatchers_claim_token=([^;]+)/);
-    const rawToken = claim_token || (cookieMatch ? decodeURIComponent(cookieMatch[1]) : null);
-
-    const payload = verifyClaimToken(rawToken);
+    const payload = readClaim(request);
     if (!payload) {
       return NextResponse.json(
         {
@@ -104,7 +112,17 @@ export async function POST(request: Request) {
       );
     }
 
-    // 2. Prevent duplicate claims: verify no active member already has this discordId
+    if (typeof expected_discord_id !== 'string' || !DISCORD_ID_PATTERN.test(expected_discord_id)) {
+      return punishmentResponse({ error: 'Review the Discord account before creating a profile.' }, 400);
+    }
+    if (expected_discord_id !== payload.discordId) {
+      return punishmentResponse({
+        code: 'CLAIM_IDENTITY_CHANGED',
+        error: 'The Discord account changed. Review the current account before continuing.',
+      }, 409);
+    }
+
+    // Check if this Discord account already has a profile.
     const { data: existingLinked, error: lookupError } = await supabaseAdmin
       .from('members')
       .select('*')
@@ -119,28 +137,8 @@ export async function POST(request: Request) {
     }
 
     if (existingLinked) {
-      // If already linked, directly issue rolling session cookie
-
-      const isDbMod = hasDatabaseModeratorRole(existingLinked.role);
-      const sessionToken = createSessionToken(
-        {
-          memberId: existingLinked.id,
-          discordId: payload.discordId,
-          isModerator: isDbMod,
-        },
-        90
-      );
-      const res = NextResponse.json({
-        success: true,
-        member: sanitizeMember(existingLinked),
-        token: sessionToken,
-        message: 'Account is already linked. Logged in successfully.',
-      });
-      setSessionCookie(res, sessionToken);
-      res.cookies.set({ name: 'zcatchers_claim_token', value: '', maxAge: 0, path: '/' });
-      return res;
+      return NextResponse.json({ error: 'Your account is already linked. Sign in with Discord to continue.' }, { status: 409 });
     }
-
 
     const cleanUsername = (discord_username || payload.discordUsername || '').trim();
     if (!cleanUsername || cleanUsername.length < 2) {
@@ -240,21 +238,15 @@ export async function POST(request: Request) {
     }
 
     const insertPayload: Record<string, unknown> = {
-      discord_id: payload.discordId,
       discord_username: cleanUsername,
       discord_handle: discord_handle?.trim() || null,
+      verified_discord_handle: payload.discordHandle ?? null,
       avatar_url: payload.avatarUrl,
       journal_url: cleanJournal,
       bedtime_local: targetWeeklySchedule.mon.bedtime,
       wake_time_local: targetWeeklySchedule.mon.wake_time,
       timezone: cleanTz,
       weekly_schedule: targetWeeklySchedule,
-      is_moderator: false,
-      role: 'member',
-      onboarding_completed: true,
-      is_active: true,
-      strikes_used: 0,
-      metastrikes_used: 0,
       strike_cycle_month: DateTime.utc().toFormat('yyyy-MM'),
     };
 
@@ -265,9 +257,15 @@ export async function POST(request: Request) {
       insertPayload.weekend_wake_time_local = targetWeeklySchedule.sat.wake_time;
     }
 
-    const { data: createdMember, error: insertErr } = await insertMemberSafe(insertPayload);
+    const guildVerified = hasGuildProof(payload.verifiedGuildId);
+    const { data: createdMember, error: insertErr } = await supabaseAdmin.rpc('create_admitted_profile', {
+      p_discord_id: payload.discordId, p_guild_verified: guildVerified, p_profile: insertPayload,
+    });
+    if (insertErr?.code === 'PT403') {
+      return punishmentResponse({ error: insertErr.message }, 403);
+    }
     if (insertErr?.code === '23505') {
-      return NextResponse.json({ error: 'Your profile was already created. Submit again to sign in.' }, { status: 409 });
+      return NextResponse.json({ error: 'Your profile was already created. Sign in with Discord to continue.' }, { status: 409 });
     }
     if (insertErr || createdMember?.discord_id !== payload.discordId) {
       return NextResponse.json(
@@ -276,29 +274,22 @@ export async function POST(request: Request) {
       );
     }
 
-    const sessionToken = createSessionToken(
-      {
-        memberId: createdMember.id,
-        discordId: payload.discordId,
-        isModerator: false,
-      },
-      90
-    );
-
     const response = NextResponse.json(
       {
         success: true,
         member: sanitizeMember(createdMember),
-        token: sessionToken,
         message: `Welcome to Z Catchers, ${createdMember.discord_username}! Your Discord account is linked.`,
       },
       { status: 201 }
     );
 
-    setSessionCookie(response, sessionToken);
+    await startDiscordSession(response, createdMember, guildVerified);
     response.cookies.set({ name: 'zcatchers_claim_token', value: '', maxAge: 0, path: '/' });
     return response;
   } catch (err: unknown) {
+    if (err instanceof SessionUnavailableError) {
+      return NextResponse.json({ error: 'Your profile was created. Sign in with Discord to continue.' }, { status: 503 });
+    }
     const message = err instanceof Error ? err.message : 'Unknown server error';
     return NextResponse.json({ error: message }, { status: 500 });
   }

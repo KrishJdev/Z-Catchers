@@ -186,8 +186,8 @@ export function computeMemberState(
   // - Members do NOT automatically transition to SLEEPING or AWAKE based on elapsed time alone.
   // - Unchecked-in members drop into the "Overdue / Past Bedtime" bucket the exact moment their scheduled
   //   bedtime passes (currentLocalTime >= scheduledBedtime, diffMinutes >= 0).
-  // - The 10-minute automated strike fires at diffMinutes >= 10, but the member stays in Overdue until
-  //   checking in or reaching their scheduled wake time.
+  // - Grace ends and a missed check-in becomes eligible for an automatic strike at diffMinutes >= 10.
+  //   The member stays in Overdue until they check in or reach their scheduled wake time.
 
   // 1. Parse sleeper's local bedtime and wake time in their IANA zone
   const [bHours, bMinutes] = member.bedtimeLocal.split(':').map(Number);
@@ -235,7 +235,9 @@ export function computeMemberState(
   } else if (diffMinutes >= 0 && !isPastWakeTime) {
     // Overdue / Past Bedtime section (from minute 0 onward until in-bed or scheduled wake)
     bucket = 'BEDTIME_NOW'; // UI maps to 'Overdue / Past Bedtime' section
-    statusText = diffMinutes <= 5 ? `Grace Period: ${Math.max(0, 5 - Math.floor(diffMinutes))}m left` : `Bedtime hit ${Math.floor(diffMinutes)}m ago — Nag them!`;
+    statusText = diffMinutes < BEDTIME_GRACE_MINUTES
+      ? `Grace Period: ${Math.ceil(BEDTIME_GRACE_MINUTES - diffMinutes)}m left`
+      : `Bedtime hit ${Math.floor(diffMinutes)}m ago — Nag them!`;
   } else {
     // Fallback Rule: unchecked-in member past scheduled wake time transitions directly to AWAKE
     bucket = 'AWAKE';
@@ -273,11 +275,9 @@ The accountability system ensures members adhere to their bedtimes with automate
 * **Monthly rollover:** Strike progress and Metastrike usage use the member’s local calendar month. The stored sleep-cycle date determines the strike month. Open tasks carry over. Progress reads use the pending timezone once its existing cooldown expires.
 
 #### 2. Timezone & 10-Minute Cutoff State Machine
-* **`BEDTIME_GRACE` ($0 \le \text{diffMinutes} \le 5$):**
-  * Status text: `"Grace Period: Xm left"`. Member drops into "Overdue / Past Bedtime" section immediately at minute 0.
-* **`OVERDUE_NAG_NOW` ($\text{diffMinutes} > 5$):**
-  * Status text: `"Bedtime hit Xm ago — Nag them!"`.
-  * If $\text{diffMinutes} \ge 10$, the Automated Bedtime Strike Engine issues 1 normal strike unless the member has checked into bed or received an approved Metastrike for this sleep cycle.
+* **`BEDTIME_GRACE` ($0 \le \text{diffMinutes} < 10$)** starts when the member enters the "Overdue / Past Bedtime" section at bedtime. The countdown rounds up, so it shows 1m at +9:59.
+* **`OVERDUE_NAG_NOW` ($\text{diffMinutes} \ge 10$)** starts at +10:00. An eligible missed check-in can receive one automatic strike. A timely check-in or an approved Metastrike protects the cycle.
+  * The sleep engine, current and catch-up dispatcher checks, and server-side strike and Metastrike cutoff calculations use `BEDTIME_GRACE_MINUTES`. The card reads the nightly strike record before showing **Strike recorded**.
   * **Overdue Bucket Retention:** The member remains in the "Overdue / Past Bedtime" section after receiving the strike until they either explicitly log "I'm in Bed" (which transitions them to `SLEEPING`) or their scheduled wake-up time passes (which transitions them directly to `AWAKE` via the fallback rule).
   * **Idempotency:** Automatic strikes are tracked via `AUTO_BEDTIME_STRIKE` in `notification_logs` and `nightly_strike_logs`, ensuring at most 1 automatic strike per sleep cycle across repeated cron passes.
 
@@ -287,7 +287,7 @@ The Supabase service role calls `apply_nightly_strike` to change a nightly recor
 
 The request picker uses the server's Luxon sleep-cycle anchor and eligibility for the current cycle and three dates on either side. A past cycle requires a nightly strike. The request stores the cycle date, timezone and trimmed reason. A pending request reserves one slot in the cycle's local month. Withdrawal, decline and closure without use release the slot. Pending requests leave dispatcher protection and strike totals unchanged until approval.
 
-The review transaction rechecks live roles, the strike source and the month's quota. Approval before cutoff protects the night. Approval after a recorded strike replaces it and recalculates the earned month's strikes and tasks. If the dispatcher is still settling the night, review can be retried. A confirmed no-strike cycle closes without a charge. The shared calendar shows the dated strike and applied Metastrike. The shared roster shows protection status. Reasons and decisions remain private, and history reads use `Cache-Control: private, no-store`.
+The review transaction rechecks live roles, the strike source and the month's quota. Moderators can review Member and Owner requests. The Owner can review Member and Moderator requests. The staff queue, detail and decision exclude self-review. Approval before cutoff protects the night. Approval after a recorded strike replaces it and recalculates the earned month's strikes and tasks. If the nightly outcome is unknown after cutoff, approval records the reviewer and decision time, moves the request to `checking`, and retains its quota reservation. The nightly writer applies the reserved pass in the strike transaction. Each dispatch also checks outstanding approvals against durable sleep evidence and the previous-night recovery window. A confirmed no-strike cycle closes without a charge. The shared calendar shows the dated strike and applied Metastrike. The shared roster shows protection status. Reasons and decisions remain private, and history reads use `Cache-Control: private, no-store`.
 
 #### 4. Punishment records and dated corrections
 
@@ -300,7 +300,8 @@ The task view exposes `metastrike_hold` when the reviewed workflow is enabled an
 | Endpoint | Authorization and response |
 | --- | --- |
 | `GET /api/members/punishments` | Active Discord profile owner. Returns `month`, `strikes_used`, `metastrikes_used`, `strikes_toward_next`, `strikes_per_punishment`, `open_count`, `open_items` oldest first, and completed `history` newest first. An optional `memberId` must match the authenticated member. |
-| `GET /api/members` | Only the viewer's own active Discord-linked row receives `open_punishment_count`. The value is an integer across all months or `null` when unavailable. Task details and Metastrike reasons stay private. Nightly strike summaries omit reasons. |
+| `GET /api/members` | Requires an active linked session. Returns active community profiles with the current effective schedule, status and shared accountability totals. Only the viewer's row includes pending changes, exact current sleep evidence, nightly log details, and `open_punishment_count`. |
+| `GET /api/members/sleep-history` | Requires an active linked viewer and an active target. Peers receive daily status and the current shared profile schedule. The profile owner also receives check-in and wake times, sleep duration, and monthly summary. |
 | `GET /api/mod/punishments` | Requires a signed Discord session with an active Owner or Moderator role. Defaults to the `awaiting_assignment` queue. Pass `status=assigned` or `status=pending` for other sections and `offset` for the next page of up to 50. A `punishment_id` query instead returns `item`, `open_count`, and `verified_strikes` for that earned month. |
 | `POST /api/mod/punishments` | Same moderator authorization. Accepts `punishment_id` and `action`. For `assign` and `edit`, supply `title` (1–120 characters) and optional `instructions` (up to 2,000) and `due_at` (a future ISO timestamp with required seconds, an optional fraction of 1–3 digits, and `Z` or a signed `HH:mm` offset, for example `2099-12-05T18:00:00.000Z`). The `complete` action only needs the task ID. The `add_strike` and `remove_strike` actions require `cycle_date` in the earned month, `reason` (1–500 characters), and a UUID `request_id` reused on retry. Removal also requires a matching `source_id` from the detail read. Returns `success`, `item`, `open_count`, and `correction_id` for dated changes. |
 | `GET /api/members/strikes` | Active Discord profile owner. Without a query month, returns the current cycle log and compatibility counts. With `month=YYYY-MM`, returns the member's dated entries and display timezone with `Cache-Control: private, no-store`. Staff use the same owner scope for this route. |
@@ -351,7 +352,7 @@ Resolves the active target bedtime and wake time for any given day in the member
 
 ### 3. Cross-Midnight Cycle Resolution (`resolveActiveSleepCycle`)
 Evaluates the member's current sleep cycle cleanly across midnight boundaries:
-1. **Yesterday's Cycle First:** Checks `sleeperNow.minus({ days: 1 })`. Resolves yesterday's cycle if `sleeperNow` falls within yesterday's active window (`yStart = bedtime - 180m` to `yEnd`):
+1. **Yesterday's Cycle First:** Checks `sleeperNow.minus({ days: 1 })`. Resolves yesterday's cycle if `sleeperNow` falls within yesterday's active window (`yStart = bedtime - 360m` to `yEnd`):
    * **Actively Checked-In Members (`effectiveInBed && !hasWokeUp`):** An open check-in remains in `SLEEPING` past scheduled `wake_time` until an explicit "Wake Up" action is logged, or until a 16-hour staleness safety cap (capped before today's wind-down, but never earlier than `wake_time`).
    * **Woken Members (`hasWokeUp`):** Retains yesterday's cycle for a 4-hour post-wake window (or until today's wind-down), remaining `AWAKE`.
    * **Unchecked-In Members (`!effectiveInBed`):** Yesterday's cycle terminates strictly at scheduled `wake_time` (`yEnd = wakeDateTime`), transitioning overdue members directly to `AWAKE` for the daytime without ever marking them asleep.
@@ -417,7 +418,7 @@ self.addEventListener('notificationclick', function(event) {
 });
 ```
 
-The service worker stores the device's last confirmed push endpoint, rotation credential, and repair status in IndexedDB. It commits a new credential to device storage before submitting it with an authenticated enrollment or sync. Supabase stores only its digest. Background rotation presents the credential and expected previous endpoint. A single database update preserves the subscription ID and alert preferences, and an exact retry confirms a prior success. Existing devices can rotate with the old endpoint until their service worker provisions a credential. A failed rotation leaves the last confirmed endpoint available for signed-in repair. Unlinking deletes the subscription and its credential.
+The service worker stores the device's last confirmed push endpoint, rotation credential, and repair status in IndexedDB. It commits a new credential to device storage before submitting it with an authenticated enrollment or sync. Supabase stores only its digest. Background rotation presents the credential and expected previous endpoint. A single database update preserves the subscription ID and alert preferences, and an exact retry confirms a prior success. After the Phase 4 push migration, both enrollment and rotation require a device credential. Verify active legacy bindings through the release checklist before cutover. The migration fails if an active profile still has a credentialless binding. A failed rotation leaves the last confirmed endpoint available for signed-in repair. Unlinking deletes the subscription and its credential.
 
 ### 3.2 Notification Dispatcher Logic (Canonical Cron Endpoint: `/api/cron/dispatch-notifications`)
 The one-minute Supabase job is installed separately with `supabase/schedule_dispatch.sql`. Vercel is configured for a daily run and GitHub Actions provides a best-effort fallback. Each invocation enforces the **Sleep Shield** and distributed idempotency:
@@ -433,6 +434,12 @@ The one-minute Supabase job is installed separately with `supabase/schedule_disp
    * **GUARDRAIL:** Exclude checked-in recipients, anyone within 15 minutes before bedtime, and members who have already slept during the current eight-hour quiet window. An overdue member who has not gone to bed remains eligible.
    * Dispatch push alert to remaining awake members containing $M$'s `journal_url`.
 6. **Push TTL:** Wind-down expires at the selected bedtime. Bedtime alerts and community nags can queue for up to five minutes and expire by the end of the 30-minute recovery window. The dispatcher checks current sleep history before each community push and limits delivery to the time before the recipient’s pre-bedtime quiet period. Strike alerts can queue for up to five minutes within a 30-minute alert window after the strike is committed. A missed strike alert can retry from its ledger entry without issuing another strike. Manual nags can queue for up to two minutes, bounded by the end of the selected wind-down or overdue window when applicable.
+
+### Manual reminder pushes
+
+`POST /api/members/nag-notif` uses the recipient’s active Luxon sleep cycle. Bedtime nags open exactly 60 minutes before bedtime and keep the existing eight-hour overdue window, Sleep Shield, check-in, and Metastrike protections. Each pre-bedtime send rounds the remaining time up to a whole minute, includes the recipient's local bedtime, and expires by bedtime. Requests at or after bedtime use overdue copy. Wake-up nags keep their existing scheduled wake-time check.
+
+`claim_manual_nag` atomically claims one five-minute cooldown per sender, recipient, and sleep-cycle date across all manual reminder stages. During rollout it checks legacy stage claims under the same lock. Rejected retries return the remaining seconds in JSON and `Retry-After`. When no delivery succeeds, cleanup releases only the exact claim timestamp. Journal assists use their existing log key. When there are no push devices, the response lets the roster show the recipient’s validated Discord journal link beside delivery feedback.
 
 ---
 
@@ -458,11 +465,19 @@ All user-submitted journal links must be validated against this strict regex bef
 
 ## 6. "I Woke Up" & Sleep History API Endpoints
 
+### Discord sessions and account activation
+
+Discord sign-in issues an opaque Secure, HttpOnly, SameSite=Lax cookie over HTTPS. The database stores its SHA-256 digest in the restricted `member_sessions` table. Each authenticated request matches the active profile, verified Discord link, and current account access version. The absolute window defaults to seven days for staff and 30 days for Members. The idle window defaults to 12 hours. Foreground session checks and signed-in writes extend it within the absolute window. Passive roster polling leaves expiry alone.
+
+`POST /api/auth/logout` revokes the current session. Role, active-status, and Discord link changes revoke all sessions for the affected profile. New sign-in is required after those changes and after the cutoff from legacy browser tokens. OAuth onboarding proof uses `SESSION_SECRET` or a claim key derived from the Discord client secret. Push devices retain their own rotation credential.
+
+Use `POST /api/mod` with `set_member_active`, `member_id`, `is_active`, `expected_active`, and `expected_access_version` from the staff roster. Moderators can change Member status. The Owner can also change Moderator status. The transaction rechecks both roles, the confirmed version and state, recent sign-in, and admission blocks. It records `deactivate_member` or `reactivate_member` and revokes the target's sessions in the same transaction. HTTP 409 asks staff to review fresh roster data. HTTP 428 asks them to sign in with Discord again. The recent sign-in window defaults to 15 minutes for activation, role changes, deletion, legacy bulk actions, and webhook commands.
+
 ### Staff authorization and schedule writes
 
 The database supports `member`, `moderator`, and `owner`. It enforces at most one Owner, whose row must be active and Discord-linked. Staff endpoints match the Discord session’s member ID and Discord ID to the active row and authorize using its current role. Guard the target’s role in the staff write so a concurrent promotion cannot grant access to a protected target.
 
-The same-origin `POST /api/mod` action `set_moderator` takes `member_id`, `expected_role`, and `new_role`. The service-role function checks the signed actor’s live Owner role and Discord link, locks the target, and returns HTTP 409 if the expected role is stale. Promotions require an active, linked member. A successful change records the actor, target, old and new roles, and timestamp in `moderator_role_changes`. Follow the [operator checklist](MODERATION_ROLLOUT_CHECKLIST.md#phase-1-owner-bootstrap) for the initial Owner assignment.
+The same-origin `POST /api/mod` action `set_moderator` takes `member_id`, `expected_role`, and `new_role`. The service-role function checks the actor’s live Owner role, verified Discord link, and recent session, locks the target, and returns HTTP 409 if the expected role is stale. Promotions require an active, linked member. A successful change records the actor, target, old and new roles, and timestamp in `moderator_role_changes`. Follow the [operator checklist](MODERATION_ROLLOUT_CHECKLIST.md#phase-1-owner-bootstrap) for the initial Owner assignment.
 
 `POST /api/members/update-schedule` is the profile owner’s self-service route. Schedule changes in every role write to the 48-hour queue. Use `POST /api/mod` with `edit_schedule` for immediate schedule changes and `approve_cooldown` for early approval. Moderators can target members and the Owner can target members or moderators. Send the roster row’s `updated_at` as `expected_updated_at` for immediate edits. Send the reviewed queue fields as `expected_pending` for approval. The staff transaction returns HTTP 409 when the profile version or the reviewed queue differs from the stored values. Staff write transactions recheck the actor and target while holding their database locks. Audit new staff actions with the signed-in member ID and retain historical `master_mod` records.
 
@@ -536,3 +551,19 @@ Retrieves monthly sleep & wake logs and summary statistics for self or any commu
   * `avgWakeTime`: Linear mean in minutes.
   * `onTimePercentage`: Percentage of logged nights with `status === 'on_time'`.
   * Demo member auto-population: If querying a demo profile with empty records, generates 30 days of realistic history on-the-fly.
+
+### Database access and roster audit
+
+Apply [the Phase 4 grants and roster audit migration](supabase/migrations/20261212_privilege_database_grants_and_roster_audit.sql) after community admission. The server database role handles application reads and writes. The application tables keep RLS. The migration revokes direct browser-role grants across application tables, views, sequences and routine overloads in `public`, while preserving extension objects and explicit server grants. Run the migration as the role that creates application objects so future grants inherit the new defaults. PostgreSQL applies the default function execute change for that role across schemas.
+
+New roster and activation audit entries store the verified Discord actor ID and action-specific evidence in `moderation_actions`. Schedule overrides record the previous and resulting schedules. Account status changes record the target role and active state as the same transaction revokes sessions. Routine profile edits record their update timestamps. Audit snapshots are available in the database operator session. Existing rows retain their recorded evidence.
+
+Apply [the correction audit migration](supabase/migrations/20261213_privilege_staff_correction_audit.sql) next. Current staff clients submit a reason of 1–500 characters for sleep corrections, pass adjustments and reversals, deletion, and verified demo purges. The verified actor, target, and affected state are recorded with the write. Dated strike corrections can trigger a generic personal push after the response. Delivery uses the target’s personal notification preference and current Sleep Shield evidence. The existing unique notification log suppresses exact retries by correction ID.
+
+### Community admission and roster privacy
+
+Apply `20261211_privilege_privacy_and_admission.sql` after the Phase 2 session migration. `DISCORD_COMMUNITY_GUILD_ID` is a server-side setting. OAuth uses Discord's `guilds.members.read` scope to verify the signed-in account against the configured guild. The short-lived onboarding proof stays in an HttpOnly cookie. The migration revokes direct member inserts from the application database role. The admission RPC creates profiles under its database owner and checks current admission under the same Discord identity lock used for Owner decisions. Session issuance uses that lock too. Older linked profiles keep admission, and newly enrolled and relinked accounts recheck on Discord sign-in. Provider failures deny enrollment through the guild path.
+
+Admission exceptions and blocks use the Discord ID as their key. An auditable Owner command can approve or revoke an exception, block an ID, or lift a block. A block deactivates the linked profile and revokes its sessions. Lifting a block leaves account status to the separate activation command. Promotion verifies the reviewed Discord ID and access version inside the write transaction.
+
+Personalized reads send `Cache-Control: private, no-store`. The service worker keeps the offline shell. The app deletes older browser roster snapshots and clears the current view on logout, access loss, or an account switch. Nag assists require an active linked session. They use the target's sleep-cycle date, keep historical counters and deduplicate by verified sender, recipient and cycle.

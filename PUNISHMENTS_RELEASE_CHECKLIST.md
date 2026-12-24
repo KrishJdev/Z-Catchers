@@ -21,6 +21,8 @@ Use the [dispatcher smoke test](scripts/test-dispatcher-ci.mjs) to rehearse reco
    | 10 | `20261201_reviewed_metastrikes.sql` before deploying the reviewed Metastrike screens |
    | 11 | `20261202_roster_strike_permissions.sql` before deploying the updated roster strike controls |
    | 12 | `20261203_staff_strikes_and_profile_history.sql` before deploying independent strike editing and shared calendars |
+   | 13 | `20261204_punishment_deadlines.sql` before deploying punishment deadlines |
+   | 14 | `20261205_owner_metastrike_review.sql` before deploying Owner Metastrike requests |
 
 2. On the first cutover, expect `activated_at = NULL`, `screens_visible = false`, and zero task and action rows. Confirm Vercel is serving a role-only release and verify the active, Discord-linked Owner and intended Moderators. With the flags still in place, verify a returning Discord sign-in and confirm HTTP 503 for the member's punishment list and both staff roles' queue requests. Check that `zcatchers-dispatch` is active and targeting this deployment. To install the job for a disposable target, use [schedule_dispatch.sql](supabase/schedule_dispatch.sql) with the matching Vault values.
 
@@ -128,7 +130,7 @@ Verify the correct production project and recovery point, then apply pending mig
 
 With an Owner and a Moderator, open **Mod Panel → Roster → Edit strikes** and verify the dated controls against a controlled profile. Confirm the current balance and correction history after a permitted test write. With a signed-in Member, open a different active profile and check the strike and Metastrike markers, timestamps and month navigation. The punishment cutover and reviewed Metastrike switches follow their existing release steps.
 
-## Owner task exception
+## Owner task exception before privilege hardening Phase 1
 
 The Owner can see their own tasks in My Sleep. Before assigning, editing, or completing an Owner task, the release owner must approve an independent, authorized database operator and record that approval privately. Record the task ID, evidence, intended action, reviewer and operator reference. In the operator session, verify the task belongs to the current Owner and lock the rollout and member for the transaction. Use the existing task state machine with the identified operator as the audit actor. Verify the resulting action and member-visible task state, then record the outcome. For dated strike corrections, the Owner can use **Edit strikes** on any roster row. Moderators can use it on every row except their own.
 
@@ -161,9 +163,31 @@ RETURNING activated_at, screens_visible, reviewed_metastrikes_required, metastri
 3. With an approved, eligible past strike, verify the source in the queue and note the expected task outcome before approval. Check the original strike and replacement in the member's My Sleep calendar, the selected month's balance, the task count and status, and the decision audit. Confirm that shared member views use the generic protection label. Verify My Sleep and the request flow on the installed phone PWA.
 4. Recheck scheduled dispatch and the rolling ledger after enabling review and after the controlled approvals. Record the release PR and commit, migration evidence, UTC switch time, scheduler evidence, audit totals and live account and device check results in the handoff. Keep request reasons, account identifiers and backup details in the restricted operator record.
 
-Reviewers confirm the nightly source shown by the queue. A source conflict requires a refresh. If the original source was replaced with a different strike, decline with an explanation and let the member submit against the new source while the date is eligible. A pending settlement can be reviewed after dispatch records a strike or durable evidence confirms that the cycle has no strike. Staff can see an assigned task on hold and the saved instructions remain available during review.
+Reviewers confirm the nightly source shown by the queue. A source conflict requires a refresh. If the original source was replaced with a different strike, decline with an explanation and let the member submit against the new source while the date is eligible. Apply `20261207_single_metastrike_approval.sql` before deploying the one-tap review. Approve a request after cutoff while the nightly outcome is unknown. Verify it leaves the queue immediately and keeps one slot reserved. Run dispatch and check that a missed night uses one pass and a clear night releases the reservation. Repeat dispatch and verify the same balance and original reviewer. Staff can see an assigned task on hold and the saved instructions remain available during review.
 
-Owner requests are currently blocked. Before adding an Owner submission path, the release owner must approve an independent, authorized database operator and document the approved access privately. The operator procedure must verify the current linked Owner, capture the request and exact nightly source, and use the same locked decision, quota, history and reconciliation transaction with an auditable operator identity. Rehearse approval and decline with the disposable Owner before enabling intake. The existing staff endpoints exclude the Owner and self-review.
+For releases with `20261205_owner_metastrike_review.sql` installed before privilege hardening Phase 1, verify that the Owner can submit while intake is open and a Moderator can see and decide the request. Confirm that an approval records the reviewer and charges one slot. At this stage the Owner's request is hidden from their own staff queue, and Moderator requests are visible to the Owner and hidden from other Moderators. Use the Phase 1 checks below once the two privilege hardening migrations are installed.
+
+### Verify privilege hardening Phase 1
+
+1. Verify that `20261207_single_metastrike_approval.sql` is installed, then apply `20261208_privilege_schedule_safety.sql` and `20261209_privilege_staff_accountability.sql` in that order before deploying the app.
+2. In **Mod Panel → Metastrikes**, check that the Owner can decide their own request and that one Moderator can decide another Moderator's request or the Owner's. Confirm a Moderator's own request is absent from their staff queue. Verify the saved reviewer and one pass charge for an eligible approval.
+3. In **Mod Panel → Punishments**, confirm the Owner's existing task appears under its original ID and retains its action history. The Owner can manage their own task, and Moderators can manage tasks for other Moderators and the Owner. Verify ordinary sign-in and scheduler health on the existing deployment.
+
+### Verify privilege hardening Phase 4
+
+1. Match the deployed app SHA to its database migration ledger, capture the restorable point and aggregate baselines, and finish the Phase 1 checks above. Apply Phases 2 and 3 in order using their [cutover instructions](PRIVILEGE_HARDENING_PLAN.md#phase-2--sessions-and-account-activation).
+2. Apply `20261212_privilege_database_grants_and_roster_audit.sql` as the role that owns and creates app objects. Verify both browser database roles cannot query the application tables or views or execute app RPCs. Confirm the server can serve the signed-in roster and complete a dispatcher cycle. Record the applied migration, tested app SHA, scheduler result, and ledger check in the handoff.
+3. Apply `20261213_privilege_staff_correction_audit.sql`. Review a controlled staff schedule override, Member activation, and sleep or pass correction. Check the verified actor, target, affected state, and any required reason in the restricted audit. Confirm a stale activation attempt writes no second row and the previous member session stays revoked. Verify the Owner's existing task retains its ID and action history.
+4. Before applying `20261214_privilege_push_rotation_cutover.sql`, recheck active bindings from the operator database session. If the count is positive, repair those devices through signed-in notification settings and repeat the inventory. The migration checks again under a write lock. After retirement, verify signed-in subscribe and unsubscribe, exact retries, device-scoped background rotation, installed PWA restart, and notification taps and journal links with isolated delivery. Confirm the personal strike correction notice reaches the target once and respects personal notification preferences and Sleep Shield.
+
+```sql
+SELECT count(*) AS active_legacy_push_bindings
+FROM public.push_subscriptions AS subscription
+JOIN public.members AS member ON member.id = subscription.member_id
+WHERE member.is_active AND subscription.rotation_digest IS NULL;
+```
+
+If access or ledger verification fails, pause the release and compare against the baseline before restoring the smallest required server grant or deploying a compatible fix. Preserve the existing audit and revocation history.
 
 ### Pause intake and recover
 

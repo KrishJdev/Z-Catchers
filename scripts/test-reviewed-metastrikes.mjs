@@ -8,8 +8,10 @@ import { metastrikeCycleContext } from '../src/lib/metastrikes.ts';
 const db = new PGlite();
 const schema = readFileSync('supabase/schema.sql', 'utf8').replace('CREATE EXTENSION IF NOT EXISTS "pgcrypto";', '');
 const migration = readFileSync('supabase/migrations/20261201_reviewed_metastrikes.sql', 'utf8');
+const ownerReviewMigration = readFileSync('supabase/migrations/20261205_owner_metastrike_review.sql', 'utf8');
 const migrationStart = schema.indexOf(migration);
 assert.ok(migrationStart > 0, 'Expected the reviewed Metastrikes migration in schema.sql.');
+assert.ok(schema.indexOf(ownerReviewMigration) > migrationStart, 'Expected the Owner review migration in schema.sql.');
 
 const first = async (sql, args = []) => (await db.query(sql, args)).rows[0];
 const result = async (sql, args) => (await first(sql, args))?.result;
@@ -102,7 +104,47 @@ try {
   await rejects(submit(fox, at(4)), 'PT400');
   await rejects(submit(fox, at(-2)), 'PT409', /Past cycles/);
   await rejects(submit(fox, at(3), ' \t \n '), 'PT400');
+  const ownerContext = await context(owner);
+  assert.equal((await own(owner, 'list', null, null, null, ownerContext, month)).submissions_open, false);
   await rejects(submit(owner, at(1)), 'PT403');
+  await db.exec(ownerReviewMigration);
+  const ownerWindow = await own(owner, 'list', null, null, null, await context(owner), month);
+  assert.equal(ownerWindow.submissions_open, true);
+  assert.equal(ownerWindow.choices.find(choice => choice.cycle_date === at(1)).unavailable_reason, null);
+
+  const ownerRequest = await submit(owner, at(1));
+  assert.equal(ownerRequest.item.status, 'pending');
+  assert.equal(ownerRequest.quota.reserved, 1);
+  assert.equal((await queue(mod)).pending_count, 1);
+  assert.equal((await queue(mod)).items[0].id, ownerRequest.item.id);
+  assert.equal((await queue(secondMod, ownerRequest.item.id)).item.member_id, owner.id);
+  assert.equal((await queue(owner)).pending_count, 0);
+  await rejects(queue(owner, ownerRequest.item.id), 'PT404');
+  await rejects(queue(other, ownerRequest.item.id), 'PT403');
+  await rejects(decide(owner, ownerRequest.item, 'approve'), 'PT403');
+  await rejects(decide(other, ownerRequest.item, 'decline', null, 'No'), 'PT403');
+  await rejects(result('SELECT public.lock_moderation_target($1,$2,$3)', [mod.id, mod.discord_id, owner.id]), 'PT403');
+
+  await changeRole(mod, 'member');
+  await rejects(decide(mod, ownerRequest.item, 'decline', null, 'No'), 'PT403');
+  await changeRole(mod, 'moderator');
+  const approvedOwner = await decide(mod, ownerRequest.item, 'approve', null, null, await context(owner, at(1)));
+  assert.equal(approvedOwner.item.status, 'approved');
+  assert.equal(approvedOwner.item.reviewer_id, mod.id);
+  assert.equal(approvedOwner.item.quota.used, 1);
+  assert.equal(approvedOwner.item.quota.reserved, 0);
+  assert.deepEqual((await decide(mod, ownerRequest.item)).item, approvedOwner.item);
+  assert.equal((await queue(mod, null, false)).items[0].id, ownerRequest.item.id);
+  assert.equal((await queue(owner, null, false)).items.length, 0);
+  const ownerHistory = await own(owner, 'list', null, null, null, await context(owner), ownerRequest.item.charge_month);
+  assert.equal(ownerHistory.items[0].status, 'approved');
+  assert.equal(ownerHistory.items[0].reviewer_id, undefined);
+
+  const declineRequest = await submit(owner, at(2));
+  const declinedOwner = await decide(secondMod, declineRequest.item, 'decline', null, 'Cycle is ineligible');
+  assert.equal(declinedOwner.item.status, 'declined');
+  assert.equal(declinedOwner.item.decision_reason, 'Cycle is ineligible');
+  assert.equal(declinedOwner.item.quota.reserved, 0);
   const stale = await context(fox, at(3));
   await db.query("UPDATE public.members SET bedtime_local = '23:45' WHERE id = $1", [fox.id]);
   await rejects(submit(fox, at(3), 'Reason', randomUUID(), stale), 'PT409', /sleep cycle changed/);
@@ -232,16 +274,136 @@ try {
   assert.equal(closed.item.quota.used, protectedRequest.quota.used);
   await setRollout('metastrike_requests_open = false');
   await rejects(submit(fox, at(2)), 'PT409', /closed/);
+  assert.equal((await own(owner, 'list', null, null, null, await context(owner), month)).submissions_open, false);
+  await rejects(submit(owner, at(3)), 'PT409', /closed/);
   await rejects(setRollout('reviewed_metastrikes_required = false'), 'P0001');
   await rejects(apply(fox, at(2), 'metastrike'), 'PT409', /reviewed request/);
-  await db.exec(migration);
+  await db.exec(ownerReviewMigration);
   assert.equal((await queue(mod, future.item.id)).item.status, 'approved');
+  assert.equal((await queue(mod, ownerRequest.item.id)).item.reviewer_id, mod.id);
   await db.exec('SET ROLE anon;');
   await rejects(queue(mod), '42501');
   await db.exec('RESET ROLE; SET ROLE service_role;');
   await rejects(db.query('SELECT * FROM public.metastrike_requests'), '42501');
   assert.equal((await taskStatus(completedMember)).status, 'completed');
   assert.equal((await queue(mod)).pending_count, 0);
+
+  // Upgrade with an existing pending request. A saved decision survives retries and role changes.
+  await db.exec('RESET ROLE;');
+  await setRollout('metastrike_requests_open = true');
+  const lateMember = await addMember('111111111111111120');
+  const lateRequest = await submit(lateMember, settleCycle);
+  const upgrade = readFileSync('supabase/migrations/20261207_single_metastrike_approval.sql', 'utf8');
+  assert.ok(schema.includes(upgrade));
+  await db.exec(schema.slice(migrationStart + migration.length, schema.indexOf(upgrade) + upgrade.length));
+  const approveLate = async (profile, item) => decide(mod, item, 'approve', null, null, {
+    ...await context(profile, item.cycle_date), cutoff: now().minus({ minutes: 1 }).toISO(),
+  });
+  const sweep = id => db.query('SELECT public.reconcile_checking_metastrikes($1)', [id]);
+  const checking = await approveLate(lateMember, lateRequest.item);
+  assert.equal(checking.item.status, 'checking');
+  assert.equal(checking.item.quota.reserved, 1);
+  assert.equal(checking.item.quota.used, 0);
+  assert.equal((await queue(mod)).pending_count, 0);
+  assert.ok((await queue(mod, null, false)).items.some(item => item.id === lateRequest.item.id));
+  assert.equal((await decide(mod, lateRequest.item)).item.status, 'checking');
+  await rejects(own(lateMember, 'withdraw', lateRequest.item.id), 'PT409');
+  await rejects(submit(lateMember, settleCycle), 'PT409');
+  const lateList = await own(lateMember, 'list', null, null, null, await context(lateMember), month);
+  assert.equal(lateList.choices.find(choice => choice.cycle_date === settleCycle).unavailable_reason, 'checking');
+  await sweep(lateMember.id);
+  assert.equal((await queue(mod, lateRequest.item.id)).item.status, 'checking');
+
+  await changeRole(mod, 'member');
+  for (const cycle of stableDates) await insertStrike(lateMember, cycle);
+  const settled = await apply(lateMember, settleCycle, 'strike');
+  assert.equal(settled.reason, 'metastrike_active');
+  assert.equal(settled.log.record_type, 'metastrike');
+  assert.equal((await apply(lateMember, settleCycle, 'strike')).reason, 'metastrike_active');
+  await sweep(lateMember.id);
+  assert.equal((await charge(lateMember, month)).used, 1);
+  assert.equal(await taskStatus(lateMember), undefined);
+  await changeRole(mod, 'moderator');
+  const finalItem = (await decide(mod, lateRequest.item)).item;
+  assert.equal(finalItem.status, 'approved');
+  assert.equal(finalItem.excused_strike, true);
+  assert.equal(finalItem.decided_at, checking.item.decided_at);
+  assert.equal(finalItem.reviewer_id, mod.id);
+  assert.equal(finalItem.quota.reserved, 0);
+  const privateItem = (await own(lateMember, 'list', null, null, null, await context(lateMember), month)).items[0];
+  assert.equal(privateItem.excused_strike, true);
+  assert.equal(privateItem.reviewed_source_id, undefined);
+
+  const clearedMember = await addMember('111111111111111121');
+  const clearRequest = await submit(clearedMember, settleCycle);
+  await approveLate(clearedMember, clearRequest.item);
+  await db.query("INSERT INTO public.notification_logs(member_id,notification_type,local_date) VALUES ($1,'IN_BED_EARLY',$2)", [clearedMember.id, settleCycle]);
+  await sweep(lateMember.id);
+  assert.equal((await queue(mod, clearRequest.item.id)).item.status, 'checking');
+  await sweep(null);
+  await sweep(null);
+  const clearItem = (await queue(mod, clearRequest.item.id)).item;
+  assert.equal(clearItem.status, 'closed');
+  assert.equal(clearItem.decision_reason, 'This cycle has no strike to excuse.');
+  assert.deepEqual([clearItem.quota.used, clearItem.quota.reserved], [0, 0]);
+
+  // Recovery outside the dispatcher's previous-night window releases the original month's slot.
+  const expiredId = randomUUID();
+  await db.query(`INSERT INTO public.metastrike_requests
+    (member_id, id, cycle_date, cutoff_at, submitted_at, decided_at, timezone, reason, reviewer_id, status)
+    VALUES ($1,$2,$3,$3::date,$3::date,$3::date,'UTC','Late decision',$4,'checking')`,
+    [clearedMember.id, expiredId, priorMonth.startOf('month').toISODate(), mod.id]);
+  await sweep(clearedMember.id);
+  const expired = (await queue(mod, expiredId)).item;
+  assert.equal(expired.status, 'closed');
+  assert.equal(expired.quota.reserved, 0);
+  assert.equal(expired.quota.used, 0);
+
+  const earlyRequest = await submit(clearedMember, at(2));
+  const earlyDecision = await decide(mod, earlyRequest.item, 'approve', null, null, await context(clearedMember, at(2)));
+  assert.equal(earlyDecision.item.status, 'approved');
+  assert.equal(earlyDecision.item.excused_strike, false);
+  assert.equal(earlyDecision.item.quota.used, 1);
+  assert.equal(earlyDecision.item.quota.reserved, 0);
+  assert.equal((await apply(clearedMember, at(2), 'strike')).reason, 'metastrike_active');
+
+  const raceMember = await addMember('111111111111111122');
+  const raceRequest = await submit(raceMember, settleCycle);
+  // The nightly write won the lock after the moderator loaded the card.
+  await apply(raceMember, settleCycle, 'strike');
+  const raceItem = (await decide(mod, raceRequest.item)).item;
+  assert.equal(raceItem.excused_strike, true);
+  assert.equal((await decide(mod, raceRequest.item)).item.quota.used, 1);
+  await db.exec('SET ROLE authenticated;');
+  await rejects(sweep(null), '42501');
+  await db.exec('RESET ROLE; SET ROLE service_role;');
+  await sweep(null);
+
+  await db.exec('RESET ROLE;');
+  for (const name of ['20261208_privilege_schedule_safety.sql', '20261209_privilege_staff_accountability.sql']) {
+    const phaseMigration = readFileSync('supabase/migrations/' + name, 'utf8');
+    assert.ok(schema.includes(phaseMigration));
+    await db.exec(phaseMigration);
+  }
+  const reviewedPeer = await changeRole(await addMember('111111111111111123'), 'moderator');
+  const peerRequest = await submit(reviewedPeer, settleCycle);
+  assert.ok((await queue(mod)).items.some(item => item.id === peerRequest.item.id));
+  await rejects(queue(reviewedPeer, peerRequest.item.id), 'PT404');
+  await rejects(decide(reviewedPeer, peerRequest.item, 'decline', null, 'Self-review'), 'PT403');
+  await rejects(decide(other, peerRequest.item, 'decline', null, 'Member review'), 'PT403');
+  assert.equal((await decide(mod, peerRequest.item, 'decline', null, 'Peer review')).item.reviewer_id, mod.id);
+  const ownerSelfCycle = at(3);
+  const ownerSelfRequest = await submit(owner, ownerSelfCycle);
+  assert.ok((await queue(owner)).items.some(item => item.id === ownerSelfRequest.item.id));
+  assert.equal((await queue(mod, ownerSelfRequest.item.id)).item.member_id, owner.id);
+  const ownerDecision = await decide(owner, ownerSelfRequest.item, 'approve', null, null, await context(owner, ownerSelfCycle));
+  assert.equal(ownerDecision.item.status, 'approved');
+  assert.equal(ownerDecision.item.quota.used, ownerSelfRequest.quota.used + 1);
+  assert.equal(ownerDecision.item.quota.reserved, ownerSelfRequest.quota.reserved - 1);
+  await rejects(decide(mod, ownerSelfRequest.item, 'approve'), 'PT409');
+  assert.equal((await decide(owner, ownerSelfRequest.item, 'approve')).item.reviewer_id, owner.id);
+  assert.equal((await first(`SELECT count(*)::integer AS count FROM public.moderation_actions
+    WHERE actor_id = $1 AND target_id = $1 AND action = 'metastrike_approve'`, [owner.id])).count, 1);
 
   console.log('Reviewed Metastrike date, authorization, quota, dispatch, audit, task and reversal checks passed.');
 } finally {

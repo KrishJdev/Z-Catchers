@@ -8,6 +8,8 @@ on:
 
 jobs:
   dispatch:
+    if: github.ref_name == github.event.repository.default_branch
+    environment: production-dispatcher
     runs-on: ubuntu-latest
     env:
       APP_URL: ${{ secrets.APP_URL }}

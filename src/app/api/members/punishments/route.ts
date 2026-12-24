@@ -1,9 +1,14 @@
-import { getRequestSession } from '@/lib/auth';
+import { getRequestSession, SessionUnavailableError } from '@/lib/auth';
 import { isSupabaseConfigured, supabaseAdmin } from '@/lib/db';
 import { punishmentDependencyResponse, punishmentResponse, punishmentRpcResponse } from '@/lib/punishments';
 
 export async function GET(request: Request) {
-  const session = getRequestSession(request);
+  let session;
+  try {
+    session = await getRequestSession(request);
+  } catch (error) {
+    return punishmentDependencyResponse('member read', error instanceof SessionUnavailableError ? error.databaseCode : undefined);
+  }
   if (!session?.discordId) return punishmentResponse({ error: 'Sign in with Discord.' }, 401);
 
   const memberId = new URL(request.url).searchParams.get('memberId');

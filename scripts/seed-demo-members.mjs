@@ -1,5 +1,8 @@
 import { createClient } from '@supabase/supabase-js';
 import { DateTime } from 'luxon';
+import { assertIsolatedSupabase } from '../src/lib/environmentIsolation.mjs';
+
+assertIsolatedSupabase(process.env, { requireDatabase: true });
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;

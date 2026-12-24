@@ -4,11 +4,13 @@ import React, { useEffect, useState } from 'react';
 import type { Member } from '@/lib/db';
 import {
   fetchMetastrikes, memberMetastrikesEndpoint, metastrikeDate, metastrikeQuotaLabel,
-  metastrikeStatuses, metastrikeTime, type MemberMetastrikes, type MetastrikeRequestError,
+  metastrikeAvailability, metastrikeOutcome, metastrikeTime, type MemberMetastrikes, type MetastrikeRequestError,
 } from '@/lib/metastrikeScreens';
 
-export function MemberMetastrikeHistory({ month, member, refreshVersion, onChanged }: {
+export function MemberMetastrikeHistory({ month, member, refreshVersion, onChanged, cycle, onRequest }: {
   month: string;
+  cycle?: string;
+  onRequest: (cycle?: string) => void;
   member: Member | null | undefined;
   refreshVersion: number;
   onChanged?: () => Promise<void>;
@@ -60,9 +62,24 @@ export function MemberMetastrikeHistory({ month, member, refreshVersion, onChang
     }
   };
 
+  const night = cycle ?? data?.current_cycle;
+  const unavailable = data && night ? metastrikeAvailability(data, night) : null;
+  const otherNightAvailable = data?.choices.some(choice => !choice.unavailable_reason);
+
   return (
-    <section aria-labelledby="member-metastrike-history" className="space-y-2">
-      <h3 id="member-metastrike-history" className="text-sm font-bold">Metastrike requests</h3>
+    <section aria-label="Metastrikes" className="mt-2 space-y-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <button type="button" disabled={!data || Boolean(unavailable)} onClick={() => onRequest(night)}
+          className="min-h-[44px] rounded-lg border border-status-amber/40 px-3 text-sm font-semibold text-status-amber disabled:border-night-border disabled:text-cream-secondary">
+          {unavailable ?? 'Request Metastrike'}
+        </button>
+        {night && <span className="text-xs text-cream-secondary">{metastrikeDate(night)}</span>}
+        {unavailable && otherNightAvailable && (
+          <button type="button" className="min-h-[44px] text-sm font-semibold text-status-amber" onClick={() => onRequest()}>
+            Choose another night
+          </button>
+        )}
+      </div>
       {notice && <p role="status" className="text-sm text-status-sage">{notice}</p>}
       {actionError && !readError && <p role="alert" className="text-sm text-status-coral">{actionError}</p>}
       {readError ? (
@@ -74,7 +91,8 @@ export function MemberMetastrikeHistory({ month, member, refreshVersion, onChang
       ) : !data ? (
         <p role="status" className="text-sm text-cream-secondary">Loading Metastrike requests…</p>
       ) : (
-        <>
+        <details>
+          <summary className="min-h-[44px] cursor-pointer py-3 text-sm font-semibold">Metastrike history</summary>
           <p className="text-xs font-semibold text-status-amber">{metastrikeQuotaLabel(data.quota)}</p>
           {data.items.length === 0 ? (
             <p className="text-sm text-cream-secondary">No requests for this month.</p>
@@ -84,7 +102,7 @@ export function MemberMetastrikeHistory({ month, member, refreshVersion, onChang
                 <li key={item.id} className="space-y-1 rounded-xl border border-night-border bg-night-elevated/65 p-3 [overflow-wrap:anywhere]">
                   <div className="flex flex-wrap gap-x-3 gap-y-1 text-sm font-semibold">
                     <time dateTime={item.cycle_date}>{metastrikeDate(item.cycle_date)}</time>
-                    <span className="text-status-amber">{metastrikeStatuses[item.status]}</span>
+                    <span className="text-status-amber">{metastrikeOutcome(item)}</span>
                   </div>
                   <p className="whitespace-pre-wrap text-sm text-cream-primary">{item.reason}</p>
                   {item.decision_reason && <p className="whitespace-pre-wrap text-sm text-cream-secondary">{item.decision_reason}</p>}
@@ -101,7 +119,7 @@ export function MemberMetastrikeHistory({ month, member, refreshVersion, onChang
               ))}
             </ul>
           )}
-        </>
+        </details>
       )}
     </section>
   );

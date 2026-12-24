@@ -1,9 +1,9 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Header } from '@/components/Header';
-import { UnifiedOnboardingCard } from '@/components/UnifiedOnboardingCard';
+import { TourChoice, UnifiedOnboardingCard } from '@/components/UnifiedOnboardingCard';
 import { StatusBucket } from '@/components/StatusBucket';
 import { MemberCard } from '@/components/MemberCard';
 import { FoxMascot } from '@/components/FoxMascot';
@@ -12,19 +12,27 @@ import { ModDrawer } from '@/components/ModDrawer';
 import { PushModal } from '@/components/PushModal';
 import { BottomNav, type MobileNavTab } from '@/components/BottomNav';
 import { MetastrikeModal } from '@/components/MetastrikeModal';
-import { withoutMetastrikeReasons } from '@/lib/rosterPrivacy';
 import { SleepCalendarModal } from '@/components/SleepCalendarModal';
 import { PinnedSelfActionBar } from '@/components/PinnedSelfActionBar';
+import { RosterIntro } from '@/components/RosterIntro';
+import { GuidedTour } from '@/components/GuidedTour';
+import { getTourNagTarget, getTourMemberBucketId, ZC_GUIDED_TOUR_STEPS } from '@/lib/guidedTourSteps';
+import {
+  hasCompletedGuidedTour,
+  markGuidedTourCompleted,
+  getTourOffer,
+  type GuidedTourProgress,
+} from '@/lib/guidedTourProgress';
 import { computeMemberState, hasRosterSleepShield, MemberState } from '@/lib/sleepEngine';
 import { formatGmtOffset } from '@/lib/timezone';
 import {
   registerServiceWorker,
   syncPushSubscriptionHealth,
   isPushSupported,
-  setStoredAuthMember,
-  setStoredAuthToken,
-  getStoredAuthToken,
+  setStoredMemberId,
+  STORAGE_KEY_MEMBER_ID,
   clearAuthSession,
+  clearLegacyPrivateStorage,
 } from '@/lib/pushClient';
 import type { Member } from '@/lib/db';
 import {
@@ -34,36 +42,12 @@ import {
   Moon,
   RefreshCw,
   Star,
-  Users,
   KeyRound,
 } from 'lucide-react';
 
 const STORAGE_KEY_STARRED = 'zcatchers_starred_members';
-const STORAGE_KEY_CACHED_ROSTER = 'zcatchers_cached_roster';
-
-function rosterWithoutPrivateCounts(members: Member[]): Member[] {
-  return members.map(({ open_punishment_count: _privateCount, ...member }) => withoutMetastrikeReasons(member));
-}
-
-function readCachedRoster(): Member[] {
-  try {
-    const snapshot = JSON.parse(localStorage.getItem(STORAGE_KEY_CACHED_ROSTER) ?? 'null');
-    if (!Array.isArray(snapshot)) return [];
-    const roster = rosterWithoutPrivateCounts(snapshot);
-    if (snapshot.some(member => 'open_punishment_count' in member || 'metastrike_reason' in member ||
-      (member.tonight_strike_log && 'reason' in member.tonight_strike_log) ||
-      (member.convertible_strike_log && 'reason' in member.convertible_strike_log))) {
-      try {
-        localStorage.setItem(STORAGE_KEY_CACHED_ROSTER, JSON.stringify(roster));
-      } catch {
-        // Keep the sanitized roster usable when storage cannot be written.
-      }
-    }
-    return roster;
-  } catch {
-    return [];
-  }
-}
+const STORAGE_KEY_ROSTER_FILTER = 'zcatchers_roster_filter';
+type RosterFilter = 'all' | 'buddies';
 
 /**
  * Main dashboard page for Z Catchers.
@@ -85,14 +69,49 @@ export default function HomePage() {
 
   // Authenticated current member session (ZC-13)
   const [currentUser, setCurrentUser] = useState<Member | null>(null);
-  const claimedMemberId = currentUser?.id;
 
   const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
   const [sessionCheckAttempt, retrySessionCheck] = useState(0);
 
   // Starred accountability buddies
   const [starredMembers, setStarredMembers] = useState<string[]>([]);
-  const [buddyFilter, setBuddyFilter] = useState<'all' | 'buddies'>('all');
+  const [buddyFilter, setBuddyFilter] = useState<RosterFilter>('all');
+  const rosterContentRef = useRef<HTMLDivElement>(null);
+  const rosterFooterRef = useRef<HTMLDivElement>(null);
+  const signedInId = useRef<string | null>(null);
+  const showRoster = Boolean(currentUser && isSessionChecked);
+
+  useLayoutEffect(() => {
+    const content = rosterContentRef.current;
+    const footer = rosterFooterRef.current;
+    if (!content || !footer) return;
+
+    const measure = () => {
+      const height = Math.ceil(footer.getBoundingClientRect().height);
+      content.style.setProperty('--roster-footer-height', `${height}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(footer, { box: 'border-box' });
+    return () => observer.disconnect();
+  }, [showRoster]);
+
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem(STORAGE_KEY_ROSTER_FILTER) === 'buddies') setBuddyFilter('buddies');
+    } catch {
+      // The roster also works with browser storage disabled.
+    }
+  }, []);
+
+  const selectRosterFilter = (filter: RosterFilter) => {
+    setBuddyFilter(filter);
+    try {
+      sessionStorage.setItem(STORAGE_KEY_ROSTER_FILTER, filter);
+    } catch {
+      // Keep the in-memory selection when browser storage is disabled.
+    }
+  };
 
   // Check-in loading indicator
   const [isCheckingIn, setIsCheckingIn] = useState(false);
@@ -103,15 +122,20 @@ export default function HomePage() {
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
 
   const [activeModal, setActiveModal] = useState<'profile' | 'schedule' | 'mod' | 'push' | null>(null);
+  const [isTourOpen, setIsTourOpen] = useState(false);
+  const [tourStepIndex, setTourStepIndex] = useState(0);
+  const [isOnboardingResolved, setIsOnboardingResolved] = useState(false);
+  const [tourProgress, setTourProgress] = useState<GuidedTourProgress | null>(null);
   const [calendarView, setCalendarView] = useState<{
     memberId: string;
     tab: 'calendar' | 'timetable' | 'punishments';
     personal?: boolean;
   } | null>(null);
+  const activeTab = calendarView?.personal ? 'sleep' : activeModal === 'mod' ? 'mod' : 'roster';
 
   const handleOpenMemberProfile = useCallback((memberId: string, tab: 'calendar' | 'timetable' = 'calendar') => {
-    setCalendarView({ memberId, tab });
-  }, []);
+    setCalendarView({ memberId, tab, personal: memberId === currentUser?.id });
+  }, [currentUser?.id]);
 
   const openMySleep = (tab: 'calendar' | 'punishments' = 'calendar') => {
     if (!currentUser) return;
@@ -125,26 +149,55 @@ export default function HomePage() {
     router.push('/join');
   };
 
+  const clearPrivateView = useCallback(() => {
+    signedInId.current = null;
+    setIsTourOpen(false);
+    setTourStepIndex(0);
+    setTourProgress(null);
+    setIsOnboardingResolved(false);
+    setCurrentUser(null);
+    setIsSessionChecked(false);
+    setMembers([]);
+    setLoading(true);
+    setIsPushEnabled(false);
+    setIsSleepShieldActive(false);
+    setActiveModal(null);
+    setCalendarView(null);
+    setMetastrikeRequest(null);
+    setToastMessage(null);
+    setStarredMembers([]);
+  }, []);
+
+  const acceptSession = useCallback((member: Member) => {
+    if (signedInId.current !== member.id) {
+      clearPrivateView();
+      signedInId.current = member.id;
+    }
+    setStoredMemberId(member.id);
+    setCurrentUser(member);
+    setSessionCheckFailed(false);
+    setIsSessionChecked(true);
+  }, [clearPrivateView]);
+
+  const loseSession = useCallback(() => {
+    clearPrivateView();
+    clearAuthSession();
+    router.replace('/join');
+  }, [clearPrivateView, router]);
+
   const handleLogout = async () => {
     try {
-      await fetch('/api/auth/logout', {
+      const response = await fetch('/api/auth/logout', {
         method: 'POST',
         credentials: 'include',
       });
-    } catch (err) {
-      console.warn('Logout request error:', err);
-    } finally {
-      clearAuthSession();
-      setCurrentUser(null);
-      setActiveModal(null);
-      setCalendarView(null);
-      setMetastrikeRequest(null);
-      setToastMessage({
-        text: 'Logged out of Fox Den successfully.',
-        type: 'info',
-      });
-      router.replace('/join');
+      if (!response.ok) throw new Error('Sign-out request failed');
+    } catch {
+      setToastMessage({ text: 'Could not sign out. Try again when you’re connected.', type: 'error' });
+      return;
     }
+
+    loseSession();
   };
 
   const handleMobileTabChange = (tab: MobileNavTab) => {
@@ -163,50 +216,49 @@ export default function HomePage() {
   const refreshModerationAccess = useCallback(() => retrySessionCheck(attempt => attempt + 1), []);
 
   useEffect(() => {
-    let isMounted = true;
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 8000);
-    fetch('/api/auth/me', { signal: controller.signal, cache: 'no-store' })
-      .then((res) => {
-        if (!res.ok) throw new Error('Session verification unavailable');
-        return res.json();
-      })
-      .then((data) => {
-        if (!isMounted) return;
-        if (data.authenticated && data.member) {
-          setCurrentUser(data.member);
-          setStoredAuthMember(data.member);
-          if (data.token) setStoredAuthToken(data.token);
-          setSessionCheckFailed(false);
-          setIsSessionChecked(true);
-        } else if (data.authenticated === false) {
-          clearAuthSession();
-          router.replace('/join');
-        } else {
-          throw new Error('Unexpected session response');
-        }
-      })
-      .catch(() => {
-        if (isMounted) setSessionCheckFailed(true);
-      })
-      .finally(() => window.clearTimeout(timeout));
-    return () => {
-      isMounted = false;
-      window.clearTimeout(timeout);
-      controller.abort();
-    };
-  }, [router, sessionCheckAttempt]);
+    const memberId = currentUser?.id;
+    if (!memberId) {
+      setTourProgress(null);
+      return;
+    }
+    setTourProgress({
+      memberId,
+      completed: hasCompletedGuidedTour(memberId),
+    });
+  }, [currentUser?.id]);
+
+  const tourOffer = showRoster && !loading && currentUser && !isTourOpen
+    ? getTourOffer(isOnboardingResolved, currentUser.id, tourProgress)
+    : null;
+
+  const completeFirstTour = useCallback(() => {
+    setIsTourOpen(false);
+    const memberId = currentUser?.id;
+    if (!memberId) return;
+    markGuidedTourCompleted(memberId);
+    setTourProgress({ memberId, completed: true });
+  }, [currentUser?.id]);
+
+  const startGuidedTour = useCallback(() => {
+    setActiveModal(null);
+    setCalendarView(null);
+    setMetastrikeRequest(null);
+    setTourStepIndex(0);
+    setIsTourOpen(true);
+  }, []);
+
+  const handleOnboardingResolved = useCallback(() => {
+    setIsOnboardingResolved(true);
+  }, []);
+
+  const handleContinueToGuidedTour = useCallback(() => {
+    setIsOnboardingResolved(true);
+    startGuidedTour();
+  }, [startGuidedTour]);
 
   useEffect(() => {
     if (activeModal === 'mod' && !currentUser?.is_moderator) setActiveModal(null);
   }, [activeModal, currentUser?.is_moderator]);
-
-  useEffect(() => {
-    if (!sessionCheckFailed) return;
-    const retry = () => retrySessionCheck(attempt => attempt + 1);
-    window.addEventListener('online', retry);
-    return () => window.removeEventListener('online', retry);
-  }, [sessionCheckFailed]);
 
   // Detect viewer's local timezone (formatted as GMT offset to prevent disclosing physical location)
   useEffect(() => {
@@ -219,88 +271,124 @@ export default function HomePage() {
     }
   }, []);
 
-  // Load starred buddies from localStorage
+  const signedInMemberId = currentUser?.id;
   useEffect(() => {
+    if (!signedInMemberId) return;
     try {
-
-      const storedStarred = localStorage.getItem(STORAGE_KEY_STARRED);
-      if (storedStarred) {
-        setStarredMembers(JSON.parse(storedStarred));
-      }
-    } catch (err) {
-      console.warn('Failed to load local settings:', err);
+      const stored = JSON.parse(localStorage.getItem(`${STORAGE_KEY_STARRED}:${signedInMemberId}`) ?? '[]');
+      if (Array.isArray(stored)) setStarredMembers(stored);
+    } catch {
+      setStarredMembers([]);
     }
-  }, [activeModal]);
+  }, [signedInMemberId]);
 
-  // Fetch roster with offline localStorage snapshot caching and fallback
   const fetchRoster = useCallback(async () => {
+    const viewer = signedInId.current;
+    if (!viewer) return;
     try {
-      const token = getStoredAuthToken();
-      const headers: Record<string, string> = {};
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-
-      const res = await fetch('/api/members', { headers });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.members) {
-          setMembers(json.members);
-          setCurrentUser((prev) => {
-            if (!prev) return null;
-            const updated = json.members.find((m: Member) => m.id === prev.id);
-            return updated ? { ...prev, ...updated, role: prev.role, is_moderator: prev.is_moderator } : prev;
-          });
-          try {
-            localStorage.setItem(STORAGE_KEY_CACHED_ROSTER, JSON.stringify(rosterWithoutPrivateCounts(json.members)));
-          } catch {
-            // Ignore quota errors
-          }
-        }
+      const res = await fetch('/api/members', { cache: 'no-store' });
+      if (signedInId.current !== viewer) return;
+      if (res.status === 401 || res.status === 403) {
+        clearPrivateView();
+        retrySessionCheck(attempt => attempt + 1);
+        return;
       }
+      if (!res.ok) throw new Error('The roster is unavailable.');
+      const json = await res.json();
+      if (signedInId.current !== viewer) return;
+      if (json.viewerId !== viewer) {
+        clearPrivateView();
+        retrySessionCheck(attempt => attempt + 1);
+        return;
+      }
+      setMembers(json.members);
+      setCurrentUser(previous => {
+        const ownRow = json.members.find((member: Member) => member.id === viewer);
+        return previous?.id === viewer && ownRow
+          ? {
+              ...previous,
+              ...ownRow,
+              role: previous.role,
+              is_moderator: previous.is_moderator,
+            }
+          : previous;
+      });
     } catch (err) {
       console.error('Failed to load roster:', err);
-      const cached = readCachedRoster();
-      if (cached.length) setMembers(prev => prev.length === 0 ? cached : prev);
     } finally {
-      setLoading(false);
+      if (signedInId.current === viewer) setLoading(false);
     }
-  }, []);
+  }, [clearPrivateView]);
 
-  // Preload cached roster snapshot on initial mount & track online/offline connectivity
-  useEffect(() => {
-    const cached = readCachedRoster();
-    if (cached.length) {
-      setMembers(prev => prev.length === 0 ? cached : prev);
-      setLoading(false);
-    }
-
-    if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean') {
-      setIsOffline(!navigator.onLine);
-    }
-
-    const handleOnline = () => {
-      setIsOffline(false);
-      fetchRoster();
-      syncPushSubscriptionHealth().catch(() => {});
-    };
-
-    const handleOffline = () => {
-      setIsOffline(true);
-    };
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
+  const refreshVerifiedRoster = useCallback(async (memberId: string, refreshPushHealth: boolean) => {
+    if (signedInId.current !== memberId) return;
+    await fetchRoster();
+    if (!refreshPushHealth || signedInId.current !== memberId) return;
+    const synced = await syncPushSubscriptionHealth().catch(() => false);
+    if (signedInId.current === memberId) setIsPushEnabled(synced);
   }, [fetchRoster]);
 
   useEffect(() => {
-    if (isSessionChecked) {
-      fetchRoster();
-    }
-  }, [fetchRoster, isSessionChecked]);
+    clearLegacyPrivateStorage();
+    let isMounted = true;
+    const viewer = signedInId.current;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
+    fetch('/api/auth/me', { signal: controller.signal, cache: 'no-store' })
+      .then((res) => {
+        if (!res.ok) throw new Error('Session verification unavailable');
+        return res.json();
+      })
+      .then((data) => {
+        if (!isMounted || signedInId.current !== viewer) return;
+        if (data.authenticated && data.member) {
+          acceptSession(data.member);
+          void refreshVerifiedRoster(data.member.id, viewer === data.member.id);
+        } else if (data.authenticated === false) {
+          loseSession();
+        } else {
+          throw new Error('Unexpected session response');
+        }
+      })
+      .catch(() => {
+        if (isMounted && signedInId.current === viewer) setSessionCheckFailed(true);
+      })
+      .finally(() => window.clearTimeout(timeout));
+    return () => {
+      isMounted = false;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [acceptSession, loseSession, refreshVerifiedRoster, sessionCheckAttempt]);
+
+  useEffect(() => {
+    setIsOffline(!navigator.onLine);
+    const handleOnline = () => {
+      setIsOffline(false);
+      retrySessionCheck(attempt => attempt + 1);
+    };
+    const handleOffline = () => setIsOffline(true);
+    const handleAccountChange = (event: StorageEvent) => {
+      if (event.key !== STORAGE_KEY_MEMBER_ID || event.newValue === signedInId.current) return;
+      clearPrivateView();
+      retrySessionCheck(attempt => attempt + 1);
+    };
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      clearPrivateView();
+      retrySessionCheck(attempt => attempt + 1);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('storage', handleAccountChange);
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('storage', handleAccountChange);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [clearPrivateView]);
 
   // "I'm in Bed" Check-In Safe Button handler
   const handleCheckIn = useCallback(async (memberId: string): Promise<boolean> => {
@@ -314,9 +402,7 @@ export default function HomePage() {
       setCurrentUser((prev) => (prev && prev.id === memberId ? { ...prev, is_in_bed: true, is_woke_up: false } : prev));
       setIsSleepShieldActive(true);
 
-      const token = getStoredAuthToken();
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
 
       const res = await fetch('/api/members/in-bed', {
         method: 'POST',
@@ -373,8 +459,6 @@ export default function HomePage() {
       try {
         setIsCheckingIn(true);
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        const token = getStoredAuthToken();
-        if (token) headers['Authorization'] = `Bearer ${token}`;
 
         const res = await fetch('/api/members/wake-up', {
           method: 'POST',
@@ -436,9 +520,7 @@ export default function HomePage() {
   const handleCancelInBed = useCallback(async (memberId: string): Promise<boolean> => {
     try {
       setIsCheckingIn(true);
-      const token = getStoredAuthToken();
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
 
       const res = await fetch('/api/members/in-bed', {
         method: 'POST',
@@ -555,46 +637,26 @@ export default function HomePage() {
     // 1. Recalculate local countdown timers
     setTick((prev) => prev + 1);
 
-    // 2. Re-fetch roster and current member session in parallel
+    const viewer = signedInId.current;
     try {
-      const token = getStoredAuthToken();
-      const headers: Record<string, string> = {};
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-
-      const [rosterRes, authRes] = await Promise.all([
-        fetch('/api/members', { headers }),
-        fetch('/api/auth/me', { headers, cache: 'no-store' }),
-      ]);
-
-      if (rosterRes.ok) {
-        const json = await rosterRes.json();
-        if (json.members) setMembers(json.members);
+      const authRes = await fetch('/api/auth/me', { cache: 'no-store' });
+      if (!authRes.ok || signedInId.current !== viewer) return;
+      const auth = await authRes.json();
+      if (signedInId.current !== viewer) return;
+      if (auth.authenticated === false) {
+        loseSession();
+        return;
       }
-
-      if (authRes.ok) {
-        const authJson = await authRes.json();
-        if (authJson.authenticated && authJson.member) {
-          setCurrentUser(authJson.member);
-          setStoredAuthMember(authJson.member);
-          if (authJson.token) setStoredAuthToken(authJson.token);
-          processDeepLinkAction(authJson.member);
-        } else if (authJson.authenticated === false) {
-          clearAuthSession();
-          setCurrentUser(null);
-          router.replace('/join');
-          return;
-        }
+      if (auth.authenticated && auth.member) {
+        acceptSession(auth.member);
+        await refreshVerifiedRoster(auth.member.id, viewer === auth.member.id);
       }
     } catch (err) {
       console.warn('Foreground sync failed:', err);
     }
-
-    // 3. Silent push subscription health-check
-    syncPushSubscriptionHealth().then(setIsPushEnabled);
-  }, [processDeepLinkAction, router]);
+  }, [acceptSession, loseSession, refreshVerifiedRoster]);
 
   // Wait for the Discord session before enrolling or repairing this device.
-  const signedInMemberId = currentUser?.id;
   useEffect(() => {
     if (!signedInMemberId || !isPushSupported()) return;
     let active = true;
@@ -637,13 +699,20 @@ export default function HomePage() {
     };
   }, [currentUser, handleCheckIn]);
 
-  // Self-refreshing interval every 30s and throttled foreground resume listeners
+  // Clock ticks and throttled foreground resume listeners
   useEffect(() => {
     if (!isSessionChecked) return;
 
-    const tickInterval = setInterval(() => {
-      setTick((prev) => prev + 1);
-    }, 30000);
+    // Keep the 30-second refresh aligned to clock boundaries so grace ends at the scheduled minute.
+    const tickPeriodMs = 30_000;
+    let tickTimeout: ReturnType<typeof setTimeout>;
+    const scheduleTick = () => {
+      tickTimeout = setTimeout(() => {
+        setTick((prev) => prev + 1);
+        scheduleTick();
+      }, tickPeriodMs - Date.now() % tickPeriodMs);
+    };
+    scheduleTick();
 
     // Periodic 60s roster sync to reflect buddy check-ins and bedtime shifts
     const rosterInterval = setInterval(() => {
@@ -665,7 +734,7 @@ export default function HomePage() {
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
-      clearInterval(tickInterval);
+      clearTimeout(tickTimeout);
       clearInterval(rosterInterval);
       window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -679,7 +748,7 @@ export default function HomePage() {
         ? prev.filter((id) => id !== memberId)
         : [...prev, memberId];
       try {
-        localStorage.setItem(STORAGE_KEY_STARRED, JSON.stringify(next));
+        if (signedInMemberId) localStorage.setItem(`${STORAGE_KEY_STARRED}:${signedInMemberId}`, JSON.stringify(next));
       } catch (err) {
         console.warn('Failed to save starred buddies:', err);
       }
@@ -693,24 +762,18 @@ export default function HomePage() {
     await fetchRoster();
   }, [fetchRoster]);
 
-  // Claimed member profile & state
-  const claimedMember = useMemo(() => {
-    if (!claimedMemberId) return null;
-    return members.find((m) => m.id === claimedMemberId) || null;
-  }, [members, claimedMemberId]);
+  const activeTourStepId = isTourOpen ? ZC_GUIDED_TOUR_STEPS[tourStepIndex]?.id : undefined;
+  const previewDetails = activeTourStepId === 'card-details' || activeTourStepId === 'metastrike';
+  const previewGroups = activeTourStepId === 'roster-buckets';
+  // Temporarily show All without changing the saved Starred filter.
+  const tourNeedsRoster = previewDetails || previewGroups || activeTourStepId === 'member-card-nag' || activeTourStepId === 'buddy-filter';
 
-  const claimedMemberState = useMemo(() => {
-    if (!claimedMember) return null;
-    return computeMemberState(claimedMember, viewerTimezone);
-  }, [claimedMember, viewerTimezone, tick]);
-
-  // Filtered members list based on buddy filter
   const displayedMembers = useMemo(() => {
-    if (buddyFilter === 'buddies') {
+    if (!tourNeedsRoster && buddyFilter === 'buddies') {
       return members.filter((m) => starredMembers.includes(m.id));
     }
     return members;
-  }, [members, buddyFilter, starredMembers]);
+  }, [members, buddyFilter, starredMembers, tourNeedsRoster]);
 
   // Categorize members into buckets based on viewer timezone & current clock
   const categorized = useMemo(() => {
@@ -749,6 +812,26 @@ export default function HomePage() {
     return { overdue, nagNow: overdue, windingDown, awake, sleeping };
   }, [displayedMembers, viewerTimezone, tick]);
 
+  const overdueFriends = categorized.overdue.filter(({ member }) => member.id !== currentUser?.id).length;
+  const windingDownFriends = categorized.windingDown.filter(({ member }) => member.id !== currentUser?.id).length;
+  const rosterSummary = overdueFriends > 0
+    ? `${overdueFriends} ${overdueFriends === 1 ? 'friend' : 'friends'} past bedtime`
+    : windingDownFriends > 0 ? `${windingDownFriends} winding down` : 'The den is quiet';
+  const rosterFox = overdueFriends > 0 ? 'alert' : windingDownFriends > 0 ? 'lantern' : 'sleeping';
+  let primaryTourMemberId: string | null = null;
+  if (previewDetails) primaryTourMemberId = currentUser?.id ?? null;
+  if (activeTourStepId === 'member-card-nag') primaryTourMemberId = getTourNagTarget(categorized.overdue, currentUser?.id);
+  if (activeTourStepId === 'buddy-filter') {
+    for (const group of [categorized.overdue, categorized.windingDown, categorized.awake, categorized.sleeping]) {
+      const friend = group.find(({ member }) => member.id !== currentUser?.id);
+      if (friend) {
+        primaryTourMemberId = friend.member.id;
+        break;
+      }
+    }
+  }
+  const temporaryTourBucketId = primaryTourMemberId ? getTourMemberBucketId(primaryTourMemberId, categorized) : null;
+
   // Home Screen App Badging API: Sync overdue friend count to mobile PWA icon
   useEffect(() => {
     if (typeof navigator !== 'undefined' && 'setAppBadge' in navigator) {
@@ -775,7 +858,7 @@ export default function HomePage() {
     </div>
   );
 
-  if (!isSessionChecked && !(sessionCheckFailed && members.length > 0)) {
+  if (!showRoster) {
     return (
       <main className="flex min-h-screen flex-col items-center justify-center bg-night-bg text-cream-primary p-4">
         <FoxMascot state="sleeping" size={56} className="animate-pulse mb-3" />
@@ -790,6 +873,7 @@ export default function HomePage() {
       {sessionRetry}
       <Header
         viewerTimezone={viewerTimezone}
+        activeTab={activeTab}
         isPushEnabled={isPushEnabled}
         onOpenPush={handleOpenPushModal}
         isSleepShieldActive={isSleepShieldActive}
@@ -800,7 +884,7 @@ export default function HomePage() {
         onOpenLogin={handleOpenLogin}
       />
 
-      <div className="w-full flex-1 max-w-7xl mx-auto px-4 sm:px-6 py-4 md:py-6 pb-[calc(10rem+env(safe-area-inset-bottom))] md:pb-24">
+      <div ref={rosterContentRef} className="roster-content mx-auto w-full max-w-7xl flex-1 px-4 pt-3 sm:px-6 md:pt-6 lg:px-8">
         {/* Floating Notification Toast */}
         {toastMessage && (
           <div
@@ -828,11 +912,12 @@ export default function HomePage() {
           <div className="mb-4 flex items-center justify-between rounded-xl border border-night-border bg-night-surface px-4 py-2.5 text-xs text-cream-secondary shadow-md animate-fade-in">
             <div className="flex items-center gap-2.5">
               <span className="h-2 w-2 rounded-full bg-status-amber animate-pulse shrink-0" />
-              <span>You are offline • Showing cached Fox Den times</span>
+              <span>You are offline. Updates will resume when you reconnect.</span>
             </div>
             <button
               onClick={() => fetchRoster()}
-              className="text-xs font-semibold text-status-amber hover:underline ml-2"
+              type="button"
+              className="ml-2 min-h-[44px] min-w-[44px] rounded-lg text-xs font-semibold text-status-amber hover:underline focus-visible:ring-2 focus-visible:ring-status-amber"
             >
               Retry
             </button>
@@ -840,81 +925,53 @@ export default function HomePage() {
         )}
 
         <UnifiedOnboardingCard
+          key={currentUser?.id ?? 'anonymous'}
           onEnablePush={handleOpenPushModal}
           isPushGranted={isPushEnabled}
           currentUser={currentUser}
           onPushStateChanged={setIsPushEnabled}
+          onContinueToTour={tourOffer === 'setup' ? handleContinueToGuidedTour : undefined}
+          onDeclineTour={tourOffer === 'setup' ? completeFirstTour : undefined}
+          onResolved={handleOnboardingResolved}
+          isResolutionLatched={isOnboardingResolved}
         />
+        {tourOffer === 'standalone' && (
+          <section className="mb-4 rounded-2xl border border-night-border bg-night-surface p-4">
+            <h2 className="font-semibold">Want a quick tour of the Fox Den?</h2>
+            <TourChoice onStart={handleContinueToGuidedTour} onDecline={completeFirstTour} />
+          </section>
+        )}
 
-        {/* Contextual Sleepy Fox Status Banner */}
-        <section className="mb-6 rounded-2xl border border-night-border/80 bg-night-surface/90 p-4 shadow-lg backdrop-blur-sm sm:p-5">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-3.5">
-              {claimedMember?.is_in_bed ? (
-                <FoxMascot state="sleeping" size={42} />
-              ) : categorized.overdue.length > 0 ? (
-                <FoxMascot state="alert" size={42} className="animate-pulse" />
-              ) : categorized.windingDown.length > 0 ? (
-                <FoxMascot state="lantern" size={42} />
-              ) : (
-                <FoxMascot state="sleeping" size={42} />
-              )}
-
-              <div>
-                <h2 className="text-sm font-bold text-cream-primary sm:text-base">Roster</h2>
-                <p className="text-xs text-cream-secondary sm:text-sm">
-                  {claimedMemberState?.statusText ?? (categorized.overdue.length ? 'Friends are past bedtime.' : 'The den is quiet.')}
-                </p>
+        <div className="mb-2 md:flex md:items-center md:justify-between md:gap-6">
+          <RosterIntro foxState={rosterFox} summary={rosterSummary} />
+          <div ref={rosterFooterRef} className="roster-footer border-night-border bg-night-surface/95 max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-40 max-md:border-t max-md:backdrop-blur-md md:w-full md:max-w-md md:shrink-0 md:rounded-2xl">
+            {currentUser && (
+              <div data-tour="tour-quick-checkin">
+                <PinnedSelfActionBar
+                  currentUser={currentUser}
+                  onCheckIn={handleCheckIn}
+                  onWakeUp={handleWakeUp}
+                  onCancelInBed={handleCancelInBed}
+                  isCheckingIn={isCheckingIn}
+                />
               </div>
-            </div>
-
-            {/* Quick summary counters */}
-            <div className="flex items-center gap-2 self-start rounded-xl bg-night-surface border border-night-border px-3 py-1.5 text-xs font-medium text-cream-secondary sm:self-auto">
-              <span className="text-status-coral font-bold tabular-nums">
-                {categorized.overdue.length} Overdue
-              </span>
-              <span>•</span>
-              <span className="text-status-amber font-bold tabular-nums">
-                {categorized.windingDown.length} Wind
-              </span>
-              <span>•</span>
-              <span className="text-cream-muted font-bold tabular-nums">
-                {categorized.sleeping.length} Asleep
-              </span>
-            </div>
+            )}
+            <BottomNav
+              activeTab={activeTab}
+              onChangeTab={handleMobileTabChange}
+              isModerator={Boolean(currentUser?.is_moderator)}
+            />
           </div>
-        </section>
+        </div>
 
-        {/* Buddy Filter Bar */}
-        <div className="mb-4 flex items-center justify-between flex-wrap gap-2.5">
-          <div className="flex items-center rounded-xl bg-night-surface p-1 border border-night-border/80">
-            <button
-              onClick={() => setBuddyFilter('all')}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 min-h-[36px] text-xs font-semibold transition-colors whitespace-nowrap ${
-                buddyFilter === 'all'
-                  ? 'bg-night-elevated text-cream-primary'
-                  : 'text-cream-muted hover:text-cream-secondary'
-              }`}
-            >
-              <Users className="h-3.5 w-3.5" />
-              <span>All Den ({members.length})</span>
+        <div data-tour="tour-roster-filter" role="group" aria-label="Filter roster" className="mb-2 inline-flex rounded-xl border border-night-border bg-night-surface p-0.5">
+          {([['all', 'All'], ['buddies', 'Starred']] as const).map(([filter, label]) => (
+            <button key={filter} type="button" aria-pressed={(tourNeedsRoster ? 'all' : buddyFilter) === filter} onClick={() => selectRosterFilter(filter)}
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[10px] px-3 text-sm font-semibold text-cream-secondary hover:text-cream-primary focus-visible:ring-2 focus-visible:ring-status-amber aria-pressed:bg-status-amber/15 aria-pressed:text-status-amber">
+              {filter === 'buddies' && <Star className="h-3.5 w-3.5" aria-hidden="true" />}
+              {label}
             </button>
-            <button
-              onClick={() => setBuddyFilter('buddies')}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 min-h-[36px] text-xs font-semibold transition-colors whitespace-nowrap ${
-                buddyFilter === 'buddies'
-                  ? 'bg-status-amber/20 text-status-amber border border-status-amber/40'
-                  : 'text-cream-muted hover:text-cream-secondary'
-              }`}
-            >
-              <Star
-                className={`h-3.5 w-3.5 ${
-                  buddyFilter === 'buddies' ? 'fill-status-amber text-status-amber' : ''
-                }`}
-              />
-              <span>Starred Buddies ({starredMembers.length})</span>
-            </button>
-          </div>
+          ))}
         </div>
 
         {loading ? (
@@ -930,8 +987,9 @@ export default function HomePage() {
               Click the star icon ⭐ on any friend&apos;s card to add them to your priority accountability watchlist.
             </p>
             <button
-              onClick={() => setBuddyFilter('all')}
-              className="mt-3 rounded-lg bg-night-elevated px-3 py-1.5 text-xs font-medium text-status-amber hover:bg-night-border"
+              type="button"
+              onClick={() => selectRosterFilter('all')}
+              className="mt-3 min-h-[44px] rounded-lg bg-night-elevated px-3 text-sm font-medium text-status-amber hover:bg-night-border focus-visible:ring-2 focus-visible:ring-status-amber"
             >
               Show All Members
             </button>
@@ -965,35 +1023,41 @@ export default function HomePage() {
             </div>
           </div>
         ) : (
-          <>
-            {/* 1. Overdue / Past Bedtime (Always top priority) */}
+          <div data-tour="tour-groups" className={previewGroups ? 'max-sm:[&>section]:mb-1' : undefined}>
             <StatusBucket
               id="overdue-past-bedtime"
-              title="Overdue / Past Bedtime"
+              title="Overdue"
               count={categorized.overdue.length}
               accentColor="text-status-coral"
-              icon={<ShieldAlert className="h-4 w-4 text-status-coral animate-pulse" />}
+              icon={<ShieldAlert className="h-4 w-4 text-status-coral" aria-hidden="true" />}
               defaultExpanded={true}
-              showEmptyState={false}
+              temporaryExpanded={previewGroups ? false : temporaryTourBucketId === 'overdue-past-bedtime' ? true : undefined}
+              showEmptyState={previewGroups}
             >
               {categorized.overdue.map(({ member, state }) => (
-                <MemberCard
+                <div
                   key={member.id}
-                  member={member}
-                  state={state}
-                  currentMemberId={currentUser?.id}
-                  isStarred={starredMembers.includes(member.id)}
-                  onToggleStar={handleToggleStar}
-                  onCheckIn={handleCheckIn}
-                  onCancelInBed={handleCancelInBed}
-                  isCheckingIn={isCheckingIn}
-                  onOpenMetastrike={handleOpenMetastrike}
-                  isModerator={Boolean(currentUser?.is_moderator)}
-                  onOpenProfile={handleOpenMemberProfile}
-                  onOpenSleepCalendar={handleOpenMemberProfile}
-                  onWakeUp={handleWakeUp}
-                  onOpenPunishments={() => openMySleep('punishments')}
-                />
+                  data-tour={primaryTourMemberId === member.id ? 'tour-primary-card' : undefined}
+                  className="min-w-0"
+                >
+                  <MemberCard
+                    previewDetails={previewDetails && member.id === currentUser?.id}
+                    member={member}
+                    state={state}
+                    currentMemberId={currentUser?.id}
+                    isStarred={starredMembers.includes(member.id)}
+                    onToggleStar={handleToggleStar}
+                    onCheckIn={handleCheckIn}
+                    onCancelInBed={handleCancelInBed}
+                    isCheckingIn={isCheckingIn}
+                    onOpenMetastrike={handleOpenMetastrike}
+                    isModerator={Boolean(currentUser?.is_moderator)}
+                    onOpenProfile={handleOpenMemberProfile}
+                    onOpenSleepCalendar={handleOpenMemberProfile}
+                    onWakeUp={handleWakeUp}
+                    onOpenPunishments={() => openMySleep('punishments')}
+                  />
+                </div>
               ))}
             </StatusBucket>
 
@@ -1003,28 +1067,35 @@ export default function HomePage() {
               title="Winding Down"
               count={categorized.windingDown.length}
               accentColor="text-status-amber"
-              icon={<Sparkles className="h-4 w-4 text-status-amber" />}
+              icon={<Sparkles className="h-4 w-4 text-status-amber" aria-hidden="true" />}
               defaultExpanded={true}
-              showEmptyState={false}
+              temporaryExpanded={previewGroups ? false : temporaryTourBucketId === 'winding-down' ? true : undefined}
+              showEmptyState={previewGroups}
             >
               {categorized.windingDown.map(({ member, state }) => (
-                <MemberCard
+                <div
                   key={member.id}
-                  member={member}
-                  state={state}
-                  currentMemberId={currentUser?.id}
-                  isStarred={starredMembers.includes(member.id)}
-                  onToggleStar={handleToggleStar}
-                  onCheckIn={handleCheckIn}
-                  onCancelInBed={handleCancelInBed}
-                  isCheckingIn={isCheckingIn}
-                  onOpenMetastrike={handleOpenMetastrike}
-                  isModerator={Boolean(currentUser?.is_moderator)}
-                  onOpenProfile={handleOpenMemberProfile}
-                  onOpenSleepCalendar={handleOpenMemberProfile}
-                  onWakeUp={handleWakeUp}
-                  onOpenPunishments={() => openMySleep('punishments')}
-                />
+                  data-tour={primaryTourMemberId === member.id ? 'tour-primary-card' : undefined}
+                  className="min-w-0"
+                >
+                  <MemberCard
+                    previewDetails={previewDetails && member.id === currentUser?.id}
+                    member={member}
+                    state={state}
+                    currentMemberId={currentUser?.id}
+                    isStarred={starredMembers.includes(member.id)}
+                    onToggleStar={handleToggleStar}
+                    onCheckIn={handleCheckIn}
+                    onCancelInBed={handleCancelInBed}
+                    isCheckingIn={isCheckingIn}
+                    onOpenMetastrike={handleOpenMetastrike}
+                    isModerator={Boolean(currentUser?.is_moderator)}
+                    onOpenProfile={handleOpenMemberProfile}
+                    onOpenSleepCalendar={handleOpenMemberProfile}
+                    onWakeUp={handleWakeUp}
+                    onOpenPunishments={() => openMySleep('punishments')}
+                  />
+                </div>
               ))}
             </StatusBucket>
 
@@ -1032,29 +1103,37 @@ export default function HomePage() {
             <StatusBucket
               id="awake"
               title="Awake"
+              showEmptyState={previewGroups}
               count={categorized.awake.length}
               accentColor="text-cream-secondary"
-              icon={<Sun className="h-4 w-4 text-cream-secondary" />}
+              icon={<Sun className="h-4 w-4 text-cream-secondary" aria-hidden="true" />}
               defaultExpanded={false}
+              temporaryExpanded={previewGroups ? false : temporaryTourBucketId === 'awake' ? true : undefined}
             >
               {categorized.awake.map(({ member, state }) => (
-                <MemberCard
+                <div
                   key={member.id}
-                  member={member}
-                  state={state}
-                  currentMemberId={currentUser?.id}
-                  isStarred={starredMembers.includes(member.id)}
-                  onToggleStar={handleToggleStar}
-                  onCheckIn={handleCheckIn}
-                  onCancelInBed={handleCancelInBed}
-                  isCheckingIn={isCheckingIn}
-                  onOpenMetastrike={handleOpenMetastrike}
-                  isModerator={Boolean(currentUser?.is_moderator)}
-                  onOpenProfile={handleOpenMemberProfile}
-                  onOpenSleepCalendar={handleOpenMemberProfile}
-                  onWakeUp={handleWakeUp}
-                  onOpenPunishments={() => openMySleep('punishments')}
-                />
+                  data-tour={primaryTourMemberId === member.id ? 'tour-primary-card' : undefined}
+                  className="min-w-0"
+                >
+                  <MemberCard
+                    previewDetails={previewDetails && member.id === currentUser?.id}
+                    member={member}
+                    state={state}
+                    currentMemberId={currentUser?.id}
+                    isStarred={starredMembers.includes(member.id)}
+                    onToggleStar={handleToggleStar}
+                    onCheckIn={handleCheckIn}
+                    onCancelInBed={handleCancelInBed}
+                    isCheckingIn={isCheckingIn}
+                    onOpenMetastrike={handleOpenMetastrike}
+                    isModerator={Boolean(currentUser?.is_moderator)}
+                    onOpenProfile={handleOpenMemberProfile}
+                    onOpenSleepCalendar={handleOpenMemberProfile}
+                    onWakeUp={handleWakeUp}
+                    onOpenPunishments={() => openMySleep('punishments')}
+                  />
+                </div>
               ))}
             </StatusBucket>
 
@@ -1063,53 +1142,45 @@ export default function HomePage() {
               id="sleeping"
               title="Sleeping"
               count={categorized.sleeping.length}
-              accentColor="text-cream-muted"
-              icon={<Moon className="h-4 w-4 text-cream-muted" />}
+              accentColor="text-cream-secondary"
+              icon={<Moon className="h-4 w-4 text-cream-secondary" aria-hidden="true" />}
               defaultExpanded={false}
+              temporaryExpanded={previewGroups ? false : temporaryTourBucketId === 'sleeping' ? true : undefined}
               showEmptyState={true}
               emptyMessage="No members currently asleep."
             >
               {categorized.sleeping.map(({ member, state }) => (
-                <MemberCard
+                <div
                   key={member.id}
-                  member={member}
-                  state={state}
-                  currentMemberId={currentUser?.id}
-                  isStarred={starredMembers.includes(member.id)}
-                  onToggleStar={handleToggleStar}
-                  onCheckIn={handleCheckIn}
-                  onCancelInBed={handleCancelInBed}
-                  isCheckingIn={isCheckingIn}
-                  onOpenMetastrike={handleOpenMetastrike}
-                  isModerator={Boolean(currentUser?.is_moderator)}
-                  onOpenProfile={handleOpenMemberProfile}
-                  onOpenSleepCalendar={handleOpenMemberProfile}
-                  onWakeUp={handleWakeUp}
-                  onOpenPunishments={() => openMySleep('punishments')}
-                />
+                  data-tour={primaryTourMemberId === member.id ? 'tour-primary-card' : undefined}
+                  className="min-w-0"
+                >
+                  <MemberCard
+                    previewDetails={previewDetails && member.id === currentUser?.id}
+                    member={member}
+                    state={state}
+                    currentMemberId={currentUser?.id}
+                    isStarred={starredMembers.includes(member.id)}
+                    onToggleStar={handleToggleStar}
+                    onCheckIn={handleCheckIn}
+                    onCancelInBed={handleCancelInBed}
+                    isCheckingIn={isCheckingIn}
+                    onOpenMetastrike={handleOpenMetastrike}
+                    isModerator={Boolean(currentUser?.is_moderator)}
+                    onOpenProfile={handleOpenMemberProfile}
+                    onOpenSleepCalendar={handleOpenMemberProfile}
+                    onWakeUp={handleWakeUp}
+                    onOpenPunishments={() => openMySleep('punishments')}
+                  />
+                </div>
               ))}
             </StatusBucket>
-          </>
+          </div>
         )}
       </div>
 
-      {/* Persistent Pinned Self-Action Bar (Authenticated Members Only) */}
-      {currentUser && (
-        <PinnedSelfActionBar
-          currentUser={currentUser}
-          onCheckIn={handleCheckIn}
-          onWakeUp={handleWakeUp}
-          onCancelInBed={handleCancelInBed}
-          isCheckingIn={isCheckingIn}
-        />
-      )}
-
-      {/* Sticky Bottom Navigation (Mobile Viewports Only: < 768px) */}
-      <BottomNav
-        activeTab={calendarView?.personal ? 'sleep' : activeModal === 'mod' ? 'mod' : 'roster'}
-        onChangeTab={handleMobileTabChange}
-        isModerator={Boolean(currentUser?.is_moderator)}
-      />
+      {/* Allow the last tour target to scroll clear of the pinned mobile controls. */}
+      {tourNeedsRoster && <div aria-hidden="true" className="h-[60dvh] sm:hidden" />}
 
       {/* Self-Service My Schedule Modal */}
       {currentUser && (activeModal === 'profile' || activeModal === 'schedule') && (
@@ -1122,6 +1193,7 @@ export default function HomePage() {
           onRefreshRoster={fetchRoster}
           currentUser={currentUser}
           onLogout={handleLogout}
+          onStartTour={startGuidedTour}
         />
       )}
 
@@ -1175,11 +1247,35 @@ export default function HomePage() {
       {currentUser && metastrikeRequest?.memberId === currentUser.id && (
         <MetastrikeModal
           initialCycle={metastrikeRequest.cycle}
-          isOwner={currentUser.role === 'owner'}
           onClose={() => setMetastrikeRequest(null)}
           onSuccess={() => void refreshAccountability()}
         />
       )}
+
+      {activeTourStepId === 'my-sleep' && currentUser && (
+        <SleepCalendarModal isOpen tourPreview isMySleep initialTab="timetable"
+          memberId={currentUser.id} member={currentUser} currentUser={currentUser} onClose={completeFirstTour} />
+      )}
+      {activeTourStepId === 'member-card-nag' && !primaryTourMemberId && (
+        <div data-tour="tour-primary-card" aria-hidden="true"
+          className="fixed left-1/2 top-[15dvh] z-50 w-[min(20rem,88vw)] -translate-x-1/2 rounded-2xl border border-night-border bg-night-surface p-4">
+          <p className="text-xs text-cream-secondary">Example · No reminders will be sent</p>
+          <p className="my-2 font-semibold">Luna · 20 minutes overdue</p>
+          <div className="flex gap-2 text-sm">
+            <span className="rounded-xl bg-status-coral p-2 text-night-bg">Nag in Journal</span>
+            <span className="rounded-xl bg-night-elevated p-2">Details → Nag Notif</span>
+          </div>
+        </div>
+      )}
+      <GuidedTour
+        targetMemberId={primaryTourMemberId}
+        steps={ZC_GUIDED_TOUR_STEPS}
+        isOpen={isTourOpen}
+        currentStepIndex={tourStepIndex}
+        onStepChange={(nextIndex) => setTourStepIndex(nextIndex)}
+        onSkip={() => void completeFirstTour()}
+        onComplete={() => void completeFirstTour()}
+      />
     </main>
   );
 }

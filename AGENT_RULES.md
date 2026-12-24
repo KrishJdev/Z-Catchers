@@ -67,7 +67,7 @@ z-catchers/
 ### 3.3 The 48-Hour Cooldown Governance Rule
 * **FORBIDDEN:** Regular members (`role = 'member'`) must **never** be able to overwrite `bedtime_local` or `timezone` directly via the self-service API once their profile is created.
 * **REQUIRED:** Self-service schedule changes must write to `pending_bedtime_local`, `pending_timezone`, and `pending_effective_at = NOW() + 48 hours`.
-* **Role-only moderation:** Self-service uses the queue for every role. Only explicit staff actions in `/api/mod` can approve a pending change early or edit an active schedule immediately. Check the actor’s active linked Discord identity and live database role, the target’s role and, for approval, the pending schedule the staff member reviewed. Moderators can act on members, the Owner can act on members and moderators, and staff use self-service for their own schedules.
+* **Role-only moderation:** Self-service uses the queue for every role. Only explicit staff actions in `/api/mod` can approve a pending change early or edit an active schedule immediately. Check the actor’s active linked Discord identity, the live roles, and the pending schedule the staff member reviewed for approval or cancellation. Moderators can act on Members. The Owner can act on Members, Moderators, and their own schedule through the staff controls. The dispatcher persists due schedules. A new self-service request may also persist the reviewed due schedule in the same transaction as it queues the next one.
 * **REQUIRED:** Updating `journal_url` or `discord_username` does **not** trigger the 48-hour cooldown and applies immediately.
 
 ### 3.4 Discord Deep-Link Sanitization

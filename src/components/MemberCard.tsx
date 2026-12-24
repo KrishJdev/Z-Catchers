@@ -1,9 +1,8 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   ExternalLink,
-  ShieldAlert,
   Sparkles,
   Moon,
   Sun,
@@ -16,19 +15,25 @@ import {
   BedDouble,
   Clock,
   RefreshCw,
-  Check,
   Bell,
   Calendar,
-  ChevronDown,
   X,
-  RotateCcw,
 } from 'lucide-react';
 import type { Member } from '@/lib/db';
-import { formatTime12h, type MemberState } from '@/lib/sleepEngine';
+import { getDiscordJournalUrl } from '@/lib/discordJournal';
+import {
+  BEDTIME_GRACE_MINUTES,
+  EARLY_CHECK_IN_MINUTES,
+  formatTime12h,
+  isManualBedtimeNagWindow,
+  MANUAL_NAG_COOLDOWN_SECONDS,
+  type MemberState,
+} from '@/lib/sleepEngine';
 import { formatGmtOffset } from '@/lib/timezone';
-import { FoxMascot } from './FoxMascot';
+import { openDiscordJournal } from '@/lib/openDiscordJournal';
 
 interface MemberCardProps {
+  previewDetails?: boolean;
   member: Member;
   state: MemberState;
   currentMemberId?: string | null;
@@ -75,6 +80,7 @@ function releaseScrollLock() {
 }
 
 export function MemberCard({
+  previewDetails = false,
   member,
   state,
   currentMemberId,
@@ -84,8 +90,6 @@ export function MemberCard({
   onCancelInBed,
   isCheckingIn = false,
   onOpenMetastrike,
-  isVotingStrike = false,
-  isModerator = false,
   onOpenSleepCalendar,
   onOpenPunishments,
   onOpenProfile,
@@ -95,9 +99,10 @@ export function MemberCard({
   const isViewer = Boolean(currentMemberId && member.id === currentMemberId);
 
   // Progressive Disclosure Bottom Sheet state & focus management refs
-  const [isDetailsOpen, setIsDetailsOpen] = useState(false);
+  const [detailsRequested, setIsDetailsOpen] = useState(false);
+  const isDetailsOpen = previewDetails || detailsRequested;
   const sheetDialogRef = useRef<HTMLDivElement>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const detailsTriggerRef = useRef<HTMLButtonElement>(null);
 
   // Optimistic UI state for "I'm In Bed" check-in & "Wake Up" undo
   const [optimisticInBed, setOptimisticInBed] = useState<boolean | null>(null);
@@ -108,11 +113,20 @@ export function MemberCard({
   const isWokeUp = optimisticWokeUp !== null ? optimisticWokeUp : Boolean(member.is_woke_up);
   const isInBed = optimisticInBed !== null
     ? optimisticInBed
-    : (!isWokeUp && Boolean(member.is_in_bed || state.checkedInEarly));
+    : (!isWokeUp && Boolean(state.checkedInEarly || (isViewer && member.is_in_bed)));
 
   // Local Nag Assist State with optimistic increment & rollback
-  const [localNagCount, setLocalNagCount] = useState<number>(member.nag_assists_count || 0);
-  const [hasNagged, setHasNagged] = useState(false);
+  const rosterNagCount = !member.nag_assists_cycle_date || member.nag_assists_cycle_date === state.sleepCycleDate
+    ? member.nag_assists_count ?? 0
+    : 0;
+  const [localNagCount, setLocalNagCount] = useState(rosterNagCount);
+  const nagObservation = useRef(0);
+  useLayoutEffect(() => {
+    nagObservation.current += 1;
+    setLocalNagCount(rosterNagCount);
+  }, [member.id, state.sleepCycleDate, rosterNagCount]);
+  const [assistedCycle, setAssistedCycle] = useState<string | null>(null);
+  const hasNagged = assistedCycle === state.sleepCycleDate;
 
   // Open member profile & schedule timetable modal
   const handleProfileClick = () => {
@@ -126,7 +140,17 @@ export function MemberCard({
 
   // Subtle alert message for rollbacks and action feedback
   const [cardError, setCardError] = useState<string | null>(null);
-  const [cardFeedback, setCardFeedback] = useState<{ text: string; type: 'error' | 'shield' | 'success' } | null>(null);
+  const [cardFeedback, setCardFeedback] = useState<{
+    text: string;
+    type: 'error' | 'shield' | 'success';
+    journalUrl?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!cardFeedback || cardFeedback.journalUrl) return;
+    const timeout = setTimeout(() => setCardFeedback(null), 4000);
+    return () => clearTimeout(timeout);
+  }, [cardFeedback]);
 
   // Haptic feedback helper (15ms light pulse)
   const triggerHaptic = (duration = 15) => {
@@ -141,24 +165,17 @@ export function MemberCard({
 
   // Focus management, focus containment (trap), and Escape handling for bottom sheet modal
   useEffect(() => {
-    if (!isDetailsOpen) return;
+    if (!isDetailsOpen || previewDetails) return;
 
-    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    const detailsTrigger = detailsTriggerRef.current;
 
     const focusableControls = () => Array.from(sheetDialogRef.current?.querySelectorAll<HTMLElement>(
       'button, [href], input, [tabindex]'
     ) ?? []).filter(element => element.tabIndex >= 0 && !element.matches(':disabled') &&
       element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible');
 
-    // Focus the first visible control inside the dialog.
-    const focusTimer = setTimeout(() => {
-      const firstFocusable = focusableControls()[0];
-      if (firstFocusable) {
-        firstFocusable.focus();
-      } else {
-        sheetDialogRef.current?.focus();
-      }
-    }, 50);
+    const firstFocusable = focusableControls()[0];
+    (firstFocusable ?? sheetDialogRef.current)?.focus({ preventScroll: true });
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -199,54 +216,64 @@ export function MemberCard({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      clearTimeout(focusTimer);
       window.removeEventListener('keydown', handleKeyDown);
-      previousFocusRef.current?.focus();
+      detailsTrigger?.focus({ preventScroll: true });
     };
-  }, [isDetailsOpen]);
+  }, [isDetailsOpen, previewDetails]);
 
   // Lock body scroll only when bottom sheet is open, preserving pre-lock overflow with shared lock count
   useEffect(() => {
-    if (!isDetailsOpen) return;
+    if (!isDetailsOpen || previewDetails) return;
     acquireScrollLock();
     return () => {
       releaseScrollLock();
     };
-  }, [isDetailsOpen]);
+  }, [isDetailsOpen, previewDetails]);
 
   // Sync server values when member updates
   useEffect(() => {
-    if (typeof member.nag_assists_count === 'number') {
-      setLocalNagCount(member.nag_assists_count);
-    }
     setOptimisticInBed(null);
     setOptimisticWokeUp(null);
-  }, [member.nag_assists_count, member.is_in_bed, member.is_woke_up, state.checkedInEarly]);
+  }, [member.is_in_bed, member.is_woke_up, state.checkedInEarly]);
 
   // Optimistic Nag Assist Action
   const handleNagJournalClick = async () => {
     triggerHaptic(15);
     if (!hasNagged) {
-      setHasNagged(true);
+      const cycle = state.sleepCycleDate;
+      const observation = nagObservation.current;
+      const undoCount = () => {
+        if (observation === nagObservation.current) setLocalNagCount((prev) => Math.max(0, prev - 1));
+      };
+      setAssistedCycle(cycle);
       setLocalNagCount((prev) => prev + 1);
       setCardError(null);
       try {
         const res = await fetch('/api/members/nag-assist', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          keepalive: true,
           body: JSON.stringify({ sleeper_id: member.id }),
         });
         if (!res.ok) {
           // Rollback on server failure
-          setHasNagged(false);
-          setLocalNagCount((prev) => Math.max(0, prev - 1));
+          setAssistedCycle(current => current === cycle ? null : current);
+          undoCount();
           setCardError('Could not record nag assist.');
           setTimeout(() => setCardError(null), 3000);
+        } else {
+          const result = await res.json();
+          if (result.local_date !== cycle) {
+            setAssistedCycle(current => current === cycle ? null : current);
+            undoCount();
+          } else if (observation === nagObservation.current) {
+            setLocalNagCount(result.totalAssists);
+          }
         }
       } catch {
         // Rollback on network failure
-        setHasNagged(false);
-        setLocalNagCount((prev) => Math.max(0, prev - 1));
+        setAssistedCycle(current => current === cycle ? null : current);
+        undoCount();
         setCardError('Network error recording nag.');
         setTimeout(() => setCardError(null), 3000);
       }
@@ -347,20 +374,18 @@ export function MemberCard({
   const isMetastrikeActive = Boolean(
     member.is_metastrike_active || member.tonight_strike_log?.record_type === 'metastrike'
   );
-  const isStrikeIssuedTonight = Boolean(member.tonight_strike_log?.record_type === 'strike');
+  const hasNightlyStrike = member.tonight_strike_log?.record_type === 'strike';
 
   const isNagNow = bucket === 'BEDTIME_NOW' || state.status === 'BEDTIME_GRACE' || state.status === 'OVERDUE_NAG_NOW';
 
-  // Real-time bedtime nag notification eligibility:
-  // 1. Viewer cannot nag themselves (!isViewer)
-  // 2. Target member is within 30m before bedtime (-30 <= diffMinutes < 0) OR past bedtime (0 <= diffMinutes <= 480)
   const canSendPushNag = Boolean(currentMemberId) && !isViewer;
-  const isEligibleForNagNotif = canSendPushNag && state.diffMinutes >= -30 && state.diffMinutes <= 480;
+  const isEligibleForNagNotif = canSendPushNag && isManualBedtimeNagWindow(state.diffMinutes);
+  const journalUrl = getDiscordJournalUrl(member.journal_url);
 
   // Secondary contextual status/action exists alongside the Nag Notif button
   const hasSecondaryNagAction = Boolean(
     isMetastrikeActive ||
-    isStrikeIssuedTonight ||
+    hasNightlyStrike ||
     state.status === 'BEDTIME_GRACE'
   );
 
@@ -373,81 +398,46 @@ export function MemberCard({
     isMetastrikeActive
   );
 
-  // Check if there is an active left action button in the sleeping state (Wake up nag, or Shield On)
-  const hasSleepingActionButton = Boolean(
-    (state.isPastWakeTime && (isViewer || canSendPushNag)) ||
-    (isTargetShieldOn && !isViewer)
-  );
-
-  // Nag Notif dispatch states
   const [isSendingNagNotif, setIsSendingNagNotif] = useState(false);
-  const [nagNotifSent, setNagNotifSent] = useState(false);
-  const [isSendingWakeNag, setIsSendingWakeNag] = useState(false);
-  const [wakeNagSent, setWakeNagSent] = useState(false);
-  const [bedtimeCooldownSeconds, setBedtimeCooldownSeconds] = useState<number>(0);
-  const [wakeCooldownSeconds, setWakeCooldownSeconds] = useState<number>(0);
-  const inMemoryExpiriesRef = useRef<{ bedtime: number; wake: number }>({ bedtime: 0, wake: 0 });
+  const [cooldown, setCooldown] = useState({ key: '', seconds: 0 });
+  const inMemoryCooldownRef = useRef({ key: '', expiry: 0 });
+  const nagStorageKey = `nag_cooldown_v2_${currentMemberId}_${member.id}`;
+  const cycleKey = `${nagStorageKey}_${state.sleepCycleDate}`;
+  const nagCooldownSeconds = cooldown.key === cycleKey ? cooldown.seconds : 0;
 
-  const senderId = currentMemberId ? `sender_${currentMemberId}` : 'anon';
-  const bedtimeStorageKey = `nag_cooldown_${senderId}_bedtime_${member.id}`;
-  const wakeStorageKey = `nag_cooldown_${senderId}_wake_${member.id}`;
-  const nagCooldownSeconds = bedtimeCooldownSeconds;
-
-  // Sync and tick down 15-minute nag cooldown from localStorage (with in-memory fallback)
   useEffect(() => {
+    if (!canSendPushNag) return;
     const checkCooldown = () => {
-      // 1. Bedtime reminder cooldown
-      let bedDiffMs = inMemoryExpiriesRef.current.bedtime - Date.now();
+      const memory = inMemoryCooldownRef.current;
+      let expiry = memory.key === cycleKey ? memory.expiry : 0;
       try {
-        const stored = localStorage.getItem(bedtimeStorageKey);
-        if (stored) {
-          const storedDiff = Number(stored) - Date.now();
-          bedDiffMs = Math.max(bedDiffMs, storedDiff);
-          if (storedDiff <= 0) {
-            localStorage.removeItem(bedtimeStorageKey);
-          }
+        const [storedCycle, storedExpiry] = (localStorage.getItem(nagStorageKey) || '').split('|');
+        if (storedCycle === state.sleepCycleDate && Number.isFinite(Number(storedExpiry))) {
+          expiry = Math.max(expiry, Number(storedExpiry));
         }
       } catch {
-        // in-memory expiry already applied
+        // Use the in-memory expiry when localStorage is unavailable.
       }
-      setBedtimeCooldownSeconds(bedDiffMs > 0 ? Math.ceil(bedDiffMs / 1000) : 0);
-
-      // 2. Wake-up reminder cooldown
-      let wakeDiffMs = inMemoryExpiriesRef.current.wake - Date.now();
-      try {
-        const stored = localStorage.getItem(wakeStorageKey);
-        if (stored) {
-          const storedDiff = Number(stored) - Date.now();
-          wakeDiffMs = Math.max(wakeDiffMs, storedDiff);
-          if (storedDiff <= 0) {
-            localStorage.removeItem(wakeStorageKey);
-          }
-        }
-      } catch {
-        // in-memory expiry already applied
-      }
-      setWakeCooldownSeconds(wakeDiffMs > 0 ? Math.ceil(wakeDiffMs / 1000) : 0);
+      const seconds = Math.max(0, Math.ceil((expiry - Date.now()) / 1000));
+      setCooldown(previous => previous.key === cycleKey && previous.seconds === seconds
+        ? previous
+        : { key: cycleKey, seconds });
     };
 
     checkCooldown();
     const interval = setInterval(checkCooldown, 1000);
     return () => clearInterval(interval);
-  }, [bedtimeStorageKey, wakeStorageKey]);
+  }, [canSendPushNag, cycleKey, nagStorageKey, state.sleepCycleDate]);
 
-  const startNagCooldown = (seconds = 15 * 60, type: 'bedtime' | 'wake' = 'bedtime') => {
+  const startNagCooldown = (seconds: number) => {
     const expiry = Date.now() + seconds * 1000;
-    inMemoryExpiriesRef.current[type] = expiry;
-    const key = type === 'bedtime' ? bedtimeStorageKey : wakeStorageKey;
+    inMemoryCooldownRef.current = { key: cycleKey, expiry };
     try {
-      localStorage.setItem(key, String(expiry));
+      localStorage.setItem(nagStorageKey, `${state.sleepCycleDate}|${expiry}`);
     } catch {
-      // In-memory fallback
+      // In-memory fallback.
     }
-    if (type === 'bedtime') {
-      setBedtimeCooldownSeconds(seconds);
-    } else {
-      setWakeCooldownSeconds(seconds);
-    }
+    setCooldown({ key: cycleKey, seconds });
   };
 
   const formatNagCooldown = (totalSecs: number) => {
@@ -456,512 +446,190 @@ export function MemberCard({
     return `${mm}:${ss < 10 ? '0' : ''}${ss}`;
   };
 
-  // Handle Wake-Up Nag Notification Click
-  const handleSendWakeUpNagNotif = async () => {
+  const handleSendNagNotif = async (type: 'bedtime' | 'wake_up') => {
     triggerHaptic(15);
-    setIsSendingWakeNag(true);
-    setCardFeedback(null);
-
-    try {
-      const res = await fetch('/api/members/nag-notif', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          target_member_id: member.id,
-          type: 'wake_up',
-        }),
-      });
-
-      const data = await res.json().catch(() => ({}));
-
-      if (data.shieldActive) {
-        setCardFeedback({
-          type: 'shield',
-          text: data.message || `🛡️ Sleep Shield is active for ${member.discord_username}.`,
-        });
-        setTimeout(() => setCardFeedback(null), 4000);
-      } else if (res.ok && data.success) {
-        setWakeNagSent(true);
-        startNagCooldown(data.cooldownSeconds || 15 * 60, 'wake');
-        if (typeof data.totalAssists === 'number') {
-          setLocalNagCount(data.totalAssists);
-        } else {
-          setLocalNagCount((prev) => prev + 1);
-        }
-        setCardFeedback({
-          type: 'success',
-          text: data.message || `☀️ Wake-up reminder sent to ${member.discord_username}!`,
-        });
-        setTimeout(() => setCardFeedback(null), 4000);
-      } else if (data.rateLimited) {
-        setWakeNagSent(true);
-        startNagCooldown(data.cooldownSeconds || 15 * 60, 'wake');
-        setCardFeedback({
-          type: 'success',
-          text: data.message || `You can send another reminder to ${member.discord_username} in ${Math.ceil((data.cooldownSeconds || 900) / 60)}m.`,
-        });
-        setTimeout(() => setCardFeedback(null), 4000);
-      } else {
-        setCardFeedback({
-          type: 'error',
-          text: data.error || data.message || 'Could not send wake-up reminder.',
-        });
-        setTimeout(() => setCardFeedback(null), 4000);
-      }
-    } catch {
-      setCardFeedback({
-        type: 'error',
-        text: 'Network error sending wake-up reminder.',
-      });
-      setTimeout(() => setCardFeedback(null), 4000);
-    } finally {
-      setIsSendingWakeNag(false);
-    }
-  };
-
-  // Handle Nag Notification Click
-  const handleSendNagNotif = async () => {
-    triggerHaptic(15);
-    if (isTargetShieldOn) {
-      setCardFeedback({
-        type: 'shield',
-        text: `🛡️ ${member.discord_username} has turned on their Sleep Shield. Nag notifications are muted.`,
-      });
-      setTimeout(() => setCardFeedback(null), 4000);
+    const reminder = type === 'wake_up' ? 'wake-up reminder' : 'bedtime reminder';
+    const shieldMessage = `🛡️ Sleep Shield is active for ${member.discord_username}.`;
+    if (type === 'bedtime' && isTargetShieldOn) {
+      setCardFeedback({ type: 'shield', text: shieldMessage });
       return;
     }
 
     setIsSendingNagNotif(true);
     setCardFeedback(null);
-
     try {
       const res = await fetch('/api/members/nag-notif', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target_member_id: member.id }),
+        body: JSON.stringify({ target_member_id: member.id, type }),
       });
-
       const data = await res.json().catch(() => ({}));
-
+      const feedbackJournal = data.hasPushDevices === false ? journalUrl : undefined;
       if (data.shieldActive) {
-        setCardFeedback({
-          type: 'shield',
-          text: `🛡️ ${member.discord_username} has turned on their Sleep Shield. Nag notifications are muted.`,
-        });
-        setTimeout(() => setCardFeedback(null), 4000);
+        setCardFeedback({ type: 'shield', text: data.message || shieldMessage });
       } else if (res.ok && data.success) {
-        setNagNotifSent(true);
-        startNagCooldown(data.cooldownSeconds || 15 * 60, 'bedtime');
+        startNagCooldown(data.cooldownSeconds ?? MANUAL_NAG_COOLDOWN_SECONDS);
         if (typeof data.totalAssists === 'number') {
           setLocalNagCount(data.totalAssists);
         } else {
-          setLocalNagCount((prev) => prev + 1);
+          setLocalNagCount(prev => prev + 1);
         }
         setCardFeedback({
           type: 'success',
-          text: data.message || `Bedtime reminder sent to ${member.discord_username}!`,
+          text: data.message || `Reminder sent to ${member.discord_username}!`,
+          journalUrl: feedbackJournal,
         });
-        setTimeout(() => setCardFeedback(null), 4000);
-      } else if (data.rateLimited) {
-        startNagCooldown(data.cooldownSeconds || 15 * 60, 'bedtime');
-        setCardFeedback({
-          type: 'error',
-          text: data.message || `You can send another reminder to ${member.discord_username} in ${Math.ceil((data.cooldownSeconds || 900) / 60)}m.`,
-        });
-        setTimeout(() => setCardFeedback(null), 4000);
       } else {
+        if (data.rateLimited && data.cooldownSeconds > 0) {
+          startNagCooldown(data.cooldownSeconds);
+        }
         setCardFeedback({
           type: 'error',
-          text: data.error || data.message || 'Could not send bedtime reminder.',
+          text: data.message || data.error || `Could not send ${reminder}.`,
+          journalUrl: feedbackJournal,
         });
-        setTimeout(() => setCardFeedback(null), 4000);
       }
     } catch {
-      setCardFeedback({
-        type: 'error',
-        text: 'Network error sending bedtime reminder.',
-      });
-      setTimeout(() => setCardFeedback(null), 4000);
+      setCardFeedback({ type: 'error', text: `Network error sending ${reminder}.` });
     } finally {
       setIsSendingNagNotif(false);
     }
   };
 
-  // Single-line, non-wrapping status pill configuration
-  const getStatusPillConfig = () => {
-    if (isNagNow) {
-      const isGrace = state.status === 'BEDTIME_GRACE' || bucket === 'BEDTIME_GRACE';
-      const label = isGrace
-        ? `${state.graceMinutesLeft || 5}m grace`
-        : `${Math.max(1, Math.floor(state.diffMinutes))}m overdue`;
-      return {
-        className: 'bg-status-coral/15 text-status-coral',
-        icon: isGrace ? (
-          <Clock className="h-3.5 w-3.5 shrink-0" />
-        ) : (
-          <ShieldAlert className="h-3.5 w-3.5 shrink-0 animate-pulse" />
-        ),
-        label,
-      };
+  const isSleeping = bucket === 'SLEEPING';
+  const isWindingDown = bucket === 'WINDING_DOWN';
+  const isGrace = state.status === 'BEDTIME_GRACE' || bucket === 'BEDTIME_GRACE';
+  const graceMinutesLeft = state.graceMinutesLeft ?? BEDTIME_GRACE_MINUTES;
+  const roleLabel = member.role === 'owner' ? 'Owner' : member.role === 'moderator' || member.is_moderator ? 'Moderator' : null;
+
+  let statusLabel = 'Awake';
+  let statusColor = 'text-cream-secondary';
+  let cardBorder = 'border-night-border';
+  if (isSleeping) {
+    statusLabel = isInBed ? 'In bed' : 'Sleeping';
+  } else if (isNagNow) {
+    statusLabel = isGrace
+      ? `${graceMinutesLeft}m grace`
+      : `${Math.max(1, Math.floor(state.diffMinutes))}m overdue`;
+    statusColor = 'text-status-coral';
+    cardBorder = 'border-status-coral/40';
+  } else if (isWindingDown) {
+    statusLabel = `In ${Math.abs(Math.floor(state.diffMinutes))}m`;
+    statusColor = 'text-status-amber';
+    cardBorder = 'border-status-amber/30';
+  }
+
+  const recordsJournalAssist = !isViewer && !isSleeping && (isNagNow || isWindingDown);
+  let journalLabel = isSleeping ? 'Quiet Note' : 'Journal';
+  let journalStyle = 'border-night-border bg-night-elevated text-cream-secondary hover:text-cream-primary';
+  if (recordsJournalAssist && isNagNow) {
+    journalLabel = hasNagged ? 'Nagged! Reopen Journal' : 'Nag in Journal';
+    journalStyle = 'border-status-coral bg-status-coral text-night-bg hover:bg-status-coral/90';
+  } else if (recordsJournalAssist && isWindingDown) {
+    journalLabel = hasNagged ? 'Noted! Reopen Journal' : 'Say Goodnight';
+    journalStyle = 'border-status-amber/50 text-status-amber hover:bg-status-amber/10';
+  }
+
+  const focusStyle = 'focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-status-amber';
+
+  // Route left clicks through the native Discord app; every other activation keeps the plain href.
+  const handleJournalClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    if (recordsJournalAssist) {
+      void handleNagJournalClick();
     }
-    if (bucket === 'WINDING_DOWN') {
-      const minsLeft = Math.abs(Math.floor(state.diffMinutes));
-      return {
-        className: 'bg-status-amber/15 text-status-amber',
-        icon: <Sparkles className="h-3.5 w-3.5 shrink-0" />,
-        label: `in ${minsLeft}m`,
-      };
+    if (openDiscordJournal(member.journal_url)) {
+      e.preventDefault();
     }
-    if (bucket === 'SLEEPING') {
-      return {
-        className: 'bg-night-elevated text-cream-muted',
-        icon: <Moon className="h-3.5 w-3.5 shrink-0 text-cream-muted" />,
-        label: isInBed ? 'In Bed' : 'Sleeping',
-      };
-    }
-    // AWAKE
-    if (isWokeUp) {
-      return {
-        className: 'bg-status-amber/15 text-status-amber border border-status-amber/30',
-        icon: <Sun className="h-3.5 w-3.5 shrink-0 text-status-amber" />,
-        label: 'Awake',
-      };
-    }
-    const totalMins = Math.max(0, Math.round(-state.diffMinutes));
-    const hours = Math.floor(totalMins / 60);
-    const mins = totalMins % 60;
-    const label = hours > 0 ? `in ${hours}h ${mins}m` : `in ${mins}m`;
-    return {
-      className: 'bg-night-elevated text-cream-muted',
-      icon: <Sun className="h-3.5 w-3.5 shrink-0 text-cream-muted" />,
-      label,
-    };
   };
 
-  const statusPillConfig = getStatusPillConfig();
+  const journalLink = (className: string) => journalUrl && (
+    <a
+      href={journalUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={handleJournalClick}
+      className={`flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-lg border px-2 py-0.5 text-center text-sm font-semibold leading-4 transition-colors ${journalStyle} ${focusStyle} ${className}`}
+    >
+      <span className="min-w-0">{journalLabel}</span>
+      {(!recordsJournalAssist || !hasNagged) && <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+    </a>
+  );
 
-  // Subtle border and resting opacity variations anchored to night-surface
-  let cardBorderAndResting = 'border-night-border';
-  if (isNagNow) {
-    cardBorderAndResting = 'border-status-coral/40 shadow-sm shadow-status-coral/5';
-  } else if (bucket === 'WINDING_DOWN') {
-    cardBorderAndResting = 'border-status-amber/30';
-  } else if (bucket === 'SLEEPING') {
-    cardBorderAndResting = 'border-night-border opacity-85 hover:opacity-100';
-  } else {
-    cardBorderAndResting = 'border-night-border hover:border-night-border/80';
-  }
+  const openFromDetails = (open: () => void) => {
+    detailsTriggerRef.current?.focus({ preventScroll: true });
+    setIsDetailsOpen(false);
+    open();
+  };
 
   return (
     <>
-      {/* 1. Compact Primary Card View: Primary Identifiers + Direct Action & Disclosure Trigger */}
       <div
         role="region"
         aria-label={`${member.discord_username} member card`}
-        onClick={() => {
-          triggerHaptic(10);
-          setIsDetailsOpen(true);
-        }}
-        className={`w-full max-w-full overflow-hidden flex flex-col justify-between p-2.5 sm:p-3.5 gap-2 sm:gap-2.5 rounded-2xl bg-night-surface border transition-all cursor-pointer hover:border-night-border/90 active:scale-[0.99] select-none ${cardBorderAndResting}`}
+        className={`w-full max-w-full overflow-hidden flex min-w-0 flex-col justify-between gap-1 rounded-xl border bg-night-surface px-2.5 py-2 ${cardBorder}`}
       >
-        {/* Top Zone: Fixed avatar wrapper, strict single-line Name+Star, Sub-header badges, and right clock + pill */}
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-3 min-w-0 flex-1">
-            {/* Avatar Wrapper anchored to the top-left */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleProfileClick();
-              }}
-              className="relative shrink-0 w-11 h-11 rounded-full flex items-center justify-center cursor-pointer hover:ring-2 hover:ring-status-amber/50 transition-all focus:outline-none"
-              title={`View ${member.discord_username}'s profile, sleep calendar history & weekly timetable`}
-              aria-label={`View ${member.discord_username}'s profile`}
-            >
-              <img
-                src={avatarSrc}
-                alt={member.discord_username}
-                onError={() => setAvatarSrc(fallbackAvatarUrl)}
-                className="w-11 h-11 rounded-full object-cover border border-night-border bg-night-elevated"
-              />
-              {isInBed && (
-                <span
-                  className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-status-amber text-night-bg shadow font-bold"
-                  title="Checked into bed"
-                >
-                  <Check className="h-2.5 w-2.5 stroke-[3]" />
-                </span>
-              )}
-            </button>
-
-            {/* Identity Stack */}
-            <div className="flex flex-col min-w-0 flex-1 gap-1">
-              {/* Name + Star Row: Strict single-line flex container */}
-              <div className="flex items-center gap-1.5 min-w-0">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleProfileClick();
-                  }}
-                  className="truncate min-h-[44px] min-w-[44px] inline-flex items-center font-semibold text-base leading-tight text-cream-primary hover:text-status-amber hover:underline transition-colors text-left cursor-pointer focus:outline-none focus:ring-1 focus:ring-status-amber/40 rounded px-0.5 -mx-0.5"
-                  title={`View ${member.discord_username}'s profile, sleep calendar history & weekly timetable`}
-                  aria-label={`View ${member.discord_username}'s profile`}
-                >
-                  <span className="truncate">{member.discord_username}</span>
-                </button>
-
-                {/* Watchlist star button: Never wraps to new line */}
-                {onToggleStar && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      triggerHaptic(10);
-                      onToggleStar(member.id);
-                    }}
-                    className={`shrink-0 p-1 -m-1 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg transition-colors ${
-                      isStarred
-                        ? 'text-status-amber hover:text-status-amber/80'
-                        : 'text-cream-secondary/40 hover:text-cream-secondary'
-                    }`}
-                    title={isStarred ? 'Remove from Starred Buddies' : 'Star as Accountability Buddy'}
-                    aria-label={isStarred ? 'Remove from Starred Buddies' : 'Star as Accountability Buddy'}
-                  >
-                    <Star className={`h-4 w-4 ${isStarred ? 'fill-status-amber' : ''}`} />
-                  </button>
-                )}
-              </div>
-
-              {/* Sub-header Badges Row: Clean inline row directly under username */}
-              <div className="flex flex-wrap items-center gap-1.5 min-h-[22px]">
-                {isViewer && (
-                  <span className="rounded bg-status-amber/20 border border-status-amber/40 px-1.5 py-0.5 text-[9px] font-bold text-status-amber shrink-0">
-                    YOU
-                  </span>
-                )}
-
-                {(member.role === 'moderator' || member.is_moderator) && (
-                  <span className="rounded bg-night-elevated border border-night-border px-1.5 py-0.5 text-[9px] font-medium text-cream-secondary shrink-0">
-                    MOD
-                  </span>
-                )}
-
-                {/* Streak milestone badge */}
-                {member.streak_days && member.streak_days > 0 ? (
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full border border-status-amber/30 bg-status-amber/10 px-2 py-0.5 text-[10px] font-semibold text-status-amber shrink-0"
-                    title={streakMilestone?.description || `${member.streak_days} days on track`}
-                  >
-                    <Flame className="h-3 w-3 fill-status-amber text-status-amber" />
-                    <span>{streakMilestone?.badgeLabel || `${member.streak_days}d`}</span>
-                  </span>
-                ) : null}
-              </div>
-            </div>
-          </div>
-
-          {/* Right Header: Local time & status badge */}
-          <div className="flex flex-col items-end shrink-0 text-right">
-            <span className="text-lg font-bold leading-tight whitespace-nowrap tabular-nums text-cream-primary">
-              {formattedViewerTime}
-            </span>
-            <span
-              className={`whitespace-nowrap mt-1 px-2.5 py-1 text-xs rounded-full inline-flex items-center gap-1.5 ${statusPillConfig.className}`}
-            >
-              {statusPillConfig.icon}
-              <span>{statusPillConfig.label}</span>
-            </span>
-          </div>
-        </div>
-
-        {isViewer && typeof member.open_punishment_count === 'number' && onOpenPunishments && (
-          <button type="button" aria-label={`View punishments, ${member.open_punishment_count} open`} aria-haspopup="dialog"
-            onClick={event => {
-              event.stopPropagation();
-              onOpenPunishments();
-            }}
-            className="inline-flex min-h-[44px] min-w-[44px] items-center self-start rounded-lg border border-status-amber/40 bg-status-amber/10 px-3 text-xs font-semibold text-status-amber">
-            {member.open_punishment_count} open
-          </button>
-        )}
-
-        {/* Action & Disclosure Zone: Contextual Action / Journal Link + Details Trigger */}
-        <div className="flex items-center gap-2 w-full min-w-0 mt-auto pt-1">
-          {isViewer ? (
-            /* Viewer Self-Action Controls */
-            isInBed ? (
-              /* Viewer in bed (Sleeping / Resting): Wake up CTA + optional Undo */
-              <div className="hidden flex-1 min-w-0 items-center gap-1.5 md:flex">
-                {onCancelInBed && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleCancelInBedClick();
-                    }}
-                    disabled={isCheckingIn}
-                    className="h-11 min-h-[44px] min-w-[44px] px-2.5 flex items-center justify-center gap-1 rounded-xl border border-night-border bg-night-elevated text-xs font-semibold text-cream-secondary hover:text-cream-primary hover:border-status-amber/40 active:scale-95 transition-all shadow-sm shrink-0"
-                    title="Cancel in-bed check-in and restore active status"
-                    aria-label="Undo in-bed check-in"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5 text-status-amber" />
-                    <span className="truncate hidden xs:inline">Undo</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleWakeUpClick();
-                  }}
-                  disabled={isCheckingIn}
-                  className="flex-1 min-w-0 h-11 min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl border border-status-amber bg-status-amber text-night-bg px-3 text-xs font-bold hover:bg-status-amber/90 active:scale-95 transition-all shadow-sm whitespace-nowrap"
-                  title="Log wake-up right now"
-                  aria-label="I'm Awake check-in"
-                >
-                  <Sun className="h-4 w-4 shrink-0 fill-night-bg stroke-night-bg" />
-                  <span className="truncate">☀️ I&apos;m Awake</span>
-                </button>
-              </div>
-            ) : isNagNow || bucket === 'WINDING_DOWN' ? (
-              /* Viewer Winding Down or Overdue: In Bed CTA */
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleCheckInClick();
-                }}
-                disabled={isCheckingIn}
-                className={`hidden flex-1 min-w-0 h-11 min-h-[44px] md:flex items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-bold text-night-bg shadow transition-transform active:scale-[0.98] whitespace-nowrap ${
-                  isNagNow
-                    ? 'bg-status-coral hover:bg-status-coral/90'
-                    : 'bg-status-amber hover:bg-status-amber/90'
-                }`}
-                title={isNagNow ? "I'm in Bed Now (Mute Nags)" : "I'm in Bed (Goodnight)"}
-                aria-label="I'm in Bed check-in"
-              >
-                <BedDouble className="h-4 w-4 shrink-0" />
-                <span className="truncate">
-                  {isNagNow ? "🛏️ I'm in Bed (Late)" : "🛏️ I'm in Bed"}
-                </span>
-              </button>
-            ) : bucket === 'AWAKE' && state.diffMinutes >= -180 && state.diffMinutes < -60 && onCheckIn ? (
-              /* Viewer Awake within Early Check-In window */
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleCheckInClick();
-                }}
-                disabled={isCheckingIn}
-                className="hidden flex-1 min-w-0 h-11 min-h-[44px] md:flex items-center justify-center gap-1.5 rounded-xl border border-status-amber/40 bg-status-amber/15 text-status-amber px-3 text-xs font-semibold hover:bg-status-amber/25 active:scale-95 transition-all shadow-sm whitespace-nowrap"
-                title="Check into bed early"
-                aria-label="Early check-in into bed"
-              >
-                <BedDouble className="h-4 w-4 shrink-0" />
-                <span className="truncate">🛏️ Early Check-In</span>
-              </button>
-            ) : (
-              /* Viewer Awake outside check-in windows: Direct Discord Journal Deep Link */
-              <a
-                href={member.journal_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => {
-                  e.stopPropagation();
-                }}
-                className="flex-1 min-w-0 h-11 min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl border border-night-border bg-night-elevated text-xs font-medium text-cream-secondary hover:text-cream-primary hover:border-night-border/80 transition-colors px-3 whitespace-nowrap shadow-sm"
-                title="Open Discord Journal"
-              >
-                <span className="truncate">Journal</span>
-                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-              </a>
-            )
-          ) : (
-            /* Peer Members: Direct Discord Journal Deep Link */
-            isNagNow && bucket !== 'SLEEPING' ? (
-              <a
-                href={member.journal_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleNagJournalClick();
-                }}
-                className="flex-1 min-w-0 h-11 min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl bg-status-coral font-semibold text-night-bg transition-all hover:bg-status-coral/90 active:scale-[0.98] text-xs px-3 whitespace-nowrap shadow-sm"
-                title={`Open ${member.discord_username}'s Discord journal to nag`}
-              >
-                <span className="truncate">{hasNagged ? 'Nagged! Reopen Journal' : 'Nag in Journal'}</span>
-                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-              </a>
-            ) : bucket === 'WINDING_DOWN' ? (
-              <a
-                href={member.journal_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleNagJournalClick();
-                }}
-                className="flex-1 min-w-0 h-11 min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl border border-status-amber/40 bg-night-elevated font-medium text-status-amber transition-colors hover:bg-status-amber/15 active:scale-[0.98] text-xs px-3 whitespace-nowrap shadow-sm"
-                title={`Open ${member.discord_username}'s Discord journal to say goodnight`}
-              >
-                <span className="truncate">{hasNagged ? 'Noted! Reopen Journal' : 'Say Goodnight'}</span>
-                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-              </a>
-            ) : bucket === 'SLEEPING' ? (
-              <a
-                href={member.journal_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => {
-                  e.stopPropagation();
-                }}
-                className="flex-1 min-w-0 h-11 min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl border border-night-border bg-night-elevated text-xs font-medium text-cream-secondary hover:text-cream-primary hover:border-night-border/80 transition-colors px-3 whitespace-nowrap shadow-sm"
-                title="Open Discord journal to leave a quiet note"
-              >
-                <span className="truncate">
-                  Quiet Note
-                  <span className="sr-only"> (Leave quiet note)</span>
-                </span>
-                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-              </a>
-            ) : (
-              <a
-                href={member.journal_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => {
-                  e.stopPropagation();
-                }}
-                className="flex-1 min-w-0 h-11 min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl border border-night-border bg-night-elevated text-xs font-medium text-cream-secondary hover:text-cream-primary hover:border-night-border/80 transition-colors px-3 whitespace-nowrap shadow-sm"
-                title="Open Discord Journal"
-              >
-                <span className="truncate">Journal</span>
-                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-              </a>
-            )
-          )}
-
-          {/* Compact Disclosure Trigger */}
+        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
-            onClick={(e) => {
-              e.stopPropagation();
+            onClick={handleProfileClick}
+            className={`flex min-h-[44px] min-w-[44px] flex-1 items-center gap-2 rounded-lg text-left text-sm font-semibold text-cream-primary transition-colors hover:text-status-amber ${focusStyle}`}
+            title={member.discord_username}
+            aria-label={`View ${member.discord_username}'s profile${isViewer ? ', you' : ''}`}
+          >
+            <img
+              src={avatarSrc}
+              alt=""
+              onError={() => setAvatarSrc(fallbackAvatarUrl)}
+              className="h-8 w-8 shrink-0 rounded-full border border-night-border bg-night-elevated object-cover"
+            />
+            <span className="min-w-0">
+              <span className="block truncate">{member.discord_username}</span>
+              {isViewer && <span className="block text-xs font-medium text-cream-secondary">You</span>}
+            </span>
+          </button>
+          <p className="shrink-0 text-right leading-tight">
+            <span className="sr-only">Bedtime </span>
+            <span className="block whitespace-nowrap text-base font-bold tabular-nums text-cream-primary">{formattedViewerTime}</span>
+            <span className="block text-xs text-cream-secondary">your time</span>
+          </p>
+          {onToggleStar && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(10);
+                onToggleStar(member.id);
+              }}
+              className={`flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg transition-colors ${focusStyle} ${
+                isStarred ? 'text-status-amber' : 'text-cream-secondary hover:text-cream-primary'
+              }`}
+              title={isStarred ? 'Remove from Starred Buddies' : 'Star as Accountability Buddy'}
+              data-tour="tour-star"
+              aria-label={`Star ${member.discord_username}`}
+              aria-pressed={isStarred}
+            >
+              <Star className={`h-4 w-4 ${isStarred ? 'fill-status-amber' : ''}`} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1.9fr)_auto] items-center gap-1.5">
+          <p className={`text-sm font-medium leading-tight tabular-nums ${statusColor}`}>{statusLabel}</p>
+          {journalLink('min-w-0 self-stretch')}
+          <button
+            type="button"
+            ref={detailsTriggerRef}
+            onClick={() => {
               triggerHaptic(10);
               setIsDetailsOpen(true);
             }}
             aria-expanded={isDetailsOpen}
-            aria-controls={`member-details-${member.id}`}
+            aria-controls={isDetailsOpen ? `member-details-${member.id}` : undefined}
             aria-haspopup="dialog"
-            aria-label={`View details and actions for ${member.discord_username}`}
-            className="shrink-0 h-11 min-h-[44px] px-3 flex items-center justify-center gap-1.5 rounded-xl border border-night-border bg-night-elevated text-xs font-semibold text-cream-secondary hover:text-cream-primary hover:border-night-border/80 active:scale-95 transition-all shadow-sm"
-            title="View schedule details, accountability metrics & actions"
+            aria-label={`Details for ${member.discord_username}`}
+            className={`min-h-[44px] min-w-[44px] self-stretch rounded-lg px-2 text-sm font-semibold text-cream-secondary transition-colors hover:bg-night-elevated hover:text-cream-primary ${focusStyle}`}
           >
-            <span>Details</span>
-            <ChevronDown className="h-4 w-4 shrink-0 text-cream-muted" />
+            Details
           </button>
         </div>
       </div>
@@ -970,26 +638,24 @@ export function MemberCard({
       {isDetailsOpen && (
         <div
           role="dialog"
+          inert={previewDetails || undefined}
           id={`member-details-${member.id}`}
           aria-modal="true"
           aria-labelledby={`member-sheet-title-${member.id}`}
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-night-bg/80 backdrop-blur-sm p-0 sm:p-4 animate-fade-in"
-          onClick={(e) => {
-            e.stopPropagation();
-            setIsDetailsOpen(false);
-          }}
+          className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-night-bg/80 backdrop-blur-sm p-0 md:p-4 animate-fade-in motion-reduce:animate-none"
+          onClick={() => setIsDetailsOpen(false)}
         >
           <div
             ref={sheetDialogRef}
             tabIndex={-1}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg max-h-[90vh] sm:max-h-[85vh] bg-night-surface border-t sm:border border-night-border rounded-t-3xl sm:rounded-2xl flex flex-col shadow-2xl overflow-hidden animate-slide-up outline-none"
+            className="w-full max-w-lg max-h-[92dvh] md:max-h-[85dvh] bg-night-surface border-t md:border border-night-border rounded-t-3xl md:rounded-2xl flex flex-col shadow-2xl overflow-hidden animate-slide-up outline-none motion-reduce:animate-none"
           >
             {/* Sheet Handle (Mobile) */}
-            <div className="w-12 h-1 bg-night-border rounded-full mx-auto my-2.5 shrink-0 sm:hidden" />
+            <div className="w-12 h-1 bg-night-border rounded-full mx-auto my-2.5 shrink-0 md:hidden" />
 
             {/* Sheet Header */}
-            <div className="flex items-center justify-between px-5 py-3 border-b border-night-border bg-night-elevated/40">
+            <div className="flex shrink-0 items-center justify-between px-4 py-3 border-b border-night-border bg-night-elevated/40">
               <div className="flex items-center gap-3 min-w-0">
                 <img
                   src={avatarSrc}
@@ -1004,15 +670,15 @@ export function MemberCard({
                   >
                     {member.discord_username}
                   </h3>
-                  <span className="text-xs text-cream-muted truncate tabular-nums">
-                    {formattedViewerTime} local • {statusPillConfig.label}
+                  <span className="text-sm text-cream-secondary tabular-nums">
+                    {statusLabel}
                   </span>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setIsDetailsOpen(false)}
-                className="min-h-[44px] min-w-[44px] -mr-2 p-2 flex items-center justify-center rounded-xl text-cream-secondary hover:text-cream-primary hover:bg-night-elevated transition-colors"
+                className={`min-h-[44px] min-w-[44px] shrink-0 p-2 flex items-center justify-center rounded-xl text-cream-secondary hover:text-cream-primary hover:bg-night-elevated transition-colors ${focusStyle}`}
                 aria-label="Close details"
               >
                 <X className="h-5 w-5" />
@@ -1020,12 +686,12 @@ export function MemberCard({
             </div>
 
             {/* Sheet Scrollable Body */}
-            <div className="overflow-y-auto p-5 flex flex-col gap-4">
+            <div className="overflow-y-auto overscroll-contain p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] flex flex-col gap-4 md:p-5">
               {/* Full Schedule & Timezone Details Row */}
-              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-cream-secondary bg-night-elevated/40 px-3 py-2 rounded-xl border border-night-border/50">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-sm text-cream-secondary bg-night-elevated/40 px-3 py-2 rounded-xl border border-night-border/50">
                 <div className="flex flex-wrap items-center gap-1.5 font-medium text-cream-secondary">
-                  <span className="whitespace-nowrap">
-                    {formattedSleeperTime} → {state.formattedWakeTime || formatTime12h(state.activeWakeTimeLocal || member.wake_time_local || '07:00')}
+                  <span className="min-w-0">
+                    Local schedule: {formattedSleeperTime} – {state.formattedWakeTime || formatTime12h(state.activeWakeTimeLocal || member.wake_time_local || '07:00')}
                   </span>
                   {state.isWeekendSchedule ? (
                     <span
@@ -1045,21 +711,34 @@ export function MemberCard({
                     </span>
                   ) : null}
                 </div>
-                <span className="whitespace-nowrap text-cream-muted">
+                <span className="whitespace-nowrap text-cream-secondary">
                   ({formatGmtOffset(member.timezone)})
                 </span>
               </div>
+
+              {(roleLabel || (member.streak_days ?? 0) > 0) && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-cream-secondary">
+                  {roleLabel && <span>{roleLabel}</span>}
+                  {(member.streak_days ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-1.5 text-status-amber"
+                      title={streakMilestone?.description}>
+                      <Flame className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      {streakMilestone?.badgeLabel || (member.streak_days + ' days on track')}
+                    </span>
+                  )}
+                </div>
+              )}
 
               {/* Notice Zone */}
               {/* Pending 48-Hour Cooldown Notice */}
               {pendingNotice && (
                 <div
-                  className="text-xs py-2 px-3 rounded-xl whitespace-nowrap overflow-hidden text-ellipsis border border-dashed border-status-amber/40 bg-status-amber/10 text-status-amber tabular-nums flex items-center justify-between"
+                  className="text-xs py-2 px-3 rounded-xl border border-dashed border-status-amber/40 bg-status-amber/10 text-status-amber tabular-nums flex items-center justify-between"
                   title={pendingNotice}
                 >
-                  <span className="flex items-center gap-1.5 truncate">
+                  <span className="flex items-start gap-1.5">
                     <Clock className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{pendingNotice}</span>
+                    <span>{pendingNotice}</span>
                   </span>
                 </div>
               )}
@@ -1134,7 +813,18 @@ export function MemberCard({
                       : 'border-status-coral/40 bg-status-coral/10 text-status-coral'
                   }`}
                 >
-                  {cardFeedback.text}
+                  <p role="status">{cardFeedback.text}</p>
+                  {cardFeedback.journalUrl && (
+                    <a
+                      href={cardFeedback.journalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`mx-auto flex min-h-[44px] w-fit items-center gap-1.5 rounded-lg px-2 underline ${focusStyle}`}
+                    >
+                      Open Discord journal
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    </a>
+                  )}
                 </div>
               )}
 
@@ -1144,9 +834,9 @@ export function MemberCard({
                   Accountability & Passes
                 </span>
                 {member.strike_counts_unavailable ? (
-                  <p className="text-xs text-cream-secondary">Strike and pass counts unavailable</p>
+                  <p data-tour="tour-strikes" className="text-xs text-cream-secondary">Strike and pass counts unavailable</p>
                 ) : (
-                  <div className="flex items-center justify-between px-3 py-2 rounded-xl text-xs whitespace-nowrap border border-night-border bg-night-elevated">
+                  <div data-tour="tour-strikes" className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-night-border bg-night-elevated px-3 py-2 text-sm">
                     <p className="flex items-center gap-1.5 font-semibold text-fox-rust">
                       <Zap className="h-3.5 w-3.5" aria-hidden="true" />
                       Monthly strikes {strikesUsed}
@@ -1185,12 +875,10 @@ export function MemberCard({
                     type="button"
                     onClick={() => {
                       triggerHaptic(10);
-                      setIsDetailsOpen(false);
-                      if (onOpenSleepCalendar) {
-                        onOpenSleepCalendar(member.id);
-                      } else if (onOpenProfile) {
-                        onOpenProfile(member.id, 'calendar');
-                      }
+                      openFromDetails(() => {
+                        if (onOpenSleepCalendar) onOpenSleepCalendar(member.id);
+                        else onOpenProfile?.(member.id, 'calendar');
+                      });
                     }}
                     className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl border border-night-border bg-night-surface text-xs font-semibold text-cream-primary hover:border-status-amber/40 hover:text-status-amber transition-colors"
                     title="View sleep calendar history & weekly timetable"
@@ -1202,14 +890,24 @@ export function MemberCard({
                     <ExternalLink className="h-3.5 w-3.5 text-cream-muted shrink-0 ml-1" />
                   </button>
 
+                  {isViewer && typeof member.open_punishment_count === 'number' && onOpenPunishments && (
+                    <button
+                      type="button"
+                      aria-haspopup="dialog"
+                      onClick={() => openFromDetails(onOpenPunishments)}
+                      className="min-h-[44px] min-w-[44px] rounded-xl border border-night-border bg-night-surface px-3 py-2 text-left text-sm font-semibold text-cream-primary hover:border-status-amber/40 hover:text-status-amber"
+                    >
+                      Punishments <span className="text-cream-secondary">({member.open_punishment_count} open)</span>
+                    </button>
+                  )}
+
                   {/* Trigger for MetastrikeModal.tsx */}
                   {onOpenMetastrike && isViewer && (
-                    <button
+                    <button data-tour="tour-pass"
                       type="button"
                       onClick={() => {
                         triggerHaptic(10);
-                        setIsDetailsOpen(false);
-                        onOpenMetastrike(member);
+                        openFromDetails(() => onOpenMetastrike(member));
                       }}
                       className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl border border-night-border bg-night-surface text-xs font-semibold text-cream-primary hover:border-status-amber/40 hover:text-status-amber transition-colors"
                     >
@@ -1253,7 +951,7 @@ export function MemberCard({
               {isViewer &&
                 !isInBed &&
                 bucket === 'AWAKE' &&
-                state.diffMinutes >= -180 &&
+                state.diffMinutes >= -EARLY_CHECK_IN_MINUTES &&
                 state.diffMinutes < -60 &&
                 onCheckIn && (
                   <button
@@ -1272,37 +970,7 @@ export function MemberCard({
                   Actions
                 </span>
 
-                {/* Primary Discord Journal Link inside Sheet */}
-                <a
-                  href={member.journal_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={(isNagNow && bucket !== 'SLEEPING') || bucket === 'WINDING_DOWN' ? handleNagJournalClick : undefined}
-                  className={`w-full h-11 min-h-[44px] flex items-center justify-center gap-2 rounded-xl font-semibold transition-all text-xs sm:text-sm px-3 whitespace-nowrap shadow-sm ${
-                    bucket === 'SLEEPING'
-                      ? 'border border-night-border bg-night-elevated text-cream-secondary hover:text-cream-primary hover:border-night-border/80'
-                      : isNagNow
-                      ? 'bg-status-coral text-night-bg hover:bg-status-coral/90 active:scale-[0.98]'
-                      : bucket === 'WINDING_DOWN'
-                      ? 'border border-status-amber/40 bg-night-elevated text-status-amber hover:bg-status-amber/15 active:scale-[0.98]'
-                      : 'border border-night-border bg-night-elevated text-cream-secondary hover:text-cream-primary hover:border-night-border/80'
-                  }`}
-                >
-                  <span className="truncate">
-                    {bucket === 'SLEEPING'
-                      ? 'Quiet Note'
-                      : isNagNow
-                      ? hasNagged
-                        ? 'Nagged! Reopen Journal'
-                        : 'Nag in Discord Journal'
-                      : bucket === 'WINDING_DOWN'
-                      ? hasNagged
-                        ? 'Noted! Reopen Journal'
-                        : 'Say Goodnight in Journal'
-                      : 'Open Discord Journal'}
-                  </span>
-                  <ExternalLink className="h-4 w-4 shrink-0" />
-                </a>
+                {journalLink('w-full')}
 
                 {/* Bucket-Specific Secondary Actions */}
                 {isNagNow && bucket !== 'SLEEPING' && (
@@ -1311,7 +979,7 @@ export function MemberCard({
                     {isEligibleForNagNotif && (
                       <button
                         type="button"
-                        onClick={handleSendNagNotif}
+                        onClick={() => handleSendNagNotif('bedtime')}
                         disabled={isSendingNagNotif || nagCooldownSeconds > 0}
                         className={`${
                           hasSecondaryNagAction ? 'flex-1' : 'w-full'
@@ -1326,7 +994,7 @@ export function MemberCard({
                           isTargetShieldOn
                             ? `Sleep Shield is ON for ${member.discord_username}. Tap to see shield status.`
                             : nagCooldownSeconds > 0
-                            ? `Nag reminder sent! You can send another reminder in ${formatNagCooldown(nagCooldownSeconds)}.`
+                            ? `You can send another reminder in ${formatNagCooldown(nagCooldownSeconds)}.`
                             : `Send bedtime reminder notification to ${member.discord_username}`
                         }
                       >
@@ -1354,7 +1022,7 @@ export function MemberCard({
                       </button>
                     )}
 
-                    {/* Contextual Secondary Status Pill: Grace / Strike Issued / Metastrike */}
+                    {/* Grace, recorded strike, or Metastrike protection */}
                     {isMetastrikeActive ? (
                       <div
                         className={`${isEligibleForNagNotif ? 'flex-1' : 'w-full'} min-w-0 h-9 min-h-[36px] flex items-center justify-center gap-1.5 rounded-xl border border-status-amber/40 bg-status-amber/15 px-2.5 text-xs font-semibold text-status-amber shadow-sm`}
@@ -1363,21 +1031,21 @@ export function MemberCard({
                         <Shield className="h-3.5 w-3.5 fill-status-amber/20 shrink-0" />
                         <span className="truncate">Protected by Metastrike</span>
                       </div>
-                    ) : isStrikeIssuedTonight ? (
+                    ) : hasNightlyStrike ? (
                       <div
                         className={`${isEligibleForNagNotif ? 'flex-1' : 'w-full'} min-w-0 h-9 min-h-[36px] flex items-center justify-center gap-1.5 rounded-xl border border-status-coral/40 bg-status-coral/15 px-2.5 text-xs font-semibold text-status-coral shadow-sm`}
-                        title="Automatic bedtime strike recorded for tonight."
+                        title="Bedtime strike recorded for tonight."
                       >
                         <Zap className="h-3.5 w-3.5 fill-status-coral shrink-0" />
-                        <span className="truncate">Strike Issued</span>
+                        <span className="truncate">Strike recorded</span>
                       </div>
                     ) : state.status === 'BEDTIME_GRACE' ? (
                       <div
                         className={`${isEligibleForNagNotif ? 'flex-1' : 'w-full'} min-w-0 h-9 min-h-[36px] flex items-center justify-center gap-1.5 rounded-xl border border-night-border bg-night-elevated px-2.5 text-xs text-cream-secondary shadow-sm`}
-                        title="5-minute grace period active."
+                        title={`${BEDTIME_GRACE_MINUTES}-minute grace period active.`}
                       >
                         <Clock className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">Grace: {state.graceMinutesLeft || 5}m left</span>
+                        <span className="truncate">Grace: {graceMinutesLeft}m left</span>
                       </div>
                     ) : null}
                   </div>
@@ -1388,7 +1056,7 @@ export function MemberCard({
                     {isEligibleForNagNotif && (
                       <button
                         type="button"
-                        onClick={handleSendNagNotif}
+                        onClick={() => handleSendNagNotif('bedtime')}
                         disabled={isSendingNagNotif || nagCooldownSeconds > 0}
                         className={`w-full min-w-0 h-11 min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-all shadow-sm ${
                           isTargetShieldOn
@@ -1401,7 +1069,7 @@ export function MemberCard({
                           isTargetShieldOn
                             ? `Sleep Shield is ON for ${member.discord_username}. Nags muted.`
                             : nagCooldownSeconds > 0
-                            ? `Nag reminder sent! You can send another reminder in ${formatNagCooldown(nagCooldownSeconds)}.`
+                            ? `You can send another reminder in ${formatNagCooldown(nagCooldownSeconds)}.`
                             : `Send bedtime reminder notification to ${member.discord_username}`
                         }
                       >
@@ -1527,33 +1195,33 @@ export function MemberCard({
                         )}
                       </div>
                     ) : (
-                      <div className="grid grid-cols-2 gap-2 w-full">
+                      <>
                         {state.isPastWakeTime && canSendPushNag ? (
                           /* 1. Wake-up reminder if past wake time */
                           <button
                             type="button"
-                            onClick={handleSendWakeUpNagNotif}
-                            disabled={isSendingWakeNag || wakeCooldownSeconds > 0}
+                            onClick={() => handleSendNagNotif('wake_up')}
+                            disabled={isSendingNagNotif || nagCooldownSeconds > 0}
                             className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-2.5 min-h-[44px] min-w-[44px] text-xs font-semibold rounded-xl whitespace-nowrap transition-colors shadow-sm ${
-                              wakeCooldownSeconds > 0
+                              nagCooldownSeconds > 0
                                 ? 'border border-night-border/70 bg-night-elevated/70 text-cream-muted cursor-not-allowed'
                                 : 'border border-status-amber/40 bg-status-amber/15 text-status-amber hover:bg-status-amber/25 active:scale-95'
                             }`}
                             title={
-                              wakeCooldownSeconds > 0
-                                ? `Wake-up reminder sent! You can send another reminder in ${formatNagCooldown(wakeCooldownSeconds)}.`
+                              nagCooldownSeconds > 0
+                                ? `You can send another reminder in ${formatNagCooldown(nagCooldownSeconds)}.`
                                 : `Send wake-up reminder notification to ${member.discord_username}`
                             }
                           >
-                            {isSendingWakeNag ? (
+                            {isSendingNagNotif ? (
                               <>
                                 <RefreshCw className="h-3.5 w-3.5 animate-spin shrink-0" />
                                 <span className="truncate">Sending...</span>
                               </>
-                            ) : wakeCooldownSeconds > 0 ? (
+                            ) : nagCooldownSeconds > 0 ? (
                               <>
                                 <Clock className="h-3.5 w-3.5 text-cream-muted shrink-0" />
-                                <span className="truncate">Nag in {formatNagCooldown(wakeCooldownSeconds)}</span>
+                                <span className="truncate">Nag in {formatNagCooldown(nagCooldownSeconds)}</span>
                               </>
                             ) : (
                               <>
@@ -1566,7 +1234,7 @@ export function MemberCard({
                           /* 3. Shield On */
                           <button
                             type="button"
-                            onClick={handleSendNagNotif}
+                            onClick={() => handleSendNagNotif('bedtime')}
                             className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-2.5 min-h-[44px] min-w-[44px] text-xs font-semibold rounded-xl whitespace-nowrap transition-colors border border-status-slumber/40 bg-status-slumber/15 text-status-slumber hover:bg-status-slumber/25 shadow-sm"
                             title={`Sleep Shield is ON for ${member.discord_username} until their wake time (${state.activeWakeTimeLocal || '07:00'}). Tap to view shield status.`}
                           >
@@ -1574,30 +1242,13 @@ export function MemberCard({
                             <span className="truncate">Shield On</span>
                           </button>
                         ) : null}
-
-                        {/* Leave quiet note */}
-                        <a
-                          href={member.journal_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className={`${
-                            hasSleepingActionButton ? '' : 'col-span-2'
-                          } flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-2.5 min-h-[44px] min-w-[44px] text-xs font-medium rounded-xl whitespace-nowrap transition-colors border border-night-border bg-night-elevated text-cream-secondary hover:text-cream-primary hover:border-night-border/80 shadow-sm`}
-                          title="Open Discord journal to leave a quiet note"
-                        >
-                          <span className="truncate">
-                            Quiet Note
-                            <span className="sr-only"> (Leave quiet note)</span>
-                          </span>
-                          <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                        </a>
-                      </div>
+                      </>
                     )}
                   </div>
                 )}
 
-                {bucket === 'AWAKE' && (
-                  <div className={isViewer && (state.needsWakeUpLog || (isWokeUp && onCheckIn)) ? "grid md:grid-cols-2 gap-2 w-full" : "w-full"}>
+                {bucket === 'AWAKE' && isViewer && (state.needsWakeUpLog || (isWokeUp && onCheckIn)) && (
+                  <div className="w-full">
                     {isViewer && state.needsWakeUpLog && (
                       <button
                         type="button"
@@ -1635,16 +1286,6 @@ export function MemberCard({
                         <span className="truncate">Go to Bed</span>
                       </button>
                     )}
-                    <a
-                      href={member.journal_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-2.5 min-h-[44px] min-w-[44px] text-xs font-medium rounded-xl whitespace-nowrap transition-colors border border-night-border bg-night-elevated text-cream-secondary hover:text-cream-primary hover:border-night-border/80 shadow-sm"
-                      title="Open Discord Journal"
-                    >
-                      <span className="truncate">Journal</span>
-                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                    </a>
                   </div>
                 )}
               </div>

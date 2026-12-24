@@ -120,7 +120,7 @@ await withDatabase(liveSchema, async db => {
   assert.equal(await getRole(db, member), 'member', 'A failed audit insert rolls back the role change');
   await db.exec('ALTER TABLE public.moderator_role_changes DROP CONSTRAINT simulated_audit_failure');
 
-  // Run the real route and signed-session auth against a local Data API fixture backed by Postgres.
+  // Run the real route and revocable-session auth against a local Data API fixture backed by PostgreSQL.
   const server = createServer(async (request, response) => {
     response.setHeader('Content-Type', 'application/json');
     const url = new URL(request.url, 'http://localhost');
@@ -128,13 +128,18 @@ await withDatabase(liveSchema, async db => {
       const { rows } = await db.query('SELECT * FROM public.members WHERE id = $1', [url.searchParams.get('id').slice(3)]);
       return response.end(JSON.stringify(rows[0] ?? null));
     }
-    if (url.pathname !== '/rest/v1/rpc/set_moderator') return response.writeHead(404).end('{}');
+
+    const name = url.pathname.slice('/rest/v1/rpc/'.length);
+    if (!['set_moderator_with_session', 'read_member_session'].includes(name)) return response.writeHead(404).end('{}');
     try {
       let raw = '';
       for await (const chunk of request) raw += chunk;
-      const { p_actor_id, p_actor_discord_id, p_target_id, p_expected_role, p_new_role } = JSON.parse(raw);
-      const { rows: [result] } = await rpc(p_actor_id, p_actor_discord_id, p_target_id, p_expected_role, p_new_role);
-      response.end(JSON.stringify(result.role));
+      const args = JSON.parse(raw);
+      const keys = Object.keys(args);
+      const { rows: [{ result }] } = await db.query(
+        'SELECT public.' + name + '(' + keys.map((key, index) => key + ' => $' + (index + 1)).join(', ') + ') AS result',
+        keys.map(key => args[key]));
+      response.end(JSON.stringify(result));
     } catch (error) {
       const status = /^PT\d{3}$/.test(error.code) ? Number(error.code.slice(2)) : 500;
       response.writeHead(status).end(JSON.stringify({ code: error.code, message: error.message }));
@@ -148,13 +153,19 @@ await withDatabase(liveSchema, async db => {
     process.env.SESSION_SECRET = 'fixture-session-secret-for-moderation-tests';
     process.env.MOD_SECRET_PASSCODE = 'fixture-moderator-passcode';
     process.env.MOD_DISCORD_IDS = inactive.discord_id;
-    const { createSessionToken, verifyModeratorSession } = await import('../src/lib/auth.ts');
+    const { verifyModeratorSession } = await import('../src/lib/auth.ts');
+    const { createDatabaseSession } = await import('./fixtures/member-session.mjs');
     const { POST } = await import('../src/app/api/mod/route.ts');
-    const session = (row, discordId = row.discord_id) => 'zcatchers_session=' +
-      createSessionToken({ memberId: row.id, discordId, isModerator: true });
+    const session = async (row, discordId = row.discord_id) => 'zcatchers_session=' +
+      await createDatabaseSession(db, row.id, discordId);
     const origin = 'http://localhost:3000';
-    const ownerCookie = session(owner);
-    const promote = { action: 'set_moderator', member_id: member.id, expected_role: 'member', new_role: 'moderator' };
+    const ownerCookie = await session(owner);
+    const reviewedAccess = async id => (await db.query(
+      'SELECT discord_id AS expected_discord_id, access_version AS expected_access_version FROM public.members WHERE id = $1',
+      [id],
+    )).rows[0];
+    const promote = { action: 'set_moderator', member_id: member.id, expected_role: 'member', new_role: 'moderator',
+      ...await reviewedAccess(member.id) };
     const revoke = { ...promote, expected_role: 'moderator', new_role: 'member' };
     const post = (cookie, body, headers = {}) => POST(new Request(origin + '/api/mod', {
       method: 'POST', headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json', ...headers },
@@ -169,8 +180,11 @@ await withDatabase(liveSchema, async db => {
 
     await expect(post('', { ...promote, mod_passcode: process.env.MOD_SECRET_PASSCODE }), 401);
     await expect(post('', promote, { 'x-mod-passcode': process.env.MOD_SECRET_PASSCODE }), 401);
-    await expect(post(session(owner, null), promote), 401);
-    for (const cookie of [session(owner, member.discord_id), session(member, owner.discord_id), session(member), session(moderator), session(inactive)]) {
+    await expect(post(await session(owner, null), promote), 401);
+    for (const cookie of await Promise.all([session(owner, member.discord_id), session(member, owner.discord_id), session(inactive)])) {
+      await expect(post(cookie, promote), 401);
+    }
+    for (const cookie of await Promise.all([session(member), session(moderator)])) {
       await expect(post(cookie, promote), 403);
     }
     await expect(post(ownerCookie, promote, { Origin: '' }), 403);
@@ -186,19 +200,22 @@ await withDatabase(liveSchema, async db => {
     for (const target of [inactive, unlinked]) await expect(post(ownerCookie, { ...promote, member_id: target.id }), 409);
     await expect(post(ownerCookie, { action: 'edit_member', member_id: member.id, role: 'owner' }), 400);
     await expect(post(ownerCookie, { action: 'edit_member', member_id: member.id, is_moderator: true }), 400);
-    await expect(post(ownerCookie, { action: 'edit_member', member_id: owner.id, discord_username: 'Changed' }), 403);
+    await expect(post(ownerCookie, { action: 'edit_member', member_id: owner.id, role: 'member' }), 400);
 
-    const existingMemberSession = new Request(origin, { headers: { Cookie: session(member) } });
-    assert.equal((await verifyModeratorSession(existingMemberSession)).authorized, false);
+    const previousCookie = await session(member);
+    const verify = cookie => verifyModeratorSession(new Request(origin, { headers: { Cookie: cookie } }));
+    assert.equal((await verify(previousCookie)).authorized, false);
     const edits = await Promise.all([post(ownerCookie, promote), post(ownerCookie, promote)]);
     assert.deepEqual(edits.map(result => result.status).sort(), [200, 409]);
     assert.equal((await edits.find(result => result.ok).json()).role, 'moderator');
-    assert.equal((await verifyModeratorSession(existingMemberSession)).authorized, true);
+    assert.equal((await verify(previousCookie)).authorized, false);
+    const promotedCookie = await session(member);
+    assert.equal((await verify(promotedCookie)).authorized, true);
     await db.query('UPDATE public.members SET is_active = false WHERE id = $1', [member.id]);
-    assert.equal((await expect(post(ownerCookie, revoke), 200)).role, 'member');
+    assert.equal((await expect(post(ownerCookie, { ...revoke, ...await reviewedAccess(member.id) }), 200)).role, 'member');
     assert.equal(await getRole(db, member), 'member');
     await db.query('UPDATE public.members SET is_active = true WHERE id = $1', [member.id]);
-    assert.equal((await verifyModeratorSession(existingMemberSession)).authorized, false);
+    assert.equal((await verify(promotedCookie)).authorized, false);
 
     const { rows } = await db.query(`
       SELECT actor_member_id, target_member_id, old_role, new_role, changed_at IS NOT NULL AS recorded
@@ -239,9 +256,10 @@ await withDatabase(liveSchema, async db => {
     assert.deepEqual(await readOwners(), recovered);
     await assert.rejects(() => db.query('UPDATE public.members SET discord_id = $1 WHERE id = $2',
       [owner.discord_id, owner.id]), { code: 'PT403' });
-    await expect(post(ownerCookie, promote), 403);
-    const recoveredCookie = session(owner, newDiscordId);
-    await expect(post(recoveredCookie, promote), 200);
+    await expect(post(ownerCookie, promote), 401);
+    const recoveredCookie = await session(owner, newDiscordId);
+    await expect(post(recoveredCookie, promote), 409);
+    await expect(post(recoveredCookie, { ...promote, ...await reviewedAccess(member.id) }), 200);
   } finally {
     await new Promise(resolve => server.close(resolve));
   }

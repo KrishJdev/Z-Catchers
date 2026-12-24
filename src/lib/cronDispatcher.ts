@@ -13,11 +13,24 @@ import {
   getInMemorySleepLogs,
   getMemberByIdSafe,
 } from '@/lib/db';
-import { checkCooldownPromotion, computeMemberState, getCurrentStrikeMonth, getSleepCycleDate, getNightScheduleDateTime, getNextScheduledBedtime, getPreviousScheduledBedtime, resolveActiveSleepCycleWindow } from '@/lib/sleepEngine';
+import {
+  BEDTIME_GRACE_MINUTES,
+  checkCooldownPromotion,
+  computeMemberState,
+  getCurrentStrikeMonth,
+  getSleepCycleDate,
+  getNightScheduleDateTime,
+  getNextScheduledBedtime,
+  getPreviousScheduledBedtime,
+  resolveActiveSleepCycleWindow,
+} from '@/lib/sleepEngine';
 import { toValidLuxonZone } from '@/lib/timezone';
+import { getDiscordJournalUrl } from '@/lib/discordJournal';
 import { pushTtlBefore, sendPushNotification } from '@/lib/pushServer';
+import { pushActionsFor, type PushAction } from '@/lib/pushActions';
 import { sendBedtimeDiscordWebhook, sendStrikeDiscordWebhook } from '@/lib/discordWebhook';
 import { issueAutomaticBedtimeStrike, getNightlyStrikeLog, getStrikeAlertTotal } from '@/lib/strikes';
+import { pendingScheduleSnapshot } from '@/lib/pendingSchedule';
 
 // Preserve in-memory fallback cron locks on globalThis across module reloads and chunks
 const globalForCronLocks = globalThis as unknown as {
@@ -405,13 +418,13 @@ export async function executeNotificationDispatcher(options: {
     rawMembers = getAllInMemoryMembers().filter((m) => m.is_active);
   }
 
-  // 2. Perform self-healing 48-hour cooldown promotions
+  // 2. Promote due schedules in the dispatcher. Dry runs use the read projection.
   const activeMembers: Member[] = [];
   for (const rawM of rawMembers as Member[]) {
     const m = hydrateMemberWeekendHours(rawM);
     const { promoted, activeMember } = checkCooldownPromotion(m, nowUtc);
     if (promoted && !options.dryRun) {
-      const promotion = await updateMemberSafe(m.id, {
+      const updates = {
         bedtime_local: activeMember.bedtime_local,
         wake_time_local: activeMember.wake_time_local,
         timezone: activeMember.timezone,
@@ -426,21 +439,29 @@ export async function executeNotificationDispatcher(options: {
         pending_weekly_schedule: null,
         pending_effective_at: null,
         updated_at: nowUtc.toISO(),
-      }, { conditions: { pending_effective_at: m.pending_effective_at } })
-        .catch(error => ({ data: null, error }));
+      };
+      const promotion = isSupabaseConfigured
+        ? await supabaseAdmin.rpc('promote_due_schedule', {
+          p_member_id: m.id,
+          p_expected_revision: rawM.strike_schedule_revision,
+          p_expected_pending: pendingScheduleSnapshot(rawM),
+          p_as_of: nowUtc.toISO(),
+        })
+        : await updateMemberSafe(m.id, updates, { conditions: { is_active: true, pending_effective_at: m.pending_effective_at } });
       if (promotion.error) {
         results.details.errors.push(`Could not promote the pending schedule for ${m.id}. It will be rechecked on the next run.`);
         continue;
       }
       if (promotion.data) {
         results.promotionsCount++;
-        if (promotion.data.is_active) activeMembers.push(promotion.data);
+        if (promotion.data.is_active) activeMembers.push(hydrateMemberWeekendHours(promotion.data));
       } else {
         const stored = await getMemberByIdSafe(m.id, { requireFresh: true });
         if (stored.error || !stored.data) {
           results.details.errors.push(`Could not verify the stored schedule for ${m.id} after a concurrent update.`);
         } else if (stored.data.is_active) {
-          activeMembers.push(stored.data);
+          const refreshed = checkCooldownPromotion(hydrateMemberWeekendHours(stored.data), nowUtc);
+          if (!refreshed.promoted) activeMembers.push(refreshed.activeMember);
         }
       }
       continue;
@@ -473,7 +494,7 @@ export async function executeNotificationDispatcher(options: {
   // Helper to send to a subscription and track dead endpoints
   const deliverPush = async (
     sub: PushSubscriptionRecord,
-    payload: { title: string; body: string; url?: string },
+    payload: { title: string; body: string; url?: string; actions?: PushAction[] },
     ttlSeconds: number
   ) => {
     if (options.dryRun) return true;
@@ -696,6 +717,7 @@ export async function executeNotificationDispatcher(options: {
     const { state, restedDuringQuietHours, alreadyInBed, hasWokeUpForLocalDate, localDate, sleeperNow, sleeperZone,
       yesterdayDate, hasYesterdayInBed, hasYesterdayWokeUp } = memberStates.get(member.id)!;
     const diff = state.diffMinutes;
+    const journalUrl = getDiscordJournalUrl(member.journal_url);
     const bedtime = resolveActiveSleepCycleWindow(member, nowUtc, alreadyInBed).bedtimeTimestamp;
     const bedtimeAlertDeadline = bedtime.plus({ minutes: 30 });
 
@@ -730,7 +752,8 @@ export async function executeNotificationDispatcher(options: {
           const sent = await deliverPush(sub, {
             title: '🕯️ Z Catchers: Wind-Down Time',
             body: `${remainingMinutes} ${remainingMinutes === 1 ? 'minute' : 'minutes'} until your bedtime (${state.formattedSleeperTime}). Start wrapping up!`,
-            url: member.journal_url,
+            url: journalUrl,
+            actions: pushActionsFor('wind_down', journalUrl),
           }, ttl);
           if (sent) {
             deliveredSubs.add(sub.id);
@@ -772,7 +795,8 @@ export async function executeNotificationDispatcher(options: {
           const sent = await deliverPush(sub, {
             title: "🌙 Time to Catch Some Z's!",
             body: `It's ${state.formattedSleeperTime}. Head to your Discord journal and check in for the night.`,
-            url: member.journal_url,
+            url: journalUrl,
+            actions: pushActionsFor('bedtime_hit', journalUrl),
           }, ttl);
           if (sent) {
             deliveredSubs.add(sub.id);
@@ -816,7 +840,8 @@ export async function executeNotificationDispatcher(options: {
             const sent = await deliverPush(sub, {
               title: `🔔 Z Catchers Alert: ${member.discord_username}`,
               body: `It's ${member.discord_username}'s bedtime! Tap to jump into their Discord journal and tell them to sleep.`,
-              url: member.journal_url,
+              url: journalUrl,
+              actions: pushActionsFor('community_nag', journalUrl),
             }, ttl);
             if (sent) {
               deliveredSubs.add(sub.id);
@@ -850,7 +875,7 @@ export async function executeNotificationDispatcher(options: {
     }
 
     // Evaluate outstanding alerts even when a check-in or wake-up made the member ineligible for a new strike.
-    const isStrikeDue = diff >= 10
+    const isStrikeDue = diff >= BEDTIME_GRACE_MINUTES
       && (!member.created_at || DateTime.fromISO(member.created_at) <= bedtime)
       && !alreadyInBed && !hasWokeUpForLocalDate
       && (state.isOverdue || (!state.isPastWakeTime && !state.hasLoggedWakeUp));
@@ -858,7 +883,7 @@ export async function executeNotificationDispatcher(options: {
     const todaySchedule = getNightScheduleDateTime(member, sleeperNow.startOf('day'));
     const isPriorStrikeDue = localDate !== yesterdayDate && !hasYesterdayInBed && !hasYesterdayWokeUp
       && sleeperNow >= yesterdaySchedule.wakeDateTime && sleeperNow < todaySchedule.bedtimeDateTime
-      && sleeperNow >= yesterdaySchedule.bedtimeDateTime.plus({ minutes: 10 })
+      && sleeperNow >= yesterdaySchedule.bedtimeDateTime.plus({ minutes: BEDTIME_GRACE_MINUTES })
       && (!member.created_at || DateTime.fromISO(member.created_at) <= yesterdaySchedule.bedtimeDateTime);
 
     const pendingCycles = pendingStrikeCycles.get(member.id);
@@ -944,8 +969,10 @@ export async function executeNotificationDispatcher(options: {
 
         const committedAt = DateTime.fromISO(strike?.updated_at || strike?.created_at || '');
         const scheduled = getNightScheduleDateTime(member, DateTime.fromISO(cycle, { zone: sleeperZone }));
-        const deadline = (committedAt.isValid ? committedAt : scheduled.bedtimeDateTime.plus({ minutes: 10 }))
-          .plus({ minutes: STRIKE_ALERT_MINUTES });
+        const strikeTime = committedAt.isValid
+          ? committedAt
+          : scheduled.bedtimeDateTime.plus({ minutes: BEDTIME_GRACE_MINUTES });
+        const deadline = strikeTime.plus({ minutes: STRIKE_ALERT_MINUTES });
         if (currentTime() >= deadline) {
           await finishStrike('expired');
           continue;
@@ -962,8 +989,9 @@ export async function executeNotificationDispatcher(options: {
           if (ttl < 1) break;
           const sent = await deliverPush(sub, {
             title: '⚠️ Z Catchers: Bedtime Strike Recorded',
-            body: 'You missed your scheduled bedtime check-in by 10 minutes. A normal strike has been recorded. Open My Sleep to check your Metastrike options.',
-            url: member.journal_url,
+            body: `You missed your scheduled bedtime check-in by ${BEDTIME_GRACE_MINUTES} minutes. A normal strike has been recorded. Open My Sleep to check your Metastrike options.`,
+            url: journalUrl,
+            actions: pushActionsFor('strike', journalUrl),
           }, ttl);
           if (sent) await recordCronLockDeliveredSub(lease, sub.id);
         }
@@ -997,6 +1025,16 @@ export async function executeNotificationDispatcher(options: {
       } catch (error) {
         reportStageError(member.id, 'AUTO_BEDTIME_STRIKE', error);
       }
+    }
+  }
+
+  if (!options.dryRun && isSupabaseConfigured) {
+    const { error } = await supabaseAdmin.rpc('reconcile_checking_metastrikes', {
+      p_member_id: options.forcedMemberId ?? null,
+    });
+    // During a rolling upgrade the earlier schema has no checking requests.
+    if (error && error.code !== 'PGRST202') {
+      results.details.errors.push('Could not settle approved Metastrikes. The next dispatch will retry.');
     }
   }
 

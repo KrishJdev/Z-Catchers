@@ -19,5 +19,11 @@ globalThis.fetch = async (input, init) => {
     return Response.json({ id: accounts[code], username: code, avatar: null, discriminator: '0' });
   }
 
+  if (input === `https://discord.com/api/v10/users/@me/guilds/${process.env.DISCORD_COMMUNITY_GUILD_ID}/member`) {
+    const code = new Headers(init.headers).get('Authorization')?.replace(/^Bearer /, '');
+    if (!Object.hasOwn(accounts, code)) return Response.json({ code: 10007 }, { status: 404 });
+    return Response.json({ user: { id: accounts[code] }, pending: false });
+  }
+
   return realFetch(input, init);
 };

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { getAppBaseUrl } from '@/lib/auth';
+import { getCommunityGuildId } from '@/lib/communityAdmission';
 
 /**
  * GET: Initiate Discord OAuth2 authorization flow.
@@ -37,7 +38,7 @@ export async function GET(request: Request) {
       client_id: clientId,
       redirect_uri: redirectUri,
       response_type: 'code',
-      scope: 'identify',
+      scope: getCommunityGuildId() ? 'identify guilds.members.read' : 'identify',
       state,
       prompt,
     });

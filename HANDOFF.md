@@ -1,9 +1,10 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-12-08T21:37:14.5797090+05:30
-> **Active working branch:** `krish`. The merge combines the local documentation through `d11b373` with the verified application tree at `2d27061`.
-> **Current release:** `origin/main` at `9795e26` from [PR #143](https://github.com/KrishJdev/Z-Catchers/pull/143).
-> **Branch verification:** Node.js 22 passed `npx tsc --noEmit --incremental false`. `npm run test:unit` passed 55 of 56 suites. The existing moderator override assertions in `scripts/test-strikes-system.mjs` fail with the current clock and pass when the test process clock is set to November 2026 to match the fixtures.
+> **Last Updated:** 2026-12-24T21:46:25.499316+05:30
+> **Active working branch:** `krish` integrating `main` at `caafab1` into `5c467ee`. Local dev matches origin/dev at 0e2ad83.
+> **Verification:** npx tsc --noEmit --incremental false and npm run test:unit passed all 62 suites on the merged tree, including test-strikes-system.mjs.
+> **Release branch:** `origin/main` at `caafab1` from [PR #156](https://github.com/KrishJdev/Z-Catchers/pull/156).
+> **Integration verification:** Node.js 22 passed `tsc --noEmit`, `npm run build`, and all 61 `npm run test:unit` suites on the final Phase 4 PR head `6ee59e6`. The Supabase dispatcher and push smoke test passed on the same head. The merge at `82a411c` has the same tree. [Build and unit checks](https://github.com/KrishJdev/Z-Catchers/actions/runs/48390018658/job/148610945754) · [Dispatcher and push smoke](https://github.com/KrishJdev/Z-Catchers/actions/runs/48390018651/job/148610947256)
 > **Target Integration Branch:** `dev`  
 > **Production Branch:** `main`  
 > **Merged Integration Pull Requests:** [#14 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/14), [#16 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/16), [#17 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/17), [#18 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/18), [#19 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/19), [#21 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/21), [#23 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/23), [#25 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/25), [#27 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/27), [#44 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/44), [#49 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/49), [#51 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/51), [#53 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/53), [#54 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/54), [#55 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/55), [#56 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/56), [#57 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/57), [#58 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/58), [#60 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/60), [#72 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/72), [#73 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/73), [#74 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/74), [#75 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/75), [#77 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/77), [#78 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/78), [#80 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/80), [#82 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/82), [#84 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/84), [#85 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/85), [#86 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/86), [#87 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/87), [#89 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/89), [#90 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/90), [#91 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/91), [#92 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/92), [#93 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/93)  
@@ -12,6 +13,510 @@
 > **Punishments production release:** [PR #104](https://github.com/KrishJdev/Z-Catchers/pull/104) merged into `main` at `e72f3f6` on November 21, 2026.
 
 ---
+
+## December 24 — Local branch sync and cleanup
+
+- Fast-forwarded local main and dev. Merged the main release into krish and retained local project documentation. Used the released PRIVILEGE_HARDENING_PLAN.md and reconciled HANDOFF.md. All non-Markdown files match main. Only HANDOFF.md was edited for the cleanup itself.
+- Verified a private recovery bundle and file archive before removing 32 linked worktrees, old .worktrees snapshots, 23 local branches and three stashes. The bundle retains the four local handoff commits and all three stash commits. No GitHub branches changed.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Local cleanup and verification | DONE | Keep the local recovery archive private. The earlier branch audit below describes the pre-cleanup state. |
+| Pardon button | TODO | Compare #153 with the December 1 plan and confirm the reason and history requirements before implementing the Punishments tab action. |
+
+## December 24 — Repository and backlog audit
+
+- Checked all 26 local branches, 33 worktrees, three stashes and live GitHub heads. Five worktrees had local HANDOFF.md edits. The tour review also has untracked .tour-demo.cjs. Four local-only commits on codex/dev-to-main-release-handoff touch HANDOFF.md alone. No code pushed, merged or removed. Only HANDOFF.md edited for this audit.
+- origin/dev and origin/main have identical trees. The older tour readiness note below is superseded by #156. Local krish matches origin/krish but lacks 124 commits from main.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Repository audit | DONE | Preserve stashes and worktree edits before any cleanup. Review draft #141 against src/lib/pushActions.ts. |
+| Pardon and remaining features | TODO | Reconcile #153 with the December 1 Pardon plan before changing the Punishments tab and API. Also review #151, #152, #71 and PROJECT_SPEC.md custom quiet hours. |
+| Live verification | TODO | Check signed-in tour replay and Phase 4 device signoff per PUNISHMENTS_RELEASE_CHECKLIST.md. |
+| Local verification | TODO | Recheck scripts/test-strikes-system.mjs on current dev before diagnosing the older krish fixtures. |
+
+## Guided tour deployment readiness — IN PROGRESS
+
+PR #150 checks pass on the older f9fa4ab. Local bb7de7b includes origin/dev. Review remains at step 2. Publish the ten-step change for review and verify full CI and preview on that revision before dev and main. No migration. Only HANDOFF.md changed in both worktrees for this status check. No test rerun.
+
+## December 22 — Guided tour production release DONE
+
+Merged #155 to dev 0e2ad83 and #156 to main caafab1. Identical trees to 449deb7. Release CI 51033139452 passed typecheck, build and 62 suites, dispatcher 51033139420 passed, main CI 51034485615 passed. CodeRabbit skipped. Vercel production READY, HTTP 200 and verified tour bundle. No SQL. Only local HANDOFF.md changed in both worktrees during release. Next verify signed-in replay from Account settings on production. No signed-in production test performed.
+
+## Guided tour fixes DONE — ready to merge into dev
+
+449deb7 on codex/guided-tour-content fixes target replacement, returning member offers and initial scroll capture. Modified src/app/page.tsx, src/components/GuidedTour.tsx, src/lib/guidedTourProgress.ts, scripts/test-guided-tour.mjs, scripts/test-unified-pwa-push-onboarding.mjs and local HANDOFF.md in both checkouts. Local tsc and focused suites passed. CI 51030665288 passed typecheck, production build and 62/62 suites. Smoke 51030665321 and Vercel preview passed. Three threads resolved, CodeRabbit rerun skipped for quota. Next merge #155 into dev then release dev to main after authorization.
+
+## Guided tour checks DONE — release IN PROGRESS
+
+Pushed bb7de7b to codex/guided-tour-content for #155 into dev, superseding #150. Local TypeScript and tour test passed. CI 51023392769 passed typecheck, build and 62/62 suites. Dispatcher 51023392735, Vercel and CodeRabbit passed. Only HANDOFF.md updated in both worktrees this task. No merge. Review the three minor #155 comments on member target changes, setup completion and scroll restoration before dev then main.
+
+## Guided tour review — Step 1 DONE, step 2 IN PROGRESS
+
+Restarted the local sample preview for check-in bar review. Only HANDOFF.md changed in both worktrees. No TypeScript or unit rerun for navigation.
+
+## December 21 — Optional ten-step tour ready for local review
+
+- Local commit bb7de7b on codex/guided-tour-content builds on #150 f9fa4ab. No push, merge, deployment or migration. Local worktree D:/Projects/Z Catchers - tour review 150. Run node .tour-demo.cjs there for http://127.0.0.1:3152/ with sample data only.
+- Changed scripts/test-guided-tour.mjs, scripts/test-smart-status-bucket-folding.mjs, scripts/test-unified-pwa-push-onboarding.mjs, src/app/page.tsx, src/components/GuidedTour.tsx, src/components/Header.tsx, src/components/MemberCard.tsx, src/components/ResponsiveDialog.tsx, src/components/SleepCalendarModal.tsx, src/components/UnifiedOnboardingCard.tsx, src/lib/guidedTourProgress.ts, src/lib/guidedTourSteps.ts. Both worktrees updated HANDOFF.md locally. Updated untracked .tour-demo.cjs for port 3152. No deletions.
+- Added two onboarding choices, contextual friend or example, dual star and filter highlights, read-only Details and My Sleep panels, revised copy and compact positioning. TypeScript (npx tsc --noEmit) and git diff --check passed. npm run test:unit passed 62/62 during implementation. Guided tour and bucket tests and TypeScript passed after the final compact layout fix.
+- Browser checks covered desktop, 390×844 and 320×568 emulation, opt-out, all ten steps, Back, Skip, Escape, filter restoration, completion, reload and Account settings replay. Real devices and live Discord sign-in remain unchecked.
+
+| Milestone | Status | Next |
+| --- | --- | --- |
+| Tour implementation | DONE | Step 1 approved. Review step 2 (Your nightly routine) in src/lib/guidedTourSteps.ts next. |
+| Guided tour release | IN PROGRESS | After joint review, reconcile the local commit with #150, correct the obsolete migration notes and rerun CI before release through dev. |
+
+## December 20 — Guided tour content review
+
+- DONE review only. Compared f9fa4ab src/lib/guidedTourSteps.ts with PROJECT_SPEC.md and UI labels. Recommend prioritizing check-in, clarifying the ten-minute deadline, Sleep Shield, reminder types and reviewed passes. Tour remains IN PROGRESS pending feedback and visual QA.
+- HANDOFF.md only. No implementation changes or local TypeScript or unit rerun. If accepted, revise the steps and scripts/test-guided-tour.mjs together, then verify both layouts.
+
+## December 20 — Guided tour preview
+
+- Approved the single fork deployment f9fa4ab. Vercel completed and the hosted sign-in page loaded. Live OAuth untested.
+- Created untracked .tour-demo.cjs in the separate detached Z Catchers - tour review 150 worktree. Run node .tour-demo.cjs there for http://127.0.0.1:3150/ with simulated member and roster responses. No production writes. Only HANDOFF.md changed in krish.
+- Focused tour test passed. TypeScript and full unit results remain from PR CI, no rerun. Desktop setup to all 8 steps, Done, reload and replay passed. Dark Reader injected SVG styles in Brave causing a hydration warning. Review colors without the extension, check small screens, Skip/Escape and member switching next.
+
+## December 20 — Guided tour release review
+
+- Reviewed #150 at f9fa4ab against dev 82a411c. No unresolved review threads. CI passed TypeScript, build, unit tests and dispatcher smoke. No local rerun for this review. Only HANDOFF.md modified locally.
+- src/lib/guidedTourProgress.ts stores completion per member per browser, including existing users. The PR description is stale. No SQL or backfill required.
+- Vercel initially required team authorization for the fork preview. Check all eight steps on phones and desktop, including Done, Skip, Escape, reload, account switching and replay. Use isolated fixtures for signed-in checks if offline Preview cannot exercise them. Release through dev then main.
+
+## December 20 — Privilege hardening live
+
+- Merged #154. Vercel production READY on e2381a9, identical tree to 82a411c. [Build, TypeScript and unit checks](https://github.com/KrishJdev/Z-Catchers/actions/runs/50651959543) and [dispatcher smoke rerun](https://github.com/KrishJdev/Z-Catchers/actions/runs/50651959532) passed. No local test rerun. The older authorization check linked to #149. HANDOFF.md only changed locally.
+- User explicitly skipped backup and restore rehearsal. No verified database restore point. Use a session-aware forward fix for recovery. Applied the seven dev SQL files 20261208–14 in order as one Supabase migration 20261220170725 with a roster grant assertion and schema reload. Do not replay the individual files. Counts unchanged immediately across migration for members, sleep logs, strike history, requests, tasks, actions and devices. Owner tasks and history present, zero orphan actions, zero exposed browser app tables or RPCs, direct service roster insertion denied.
+- Home and service worker 200, worker hash matched main. Anonymous roster and unauthenticated cron 401, session private and empty. Discord redirect includes guild membership scope and HttpOnly state cookie. Scheduled dispatcher at 17:09 UTC returned HTTP 200, success and zero errors.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Production release #154 | DONE | Existing browsers require fresh Discord sign-in. |
+| Live user and device signoff | TODO | Follow PUNISHMENTS_RELEASE_CHECKLIST.md Phase 4 for signed-in roster, staff audit, session revocation, installed PWA restart and isolated push delivery. |
+
+## December 20 — Privilege release preparation
+
+- Opened [release PR #154](https://github.com/KrishJdev/Z-Catchers/pull/154) from dev 82a411c to main 9795e26. Only HANDOFF.md edited on krish 5c467ee. No merge, database writes or deployment. Prior TypeScript and 61 unit suites passed as recorded above. No local rerun. PR build, TypeScript and unit checks passed on run 50651959543. Smoke rerun 50651959532 passed setup after port collision and entered integration checks. Vercel verified dev 82a411c Preview READY and main 9795e26 production READY. The older Vercel authorization failure references #149.
+- Read-only Supabase checks confirmed the object owner, December 7 index, settlement column and all 11 function bodies ignoring whitespace. All profiles linked to one journal guild, one active Owner, no admission block table yet.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Production release #154 | IN PROGRESS | Vercel connected. Set DISCORD_COMMUNITY_GUILD_ID for production only using the common journal guild. Verified all listed project variables production-only and the prior main deployment READY. Recheck PR checks. Complete backup and isolated restore. Recheck inventory and apply 20261208–14 in sequence per PUNISHMENTS_RELEASE_CHECKLIST.md before merge. Verify sign-in, roster, audit, dispatcher and installed devices. |
+
+## December 20 — Unreleased feature review
+
+- Reviewed main 9795e26 (Vercel success), dev 82a411c and live Supabase metadata. Only HANDOFF.md changed on krish 5c467ee. No deployment or database writes. No local npx tsc --noEmit or npm run test:unit rerun for this inventory. Prior dev checks above.
+- Supabase returned an empty migration history. Key functions from 20261208–13 and the 20261214 push retry change were absent. Zero active legacy push bindings at review time.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Release inventory | DONE | Reconcile draft #141 with actions already on main. |
+| Privilege rollout | TODO | Verify baseline through 20261207 and backup restore, then follow PUNISHMENTS_RELEASE_CHECKLIST.md including isolation, Discord configuration, migration order and device checks. |
+| Guided tour #150 | IN PROGRESS | Review local bb7de7b, reconcile with #150, check member switching and update release notes. |
+\n## December 13 — Production migration planning
+
+- PostgreSQL tools DONE. Installed checksum-verified EDB 18.7 clients and runtime DLLs in the user Programs directory, updated user PATH and verified all five versions. Created D:\Backups\Z-Catchers\Backup-ZCatchers.ps1 outside Git and checked PowerShell syntax. HANDOFF.md only in repo. No app changes, tsc or unit reruns.
+- Backup IN PROGRESS. Waiting for production Session pooler credentials. Run the local script to dump public and available migration history, check archive readability and test restore in isolation before cutover.
+
+- Clarified dashboard CSV exports versus a restorable database backup. Backup and restore test still TODO. Only HANDOFF.md edited. No database changes or test reruns.
+
+- Pushed and verified annotated GitHub tag rollback/pre-privilege-hardening-20261213 at main 9795e26da5b0f75c33886f2495a6caa8dcbf3a42. Provided manual database backup instructions. Only HANDOFF.md edited locally. No deployment or database changes.
+- Git rollback point DONE. Database backup TODO. Test restore in isolation before migration and check app compatibility before rollback.
+
+- Compared fetched main (9795e26) and dev (82a411c) against the release checklist and privilege plan. Only HANDOFF.md changed. No production access, SQL execution or deployment. Did not rerun npx tsc --noEmit or npm run test:unit for this documentation review.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Production migration review | DONE | Verify the live ledger through 20261207 and a restore point. |
+| Production cutover | TODO | Set DISCORD_COMMUNITY_GUILD_ID. Apply pending 20261208–20261214 migrations in order from dev. Review linked profiles and blocks before 20261211, use the object owner for 20261212 and require zero active legacy push bindings before 20261214. Verify Discord sign-in, roster, audit, dispatcher and device delivery per PUNISHMENTS_RELEASE_CHECKLIST.md. |
+
+## December 13 — PR #150 Follow-up Review Findings Implemented and Pushed
+
+- Reset `isOnboardingResolved` in `clearPrivateView` and keyed `UnifiedOnboardingCard` by the current member identity. This clears the page latch on account switches and remounts the card so its one-time resolution-report ref is fresh for the next member.
+- Extracted `GuidedTourTooltipCard` so its test can render an explicit non-center placement. The regression now confirms the caret exists and, in the actual React element tree, is not nested under the scroll region.
+- Verified the existing resolution-latch regression for older comment [4900123829](https://github.com/KrishJdev/Z-Catchers/pull/150#discussion_r4900123829) and resolved that GitHub thread.
+- Added identity-change and positioned-caret assertions in `scripts/test-guided-tour.mjs`. Focused guided-tour and onboarding checks, `npx tsc --noEmit`, `git diff --check`, and all 62 unit suites pass (474.56s).
+- Modified files: `HANDOFF.md`, `scripts/test-guided-tour.mjs`, `src/app/page.tsx`, and `src/components/GuidedTour.tsx`. No files were created/deleted; no migration or schema changes were made.
+- Committed the follow-up fixes as `c6e1baf` and pushed them to `origin/feat/guided-tour`. GitHub reports both new threads [4900407800](https://github.com/KrishJdev/Z-Catchers/pull/150#discussion_r4900407800) and [4900407803](https://github.com/KrishJdev/Z-Catchers/pull/150#discussion_r4900407803) resolved.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Older resolution-latch thread 4900123829 | DONE | Verified existing fix and resolved the thread. |
+| Caret-rendering test finding 4900407800 | DONE | Real non-center caret renders and containment is covered. |
+| Identity-scoped onboarding finding 4900407803 | DONE | Latch resets and card remounts on member identity changes. |
+| Full verification | DONE | TypeScript, focused suites, and all 62 unit suites pass. |
+| Resolve the two new GitHub threads | DONE | Both threads report resolved after commit `c6e1baf` was pushed. |
+
+---
+
+## December 13 — PR #150 Guided Tour Review Fixes
+
+- Kept onboarding resolution latched in the dashboard and passed that state into `UnifiedOnboardingCard`, preventing automatic setup resolution from reversing and making the card reappear above a ready/deferred tour.
+- Added temporary, non-persisting expansion for the selected member’s status bucket only during the member-card and card-details tour steps. The bucket’s existing `sessionStorage` preference remains untouched and resumes when the tour leaves those steps.
+- Reset tour open state, step index, progress, and the per-member auto-start ref synchronously when `clearPrivateView` runs, so an identity switch cannot carry an open tour into the next private view.
+- Fixed the tooltip’s Shift+Tab boundary from the dialog container and from outside focus; constrained tooltip height to the viewport, made long content scroll while keeping the caret outside the scroller, and clamped coordinates after every placement calculation.
+- Added focused regression tests for all four placement edges, oversized centered tooltip coordinates, focus wrapping, target-bucket selection/temporary expansion, onboarding-resolution latching, and identity-clear wiring.
+- No database/API/schema changes or migrations were added. No files were created or deleted. Modified files: `HANDOFF.md`, `scripts/test-guided-tour.mjs`, `src/app/page.tsx`, `src/components/GuidedTour.tsx`, `src/components/StatusBucket.tsx`, `src/components/UnifiedOnboardingCard.tsx`, and `src/lib/guidedTourSteps.ts`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Address five open PR #150 guided-tour findings | DONE | Fixes are pushed; follow-up findings are tracked in the newer December 13 entry. |
+| Address account-switch residual on outdated PR #150 thread | DONE | Tour state is cleared synchronously with private identity. |
+| TypeScript and focused feature verification | DONE | All checks listed in header passed. |
+| Complete unit-suite verification | DONE | All 62 `npm run test:unit` suites passed in 463.64 seconds. |
+
+---
+
+## December 12 — Guided Tour + Unified Onboarding Card Implementation
+
+**Goal:** Present the Unified Onboarding Card first, then launch the Guided Tour without overlapping UI or a production database migration.
+
+- Added **Continue to guided tour** to `src/components/UnifiedOnboardingCard.tsx`; dismissing the card, continuing, a recent saved dismissal, or complete PWA + push setup resolves the onboarding stage. Users do not have to install the PWA or enable push to proceed.
+- Gated first-run tour startup in `src/app/page.tsx` until onboarding resolves and member completion state is loaded. Done, Skip, and Escape persist completion in member-scoped `localStorage`. Account Settings replay remains available through `src/components/MyScheduleModal.tsx`.
+- Added `src/lib/guidedTourProgress.ts` for safe browser-storage access and testable member-scoped completion/gating. Completion is browser/device-local; existing production users without a marker see the tour once per browser.
+- Removed the unshipped `first_tour_status` field from `supabase/schema.sql`, `src/lib/db.ts`, and `src/lib/rosterPrivacy.ts`; deleted `supabase/migrations/20261211_guided_tour_flag.sql`, `src/app/api/members/tour/route.ts`, and `scripts/seed-first-tour-done.mjs`. No add-column or compensating drop migration was created or applied.
+- Updated `scripts/test-guided-tour.mjs` and `scripts/test-unified-pwa-push-onboarding.mjs` for card-first gating, local completion, storage failures, Account Settings replay, and absence of the retired DB path.
+- Files changed: `HANDOFF.md`, `scripts/test-guided-tour.mjs`, `scripts/test-unified-pwa-push-onboarding.mjs`, `src/app/page.tsx`, `src/components/UnifiedOnboardingCard.tsx`, `src/lib/db.ts`, `src/lib/rosterPrivacy.ts`, `supabase/schema.sql`.
+- File created: `src/lib/guidedTourProgress.ts`.
+- Files deleted: `scripts/seed-first-tour-done.mjs`, `src/app/api/members/tour/route.ts`, `supabase/migrations/20261211_guided_tour_flag.sql`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Card-first onboarding and guided-tour sequence | DONE | Verify first-run and Account Settings replay behavior on a deployed preview. |
+| Remove unreleased `first_tour_status` schema path | DONE | No production migration is needed; the disposable database may be discarded/reset. |
+| Automated regression coverage | DONE | Focused tour tests and all 62 `npm run test:unit` suites pass. |
+
+---
+
+## December 12 — PR #150 Review Triage and Remaining Fix Plan
+
+- Resolved the outdated, no-longer-applicable CodeRabbit threads for the deleted backfill pagination path ([comment 4899820561](https://github.com/KrishJdev/Z-Catchers/pull/150#discussion_r4899820561)) and removed tour-status POST retry path ([comment 4899820573](https://github.com/KrishJdev/Z-Catchers/pull/150#discussion_r4899820573)) through GitHub’s review-thread resolution action. The migration/backfill signup-race thread ([comment 4899820558](https://github.com/KrishJdev/Z-Catchers/pull/150#discussion_r4899820558)) was already resolved.
+- Five open findings remain: temporarily reveal the selected member bucket for tour card steps ([4899820577](https://github.com/KrishJdev/Z-Catchers/pull/150#discussion_r4899820577)); keep Shift+Tab within the tooltip ([4899820581](https://github.com/KrishJdev/Z-Catchers/pull/150#discussion_r4899820581)); make oversized tooltip content scrollable ([4899820604](https://github.com/KrishJdev/Z-Catchers/pull/150#discussion_r4899820604)); clamp tooltip coordinates on every placement branch ([4899820607](https://github.com/KrishJdev/Z-Catchers/pull/150#discussion_r4899820607)); and latch onboarding-card resolution so setup cannot reappear over a deferred tour ([4900123829](https://github.com/KrishJdev/Z-Catchers/pull/150#discussion_r4900123829)).
+- One GitHub-outdated thread still has a valid residual: `clearPrivateView` does not close/reset the tour or reset its step when identity changes ([4899820564](https://github.com/KrishJdev/Z-Catchers/pull/150#discussion_r4899820564)). The member auto-start ref is reset, but an open tour state can survive the account switch.
+- Implementation plan: (1) latch card resolution for the component/page session and report it once; (2) add a non-persisting temporary expansion override to `StatusBucket`, apply it only to the selected member’s bucket during tour steps 5–6, and restore the user’s saved state automatically when those steps end; (3) reset tour open/index/member-ref state inside `clearPrivateView`; (4) treat the tooltip container as a Shift+Tab wrap boundary; (5) constrain tooltip height and scroll the content while keeping its caret outside the scrollable area; (6) clamp top/left coordinates to `[margin, max]` for all placements; (7) add focused regression coverage and run TypeScript plus the complete unit suite. No migration or DB-backed tour state is planned.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Resolve no-longer-applicable PR #150 review threads | DONE | Backfill pagination and removed POST retry threads are resolved; verify thread state if needed. |
+| Address five open guided-tour findings | DONE | Resolution latch, temporary bucket reveal, and tooltip keyboard/scroll/position fixes are implemented and covered. |
+| Address account-switch residual on outdated thread | DONE | Tour open state, index, progress, and auto-start member ref reset in `clearPrivateView`. |
+| Full verification | DONE | `npx tsc --noEmit`, all focused suites, and all 62 `npm run test:unit` suites passed. |
+
+---
+
+## December 11 - Guided Tour Production Wiring, `first_tour_status`, and Backfill Script
+
+- Added `first_tour_status BOOLEAN NOT NULL DEFAULT FALSE` in `supabase/migrations/20261211_guided_tour_flag.sql`, mirrored it in `supabase/schema.sql`, and added `first_tour_status` to `Member` and `getExistingMemberColumns()` baseline in `src/lib/db.ts`.
+- Added `POST /api/members/tour` (`src/app/api/members/tour/route.ts`) with same-origin + async revocable Discord session checks (`getRequestSession` + `ownsDiscordProfile`) to persist `first_tour_status = true` on Done/Skip/Escape.
+- Exposed `first_tour_status` only to the authenticated viewer via `privateMemberFields` in `src/lib/rosterPrivacy.ts`, leaving `sharedRosterMember` free of private tour state.
+- Created `scripts/seed-first-tour-done.mjs` (`seedFirstTourStatus`, supporting `--dry-run`) to idempotently backfill all existing members to `first_tour_status = true`.
+- Added a **Guided tour** row to **Account settings** in `src/components/MyScheduleModal.tsx` so all users can launch/replay the tour anytime.
+- Wired `<GuidedTour />` into `src/app/page.tsx` (`currentUser.first_tour_status === false` auto-start guard, persistent Done/Skip completion, `data-tour` targets with `tour-primary-card` fallback across all status buckets), extracted `RosterIntro` (`src/components/RosterIntro.tsx`), added `Tab` focus trapping in `src/components/GuidedTour.tsx`, removed the temporary `/tour-prototype` route, and added `scripts/test-guided-tour.mjs`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Guided tour tooltip UI & card-first production wiring | IN PROGRESS | Implementation is in place; finish the full unit run and verify onboarding/replay on a deployed preview. |
+| Unreleased `first_tour_status` migration, API, and backfill path | DONE | Removed from this branch before production; no add-column or compensating drop migration was created. |
+
+---
+
+## December 9 — Privilege hardening Phase 4
+
+- [PR #147](https://github.com/KrishJdev/Z-Catchers/pull/147) merged Phase 3 into `dev` at `baad8d7`. Phase 4 builds from that merge in [PR #148](https://github.com/KrishJdev/Z-Catchers/pull/148).
+- The database grants migration restricts current and default browser privileges on application relations and RPC overloads. Explicit server grants, extension objects, and RLS remain in force. Roster and account activation audits capture the verified actor and affected state in the transaction.
+- Staff sleep, pass and destructive corrections capture the supplied reason in the restricted audit. The Mod Panel collects reasons before submitting. Dated strike corrections can notify the affected member’s personal devices after the response. The notice contains generic copy, respects Sleep Shield, and uses the correction ID to deduplicate retries.
+- The December 9 read-only production inventory found **zero** active legacy push bindings. The cutover migration repeats that inventory under a write lock and rejects a nonzero result. Device repair and exact retries use device credentials. The worker directs devices that need repair to sign in.
+- **Created** `supabase/migrations/20261212_privilege_database_grants_and_roster_audit.sql`, `supabase/migrations/20261213_privilege_staff_correction_audit.sql`, `supabase/migrations/20261214_privilege_push_rotation_cutover.sql`, `src/lib/staffCorrectionNotice.ts`, `scripts/test-privilege-database-grants.mjs`, and `scripts/test-staff-correction-notice.mjs`.
+- **Updated application** `public/sw.js`, `src/app/api/members/cancel-pending/route.ts`, `src/app/api/members/in-bed/route.ts`, `src/app/api/members/wake-up/route.ts`, `src/app/api/mod/route.ts`, `src/app/api/push/subscribe/route.ts`, `src/components/ModDrawer.tsx`, `src/lib/moderation.ts`, and `src/lib/strikes.ts`.
+- **Updated checks** `scripts/run-tests.mjs`, `scripts/test-dispatcher-ci.mjs`, `scripts/test-login-and-auth.mjs`, `scripts/test-moderation-live-roles.mjs`, `scripts/test-push-subscription-rotation.mjs`, `scripts/test-push-worker-repair.mjs`, and `scripts/test-ui-normalization-and-button-wrapping.mjs`.
+- **Updated release references** `supabase/schema.sql`, `BACKEND_TZ_PWA_SPEC.md`, `DESIGN_SYSTEM.md`, `PRIVILEGE_HARDENING_PLAN.md`, `PROJECT_SPEC.md`, `PUNISHMENTS_RELEASE_CHECKLIST.md`, and `HANDOFF.md`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Phase 4 grants, roster audit, and sensitive corrections | DONE | Review PR #148 into `dev`. |
+| Private correction notice and legacy push retirement implementation | DONE | Review PR #148 and its isolated dispatcher and worker checks. |
+| Production rollout and signoff | TODO | Follow the Phase 4 checklist for the ordered migrations, live grants, Owner task, Discord sign-in, scheduler and ledger, isolated push delivery, and installed PWA verification. |
+
+## December 9 — Privilege hardening Phase 3
+
+- Marked [PR #147](https://github.com/KrishJdev/Z-Catchers/pull/147) ready for review into `dev` at `d4d644d`. This status update changed `HANDOFF.md`.
+- [PR #146](https://github.com/KrishJdev/Z-Catchers/pull/146) merged Phase 2 into `dev` at `e039882`. Phase 3 branched from that merge.
+- The roster and individual sleep calendars require a current linked session. Shared views keep the active schedule, day status, and Discord journal handoff. Pending schedules, exact check-in and wake times, and punishment details stay within their authorized views. The app removes older persisted rosters and clears private state on account changes and access loss.
+- Discord onboarding checks the configured community guild or an Owner exception for the Discord ID. Existing linked profiles retain admission at cutover. New and relinked profiles recheck at sign-in. Blocks deactivate linked profiles, revoke sessions, and survive profile deletion. Staff confirm promotion against the reviewed Discord ID and access version. Nag assists use the verified session and recipient's sleep cycle and keep historical counts.
+- **Created** `src/components/CommunityAdmissionControls.tsx`, `src/lib/communityAdmission.ts`, and `supabase/migrations/20261211_privilege_privacy_and_admission.sql`.
+- **Updated application** `public/sw.js`, `src/app/api/auth/claim-profile/route.ts`, `src/app/api/auth/discord/callback/route.ts`, `src/app/api/auth/discord/route.ts`, `src/app/api/members/nag-assist/route.ts`, `src/app/api/members/route.ts`, `src/app/api/members/sleep-history/route.ts`, `src/app/api/mod/route.ts`, `src/app/join/page.tsx`, `src/app/page.tsx`, `src/components/MemberCard.tsx`, `src/components/ModDrawer.tsx`, `src/components/RosterRoleAction.tsx`, `src/components/SleepCalendarModal.tsx`, `src/lib/auth.ts`, `src/lib/db.ts`, `src/lib/pushClient.ts`, `src/lib/rosterPrivacy.ts`, and `src/lib/sleepEngine.ts`.
+- **Updated checks and fixtures** `scripts/fixtures/discord-oauth-smoke.mjs`, `scripts/test-discord-deep-links.mjs`, `scripts/test-discord-journal-handoff.mjs`, `scripts/test-dispatch-recovery.mjs`, `scripts/test-dispatcher-ci.mjs`, `scripts/test-login-and-auth.mjs`, `scripts/test-moderation-drawer.mjs`, `scripts/test-moderation-live-roles.mjs`, `scripts/test-moderation-owner-and-roles.mjs`, `scripts/test-phase1-pwa-push.mjs`, `scripts/test-phase35-pwa-phone-robustness.mjs`, `scripts/test-private-strike-history.mjs`, and `scripts/test-sleep-history-and-wakeup.mjs`.
+- **Updated rollout references** `.env.example`, `supabase/schema.sql`, `BACKEND_TZ_PWA_SPEC.md`, `DESIGN_SYSTEM.md`, `PRIVILEGE_HARDENING_PLAN.md`, `PROJECT_SPEC.md`, and `HANDOFF.md`.
+
+### CodeRabbit follow-up
+
+- Addressed the 11 inline findings and the moderation fixture note on [PR #147](https://github.com/KrishJdev/Z-Catchers/pull/147). The migration closes direct application-role inserts while the older app is serving, and onboarding checks the reviewed Discord ID against the HttpOnly claim. The cutover notes cover any earlier legacy enrollment window.
+- Roster and nag assists share durable check-in evidence. Shared check-ins expire after two minutes without exposing exact check-in time. Nag assists use the staff lock order and distinguish a missing profile from a database failure. Reconnect revalidates the account and refreshes roster and push status, and delayed assist responses respect a newer roster count.
+- **Created** `src/lib/rosterSleep.ts`.
+- **Updated** `.env.example`, `BACKEND_TZ_PWA_SPEC.md`, `HANDOFF.md`, `PRIVILEGE_HARDENING_PLAN.md`, `PROJECT_SPEC.md`, `src/app/api/auth/claim-profile/route.ts`, `src/app/api/members/nag-assist/route.ts`, `src/app/api/members/route.ts`, `src/app/join/page.tsx`, `src/app/page.tsx`, `src/components/MemberCard.tsx`, `src/lib/db.ts`, `src/lib/sleepEngine.ts`, `supabase/migrations/20261211_privilege_privacy_and_admission.sql`, and `supabase/schema.sql`.
+- **Updated regressions and fixtures** `scripts/test-discord-journal-handoff.mjs`, `scripts/test-dispatcher-ci.mjs`, `scripts/test-login-and-auth.mjs`, `scripts/test-moderation-live-roles.mjs`, `scripts/test-private-strike-history.mjs`, and `scripts/test-sleep-history-and-wakeup.mjs`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Phase 3 privacy and community admission | DONE | PR #147 merged into `dev` at `baad8d7`. |
+| Phase 3 CodeRabbit follow-up | DONE | Review the verified fixes on PR #147 and confirm the hosted rerun. |
+| Phase 3 production release | TODO | Review the linked account and block inventory with the Owner. Apply the ordered migration chain through `20261211_privilege_privacy_and_admission.sql` and set `DISCORD_COMMUNITY_GUILD_ID` before a separately authorized release. Verify real Discord eligibility and the installed PWA. |
+
+## December 9 — Privilege hardening Phase 1
+
+- Updated the plan to use the current project and its existing CI and offline fixtures. A data-enabled hosted Preview and separate test Discord application are outside the rollout requirements. Phase 0 landed in `dev` at `bf74402` in [PR #144](https://github.com/KrishJdev/Z-Catchers/pull/144).
+- Made both roster reads write-free, including rollover strike count reads. The app displays an already-due schedule while the dispatcher is catching up. The dispatcher checks the locked profile, schedule revision and reviewed fields before promotion. Member schedule requests still use the 48-hour queue. Staff approval and all pending cancellations check the reviewed version, including cancellation that also clears sleep evidence.
+- Enabled explicit Owner actions in the staff controls for self-approval, immediate schedule edits and sleep corrections. Moderator peer and Owner accountability uses the same live role rules for queues and transactional writes. The Owner's own items are marked in staff queues. Existing task IDs, history, Metastrike holds, quota and settlement attribution are preserved.
+- Added `supabase/migrations/20261208_privilege_schedule_safety.sql` and `supabase/migrations/20261209_privilege_staff_accountability.sql` and mirrored them in `supabase/schema.sql`. Updated `src/app/api/auth/me/route.ts`, `src/app/api/members/route.ts`, the member cancel-pending, in-bed, nag-assist, nag-notif, sleep-history, strikes, update-schedule and wake-up routes, and `src/app/api/mod/route.ts`. Updated `ModDrawer.tsx`, both staff accountability queues, `MyScheduleModal.tsx`, and the auth, dispatcher, moderation, pending schedule, sleep engine and strike libraries. Extended the existing dispatcher, moderation, punishment, Metastrike and state synchronization test scripts. Updated `AGENT_RULES.md`, `PRIVILEGE_HARDENING_PLAN.md`, and this handoff.
+
+- Addressed all 13 CodeRabbit findings in [PR #145](https://github.com/KrishJdev/Z-Catchers/pull/145) at `6a721e3`. Staff sleep actions now use the version confirmed by the reviewer. Members can undo a check-in while an already-due schedule is still queued, and a new schedule request promotes the prior due schedule within the same transaction. The bedtime nag checks the original cycle when a timezone change moves an open check-in to a different date.
+- Review changes touched the `cancel-pending`, `in-bed`, `nag-notif`, `update-schedule`, and `wake-up` member API routes, `src/components/ModDrawer.tsx`, `src/lib/sleepEngine.ts`, `supabase/migrations/20261208_privilege_schedule_safety.sql`, and `supabase/schema.sql`. Expanded `scripts/test-dispatch-recovery.mjs`, `scripts/test-dispatcher-ci.mjs`, `scripts/test-moderation-live-roles.mjs`, `scripts/test-punishment-task-apis.mjs`, and `scripts/test-reviewed-metastrikes.mjs`. Aligned `AGENT_RULES.md`, `PRIVILEGE_HARDENING_PLAN.md`, `PROJECT_SPEC.md`, `PUNISHMENTS_RELEASE_CHECKLIST.md`, and this handoff with the rollout and role rules.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Phase 0 environment isolation | DONE | Repository safeguards are merged into `dev`. Legacy credential retirement is separate operations work. |
+| Phase 1 schedules and accountability implementation | DONE | Merged into `dev` at `76ec022` after [PR #145 checks](https://github.com/KrishJdev/Z-Catchers/pull/145/checks). |
+| Phase 1 release on the current project | TODO | Verify `20261207_single_metastrike_approval.sql` is installed and apply it first if missing. Apply the two Phase 1 migrations in order before deploying the updated app. |
+
+## December 8 — Privilege hardening Phase 0
+
+- Added startup isolation for development and Preview. Removed application credentials and implicit environment-file loading from automated tests. CI build uses offline fixtures, and the dispatcher smoke uses disposable Supabase, a synthetic OAuth provider and local push transport. Added inactive Member and Moderator sign-in checks to its existing active role, schedule, punishment and Metastrike fixtures.
+- Rehearsed the application-side effects of service-key replacement with generated credentials. With derived signing and PIN settings, the existing session, onboarding claim and PIN hash stop verifying. When independent settings were already configured, all three continued verifying. The provider-side key replacement and revocation remain pending.
+- The hosted dispatcher passed its first two authenticated Cron runs and encrypted push checks, then hit an existing race in the smoke assertion. A concurrent nag request can sample its time before the request that wins the database lock. The smoke now checks concurrency against the actual race duration and verifies the five-minute bound in a separate retry.
+- Restricted the nine shared Vercel variables to Production and verified the resulting scopes. Vercel still serves release `9795e26` on the canonical alias. The inventory includes 428 ready previews, 32 ready production deployments and 47 aliases. Existing deployments retain their build-time environment. Their credential retirement requires a coordinated cutover. The local inventory found one active production env file among linked worktrees. It was moved from `.env.local` to the ignored `.env.production-operator.local` archive in the main checkout.
+- Production's Discord OAuth entry redirected to Discord and the one-minute Supabase job recorded four successful recent runs. Aggregate inventory shows one active Owner, two active Moderators, 12 active Members and two inactive Members. The management token could list the production project and read role and scheduler aggregates. It received HTTP 403 for organization access and the Vault view read did not succeed. A full production Discord login, hosted synthetic Supabase, and legacy credential revocation are pending.
+- Files changed in `0ef5531` include `.env.example`, `.github/workflows/ci.yml`, `.github/workflows/cron-dispatcher.yml`, `PRIVILEGE_HARDENING_PLAN.md`, `README.md`, `next.config.mjs`, `src/lib/auth.ts`, `src/lib/environmentIsolation.mjs`, `scripts/run-tests.mjs`, `scripts/seed-demo-members.mjs`, `scripts/test-cron-dispatcher.mjs`, `scripts/test-dispatcher-ci.mjs`, `scripts/test-e2e-api-endpoints.mjs`, `scripts/test-environment-isolation.mjs`, `scripts/test-login-and-auth.mjs`, `scripts/test-phase1-pwa-push.mjs`, `scripts/test-phase1-security.mjs`, `scripts/test-signup-and-profiles.mjs`, `scripts/test-sleep-history-and-wakeup.mjs`, `scripts/test-strike-persistence-and-alias-reconciliation.mjs`, and `scripts/test-strikes-system.mjs`. This handoff records the rollout evidence.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Phase 0 repository safeguards | DONE | Local and hosted verification passed. Draft PR #144 is waiting on the hosted cutover coordination. |
+| Phase 0 hosted isolation and credential retirement | IN PROGRESS | Provision synthetic Supabase and Discord applications and configure the Preview-only credentials. Verify the isolated dispatcher. Coordinate retirement or rotation for credentials held by older deployments and confirm live sign-in and scheduler health. |
+| Phase 1 schedules and accountability | TODO | After the Phase 0 prerequisite merges, branch from updated `origin/dev`. Start with the write-free roster routes and version-guarded dispatcher promotion, then align staff APIs and database authorization with the plan. |
+
+## December 4 — Metastrike application and approval
+
+| Milestone | Status |
+| --- | --- |
+| Personal application and eligibility on mobile and desktop | Done |
+| One-tap approval and automatic settlement after cutoff | Done |
+| Production migration and deployment | Pending |
+
+My Sleep shows the application and the selected night's eligibility above the calendar. The member's own profile opens My Sleep. A moderator can approve directly from the queue. An unresolved late approval keeps one slot reserved and records the original reviewer and decision time. Dispatch settles against the cycle's original month, including after a retry or restart. The reviewed Metastrike tests now cover those transitions. The moderator balance fixture uses the review month so it also runs correctly after November.
+
+### Changed files
+
+- Project documents — `BACKEND_TZ_PWA_SPEC.md`, `PROJECT_SPEC.md`, `PUNISHMENTS_RELEASE_CHECKLIST.md`, `HANDOFF.md`
+- scripts — `test-dispatch-recovery.mjs`, `test-dispatcher-ci.mjs`, `test-member-profile-and-overflow-fix.mjs`, `test-punishment-screens.mjs`, `test-reviewed-metastrikes.mjs`, `test-strikes-system.mjs`
+- src/app — `page.tsx`
+- src/components — `MemberMetastrikeHistory.tsx`, `MetastrikeModal.tsx`, `ModeratorMetastrikeQueue.tsx`, `SleepCalendarModal.tsx`
+- src/lib — `cronDispatcher.ts`, `metastrikeScreens.ts`
+- supabase/migrations — `20261207_single_metastrike_approval.sql`
+- supabase — `schema.sql`
+
+### Release
+
+Review the feature branch against `dev`. Apply `supabase/migrations/20261207_single_metastrike_approval.sql` before rolling out the application and dispatcher. Follow the controlled approval and dispatch checks in `PUNISHMENTS_RELEASE_CHECKLIST.md`.
+
+## December 1 - PR #137 notification journal fixes
+
+- Validate journal URLs at the cron, manual nag, and test push call sites. The service worker rejects malformed journal targets on notification body and action taps, including notifications delivered by an older version. Same-origin actions such as “I’m in Bed” keep their own route.
+- Focus a live client before sending the journal message and focus the recovered client after navigation. Fall back to opening the journal entry point if focus or recovery fails.
+- Installed PWAs now offer real “Open Discord” and “Open in browser” links for a notification handoff. When the browser provides page activation, the handoff also tries the Discord app immediately. Ordinary browsers navigate to the original validated HTTPS URL, including PTB and Canary hosts and message IDs.
+- Preserve the previous contributor fix that waits for focus after a bare blur. Release the probe listeners when the page becomes hidden during recovery.
+- Created `src/components/DiscordJournalHandoff.tsx`. Updated `public/sw.js`, `src/app/layout.tsx`, `src/app/page.tsx`, `src/app/api/members/nag-notif/route.ts`, `src/app/api/push/test/route.ts`, `src/lib/cronDispatcher.ts`, `src/lib/discordJournal.ts`, `src/lib/discordLinks.ts`, `src/lib/openDiscordJournal.ts`, `scripts/test-discord-deep-links.mjs`, `scripts/test-discord-journal-handoff.mjs`, and `HANDOFF.md`.
+
+| Review item | Status | Result / next action |
+| --- | --- | --- |
+| Notification routing and fallback fixes | DONE | All 58 unit suites, TypeScript, the build and a local Edge smoke test passed. The Edge smoke test simulated installed mode and checked a trusted tap, exact HTTPS navigation, cold and warm handoff, and invalid target rejection. |
+| Physical Android and iOS checks for #131 | TODO | Use the installed PWA to exercise body and action taps while it is open, backgrounded, and closed. Confirm the native app opens the exact thread or message, then verify “Open in browser” with Discord absent. |
+
+**Immediate next steps**
+
+- Check PR #137’s hosted preview. If the fork deployment check requires authorization, use an authorized test preview for the installed-phone matrix before release.
+
+## November 30 - CodeRabbit review follow-up for PR #137
+
+- Validated the initial 5 and subsequent 2 CodeRabbit review comments against the current code and issue #131 behavior; all 7 code findings are addressed. The base implementation is committed as `ddb3959` (`fix(pwa): harden Discord journal push handoff`); the two newest findings are committed as `cacb338` (`fix(pwa): acknowledge journal push handoffs`).
+- `public/sw.js` now routes notification-body taps on valid journal links through the same `OPEN_DISCORD_JOURNAL` bridge as the `open_journal` action. For a cold start it opens the app entry point with an encoded `action=open-journal` and validated `journal_url`; `src/app/page.tsx` consumes and removes those parameters before handing off.
+- `src/lib/openDiscordJournal.ts` now uses a same-tab canonical HTTPS fallback after the Discord-scheme probe. The previous delayed `window.open` depended on user activation and could be blocked, especially after a service-worker message. If Discord opens, blur/visibility still suppresses the fallback.
+- `src/components/MemberCard.tsx` sets `keepalive: true` on the nag-assist POST so navigating to the journal does not cancel the recording request.
+- `src/lib/pushActions.ts` now requires the journal URL and removes only journal actions when it is empty or invalid; eligible `in_bed` actions remain. Updated all push call sites and covered invalid-URL combinations.
+- Updated `scripts/test-discord-deep-links.mjs` and `scripts/test-discord-journal-handoff.mjs` for body taps, cold starts, no-popup fallback, keepalive, and valid/invalid action URLs.
+- Follow-up review: `public/sw.js` now waits up to 500 ms for an `OPEN_DISCORD_JOURNAL_ACK` over `MessageChannel` before focusing/reusing a page. Missing acknowledgements navigate the client to the validated `action=open-journal` entry point, falling back to `clients.openWindow` if navigation fails. `src/app/page.tsx` acknowledges only after the journal helper accepts the message.
+- Follow-up review: `src/lib/openDiscordJournal.ts` now attempts the Discord app scheme on iOS as well as other platforms, then uses the canonical HTTPS thread after the 1200 ms probe if the page remains visible. Tests cover the simulated notification-click → page bridge → app-scheme → HTTPS fallback path and the unacknowledged-client route. Real iOS device verification is still required.
+- Revalidated the repeated cold-start finding at `public/sw.js`: it is already satisfied. With no window clients, the worker opens an app-origin `action=open-journal` URL carrying the validated journal target; `src/app/page.tsx` consumes it and invokes the existing platform-aware handoff. D9 in `scripts/test-discord-deep-links.mjs` asserts the cold-start URL and journal target, while `scripts/test-discord-journal-handoff.mjs` covers the page bridge and HTTPS fallback. No runtime code change was needed.
+- This follow-up reran `npm run test:unit` (58/58 passed) and `npx tsc --noEmit` (passed). The repository was clean at review baseline `398d573`; only this handoff entry is changed for the repeated comment.
+- Resolved PR #137 merge conflicts by merging parent `dev` at `eb2b75f` into `feat/discord-deeplinks`. Kept the CodeRabbit/journal review handoff alongside the upstream notification timing Phase 1/2 records. In `src/app/api/members/nag-notif/route.ts`, retained upstream URL validation while using `''` rather than `'/'` for a missing journal, so a notification cannot silently open the dashboard. In `src/components/MemberCard.tsx`, kept upstream's valid-journal guard together with the PR's native Discord handoff and nag-assist behavior. Updated `scripts/test-discord-journal-handoff.mjs` J4 to assert the validated URL and safe empty fallback.
+- Merge conflict files resolved: `HANDOFF.md`, `src/app/api/members/nag-notif/route.ts`, and `src/components/MemberCard.tsx`. The merge also retains upstream's notification timing changes and tests documented in the Phase 1/2 handoff entries.
+- Post-merge validation: `npm run test:unit` passed (58/58), `npm run build` passed, and `npx tsc --noEmit` passed. The resolved branch includes parent `dev` at `eb2b75f`; merge commit `3a77435` is pushed, and GitHub reports PR #137 OPEN and MERGEABLE. Hosted check completion remains to be reviewed.
+- Follow-up CodeRabbit finding at `public/sw.js`: after `client.navigate(launchUrl)` succeeds, the worker now awaits `focus()` on the returned client. If navigation returns null or throws, the existing `clients.openWindow(launchUrl)` recovery remains. D16 asserts navigate-then-focus and openWindow recovery.
+- Follow-up CodeRabbit finding at `src/lib/openDiscordJournal.ts`: a bare `blur` is ambiguous, so HTTPS fallback stays pending until the page regains focus; the probe still suppresses fallback when the page became hidden. C8 covers blur → elapsed probe → focus recovery. `MemberCard` still prevents the anchor default only when `openDiscordJournal()` accepts the handoff (E7).
+- The latest follow-up validation passed both Discord-specific suites, all 58 unit suites, `npm run build`, and `npx tsc --noEmit`. Files changed for this follow-up: `public/sw.js`, `src/lib/openDiscordJournal.ts`, `scripts/test-discord-deep-links.mjs`, `scripts/test-discord-journal-handoff.mjs`, and `HANDOFF.md`.
+- Files modified for the original review fixes: `public/sw.js`, `src/app/page.tsx`, `src/lib/openDiscordJournal.ts`, `src/lib/pushActions.ts`, `src/components/MemberCard.tsx`, `src/lib/cronDispatcher.ts`, `src/app/api/members/nag-notif/route.ts`, `src/app/api/push/test/route.ts`, `scripts/test-discord-deep-links.mjs`, `scripts/test-discord-journal-handoff.mjs`, and `HANDOFF.md`.
+
+| Review item / milestone | Status | Result / next action |
+| --- | --- | --- |
+| PR #137 CodeRabbit findings and follow-ups | DONE | Original fixes and the D16/C8 follow-ups are covered by regression tests. Physical iOS verification remains in the manual matrix. |
+| Discord journal deep links (#131) | IN PROGRESS | Verify iOS app-scheme handoff and HTTPS fallback on device; also test a ready app client and a stale `/join` client. |
+| PR #137 merge conflicts | DONE | Merged parent `dev` at `eb2b75f`; resolved three content conflicts. Merge commit `3a77435` is pushed and GitHub reports MERGEABLE. |
+| PR #137 integration | IN PROGRESS | Vercel check requires deployment authorization; resolve that repository integration issue, then complete the iOS journal-handoff device matrix and merge when approved. |
+
+**Immediate next steps:** Authorize the Vercel deployment check for PR #137 and rerun it. On iOS Safari and installed PWA, verify `discord://` opens Discord from both notification taps and cold-start handoffs, and that the canonical HTTPS thread opens when Discord is absent. Verify notification clicks reuse an acknowledging dashboard client and route a non-acknowledging `/join` or stale client through `action=open-journal`; then merge PR #137 into `dev` when approved.
+
+## November 28 - Push journal actions per notification audience
+
+- Fixed push notifications resolving "Nag in Discord" to the app website instead of a journal. The service worker hardcoded one action set onto every notification and fell back to `url: '/'` (the dashboard) whenever a payload carried no journal URL; `src/app/api/push/test/route.ts` sent exactly that `'/'`.
+- Added `src/lib/pushActions.ts`. `pushActionsFor(kind)` is the single source of the action strings and the label now matches who receives the notification: personal wind-down, bedtime, and strike alerts get "Open My Journal", community nags get "Nag in Discord", and wake-up nags and test pushes get "Open My Journal". The test push targets the tester's own journal instead of `'/'`.
+- `public/sw.js` now renders `data.actions` verbatim with no fallback set and stores `data.url || ''` instead of `'/'`. A journal action with no valid URL focuses the app rather than silently opening the dashboard. Removed a stray `console.log(rawUrl)` left over from the journal deep-link work that logged member journal URLs to the device console.
+- Chrome renders at most two notification actions and iOS Safari renders one, so the primary action is always ordered first. Documented in `pushActions.ts`.
+- No automated suite was added at the time, consistent with the deferred-test decision on the journal deep links. That coverage now exists — see the milestone table below. The `test-phase35-pwa-phone-robustness` service-worker assertion was retargeted from "defines open_journal" to "renders actions from the payload and hardcodes no default".
+- Updated `src/lib/pushActions.ts` (new), `src/lib/pushServer.ts`, `src/lib/cronDispatcher.ts`, `src/app/api/members/nag-notif/route.ts`, `src/app/api/push/test/route.ts`, `public/sw.js`, `scripts/test-phase35-pwa-phone-robustness.mjs` and `HANDOFF.md`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Push journal actions per audience | IN PROGRESS | Verify on a device with push enabled: test push, personal bedtime alert, community nag, and a member with an empty journal URL. Then open the PR into `dev`. |
+| Automated regression test | DONE | `scripts/test-discord-deep-links.mjs` covers `parseJournalUrl`, `pushActionsFor` (all six kinds), regex parity across the SW and the eight inline copies, the service worker `push` renderer, and every `notificationclick` branch. Registered in `scripts/run-tests.mjs`. |
+| Stale-notification back-compat | TODO | Notifications already sitting in a device tray carry the legacy `open_journal` id. The click handler still accepts it; confirm on a device that upgraded without clearing its tray. |
+
+## November 28 - Discord journal deep links (issue #131)
+
+- Journal affordances opened a new browser tab at `https://discord.com/channels/...`, which lands on Discord's web login wall on Android and inside the installed PWA. Every tap now hands off to the native app.
+- Added `src/lib/discordLinks.ts` with `parseJournalUrl` as the single source of truth for journal URLs. It accepts `discord.com`, `ptb.` and `canary.` hosts (the existing validation regexes already allow them) and emits a normalized canonical web URL plus the `discord://-/channels/{guild}/{channel}` app URL.
+- Added `src/lib/openDiscordJournal.ts`. All platforms now attempt the `discord://` scheme and, if the page never loses focus within 1200 ms, fall back to the canonical web URL. This avoids relying on scripted HTTPS navigation to trigger an iOS Universal Link.
+- Wired left-click interception into `MemberCard.tsx` (card and Details sheet), `SleepCalendarModal.tsx`, `ModDrawer.tsx` and the `MyScheduleModal.tsx` test link. The anchor keeps `href={canonical}` and `target="_blank"`, so middle-click, copy-link and keyboard activation still produce the web URL. The nag-assist POST still runs before the hand-off.
+- Push notifications now bridge to the page: `public/sw.js` posts `OPEN_DISCORD_JOURNAL` to a live app window instead of calling `openWindow` on the raw Discord URL, and `src/app/page.tsx` routes that message through `openDiscordJournal`. Push payloads still carry `https://`.
+- Known limitation: inside an installed iOS Home Screen web app, a cross-origin tap opens in the in-app browser, which does not always resolve Universal Links. The member still lands on the correct thread, just in the in-app browser rather than the app.
+- Updated `src/lib/discordLinks.ts` (new), `src/lib/openDiscordJournal.ts` (new), `src/components/MemberCard.tsx`, `src/components/SleepCalendarModal.tsx`, `src/components/ModDrawer.tsx`, `src/components/MyScheduleModal.tsx`, `public/sw.js`, `src/app/page.tsx`, `scripts/test-compact-member-cards.mjs`, `scripts/test-discord-deep-links.mjs` (new), `scripts/test-discord-journal-handoff.mjs` (new), `scripts/run-tests.mjs` and `HANDOFF.md`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Discord journal deep links (issue #131) | IN PROGRESS | Verify on a desktop browser, an Android device and iOS Safari, then open the PR into `dev`. |
+| Automated regression test | DONE | `scripts/test-discord-journal-handoff.mjs` covers `openDiscordJournal` platform routing (SSR, iOS, iPadOS, Android, desktop, all probe outcomes), the four journal surfaces, nag-assist ordering, the page message bridge, and push payload plumbing. Registered in `scripts/run-tests.mjs`. |
+| Installed-device verification | TODO | On Android and desktop, confirm the app opens; with Discord absent, confirm the web thread loads with no dead tap. On iOS confirm no "cannot open page" dialog, and on iOS standalone PWA confirm the thread still renders in the in-app browser. |
+
+### Discord deep-link QA coverage (November 28)
+
+Two new suites, both passing and both registered in `scripts/run-tests.mjs`:
+
+- `scripts/test-discord-deep-links.mjs` — suites A/B/D/I: `parseJournalUrl` input matrix (17 criteria), regex parity between `discordLinks.ts`, `public/sw.js` and the eight inline `DISCORD_JOURNAL_REGEX` copies, `pushActionsFor` audience matrix (6 kinds × 10 criteria), the service worker `push` renderer (payload actions verbatim, `[]` when absent, `''` url), and all eight `notificationclick` branches via `runInNewContext`.
+- `scripts/test-discord-journal-handoff.mjs` — suites C/E/F/G/J: `openDiscordJournal` platform routing with stubbed `window`/`document`, the four-surface click wiring plus its `href`/`target`/`rel` fallback contract, nag-assist ordering and rollback, the page message bridge, and push payload plumbing across `push/test`, `nag-notif` and `cronDispatcher`.
+
+The full manual device matrix (iOS Safari, iOS Home-Screen PWA, Android Chrome with and without the app, Android PWA, desktop Chrome/Firefox/Safari, plus each push audience) is in the QA plan and still needs executing on hardware.
+
+**Open findings from QA (not fixed by the test work):**
+
+| ID | Severity | Finding |
+| --- | --- | --- |
+| D-F2 | High | The 1200 ms fallback calls `window.open` from a `setTimeout`, outside the user-activation stack. Chrome tolerates this; Safari may block it, turning the fallback into a dead tap when Discord is absent. Needs device confirmation. |
+| D-F3 | High | `handleJournalClick` fires the nag-assist `fetch` with `void` and no `keepalive`, then immediately `preventDefault()`s and (on iOS) `location.assign`s. Page teardown can abort the POST, so the nag is never recorded and the optimistic count rolls back. |
+| D-F7 | High | Tapping a notification **body** (no action) bypasses the handoff: `openJournalInApp` stays false, so the external branch calls `clients.openWindow(canonical)`. Every audience push carries a Discord `url`, so a body tap on Android hits the web login wall even with the app open. Only the `open_journal` action gets the handoff. |
+| D-F6 | Medium | The cold-start journal action (no live window) still opens the canonical web URL, so the Android login wall remains on that path. |
+| D-F4 | Low | `openDiscordJournal` has no cancellation handle; an unmount during the probe still fires `window.open`. |
+| D-F5 | Info | `parseJournalUrl` normalizes `ptb.`/`canary.` hosts to `discord.com`. Intentional and now asserted, so a future change is caught. |
+| D-F9 | Info | An empty-journal member's `community_nag` push carries `url: ''`, so a body tap focuses the app with no journal target. Fails safe, but worth an explicit device pass. |
+
+## November 30 - Notification timing phase 2
+
+- Manual bedtime nags open an hour before the recipient’s scheduled bedtime. Pushes round the remaining minutes up at send time, show their local bedtime, and stop queuing at bedtime. The details panel offers the Discord journal when no push device is available.
+- Bedtime and wake-up reminders use one five-minute claim per sender, recipient, and sleep cycle. The migration accounts for existing stage claims, and failed-send cleanup is guarded by the claim timestamp. The card uses a shared browser timer and the server’s remaining seconds.
+- Updated `src/app/api/members/nag-notif/route.ts`, `src/components/MemberCard.tsx`, `src/lib/sleepEngine.ts`, and `supabase/schema.sql`. Added `src/lib/discordJournal.ts` and `supabase/migrations/20261206_manual_nag_cooldown.sql`.
+- Extended `scripts/test-nag-notifications.mjs`, `scripts/test-wake-up-nag.mjs`, `scripts/test-dispatch-recovery.mjs`, `scripts/test-nightly-strike-transaction.mjs`, and `scripts/test-dispatcher-ci.mjs`. Updated `PROJECT_SPEC.md`, `BACKEND_TZ_PWA_SPEC.md`, `DESIGN_SYSTEM.md`, and `HANDOFF.md`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Phase 2 manual nags and optional improvements | DONE | Covered by route, database, and browser checks. |
+| Phase 2 integration into dev | IN PROGRESS | Review the feature PR and its build and Supabase dispatcher checks, then merge into `dev`. |
+| Phase 2 deployment | TODO | Apply `20261206_manual_nag_cooldown.sql` to the target Supabase database before deploying the app. Verify a reminder on a subscribed physical device and confirm retries across bedtime respect the shared cooldown. |
+
+## November 30 - Notification timing phase 1
+
+- The card and dispatcher share a 10-minute cutoff. At bedtime, the card shows 10 minutes left. At +5:00 it shows five and at +9:59 it shows one. At +10:00 it shows overdue. Details shows **Strike recorded** once the roster includes the nightly record.
+- Aligned the roster clock to the next 30-second boundary. Current-cycle evaluation, catch-up, the strike write, and reviewed Metastrike cutoff calculations use the shared cutoff.
+- Updated `src/app/page.tsx`, `src/components/MemberCard.tsx`, `src/lib/sleepEngine.ts`, `src/lib/cronDispatcher.ts`, `src/lib/strikes.ts`, `src/lib/metastrikes.ts`, `PROJECT_SPEC.md`, `BACKEND_TZ_PWA_SPEC.md`, `DESIGN_SYSTEM.md`, and `HANDOFF.md`.
+- Extended `scripts/test-compact-member-cards.mjs`, `scripts/test-cron-dispatcher.mjs`, `scripts/test-strikes-system.mjs`, and `scripts/test-metastrike-overflow-fix.mjs`. Coverage includes repeated dispatch, cross-midnight catch-up, a check-in at +9:59, and an approved Metastrike.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Phase 1 grace countdown and strike deadline | DONE | Review the feature PR against `dev`. |
+| Phase 1 integration | DONE | [PR #138](https://github.com/KrishJdev/Z-Catchers/pull/138) merged into `dev` at `2ff42d5`. |
+
+## November 30 - Owner Metastrike requests
+
+- The Owner can submit through the existing member flow when Metastrike intake is open. Moderators see those requests in **Mod Panel → Metastrikes** and can approve or decline them. The Owner continues reviewing Moderator requests, and self-review is blocked.
+- The decision function locks the Owner row before the Moderator row when a Moderator reviews an Owner request. It then checks live roles and uses the existing quota, nightly strike, and audit transaction.
+- Added `supabase/migrations/20261205_owner_metastrike_review.sql` and mirrored it in `supabase/schema.sql`. Updated `src/app/page.tsx` and `src/components/MetastrikeModal.tsx`.
+- Extended `scripts/test-reviewed-metastrikes.mjs` and `scripts/test-dispatcher-ci.mjs`. Updated `PROJECT_SPEC.md`, `BACKEND_TZ_PWA_SPEC.md`, `PUNISHMENTS_FIX_PLAN.md`, `PUNISHMENTS_IMPLEMENTATION_PLAN.md`, `PUNISHMENTS_RELEASE_CHECKLIST.md`, and `HANDOFF.md`.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Owner submission and independent review | DONE | Local regressions cover the queue, permission failures, pass charging, and decision retry. |
+| Integration into dev | IN PROGRESS | Review the build and disposable Supabase checks and merge [PR #135](https://github.com/KrishJdev/Z-Catchers/pull/135). |
+| Production release | TODO | Apply `20261205_owner_metastrike_review.sql` after `20261204_punishment_deadlines.sql` in the separate release. Verify Owner submission in My Sleep and a Moderator decision in the Metastrikes queue. |
+
+## November 26 - UI/UX Phase 3 moderator drawer
+
+- Added compact searchable roster rows and a dedicated member detail screen inside the phone sheet. Returning restores the search, list scroll, and focus. The roster and member detail share the dialog at 1280 px and wider.
+- Grouped the existing schedule, journal, dated strike, pass, and account operations into three member sections. Kept the permission checks, added contextual confirmation for destructive actions, and close open editors when the target or permission is lost.
+- Added a current-versus-requested comparison of the affected nights. It includes bedtime, wake time, local timezones, and the effective date. Kept the four views in the header and matched the Punishment and Metastrike queue layouts.
+- Updated `src/components/ModDrawer.tsx`, `ModeratorStrikeReview.tsx`, `RosterRoleAction.tsx`, `ModeratorPunishmentQueue.tsx`, and `ModeratorMetastrikeQueue.tsx`. Added `src/components/ModeratorScheduleComparison.tsx` and `ModeratorQueueState.tsx`. Extended `scripts/test-moderation-drawer.mjs` and `test-ui-normalization-and-button-wrapping.mjs`, and updated `DESIGN_SYSTEM.md` and `HANDOFF.md`.
+- Chromium passed at 360, 390, 430, 768, 1024, and 1440 px. Fixtures covered Member, Moderator, and Owner access, self and staff targets, roster focus and scroll restoration, schedule save, dated strike correction, role changes with an editor open, custom approval, queue read retries, Advanced, and Escape. The 390 px drawer displayed at least three member rows at once. [Browser run](https://github.com/KrishJdev/Z-Catchers/actions/runs/45826914773/job/139933321033) · [390 px and 1440 px screenshots](https://github.com/KrishJdev/Z-Catchers/actions/runs/45826914773/artifacts/15120796937)
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Phase 3 moderator drawer implementation and browser verification | DONE | Review [PR #126](https://github.com/KrishJdev/Z-Catchers/pull/126). |
+| Installed iOS and Android PWA checks | TODO | Verify the native keyboard, safe areas, resume, and sheet close behavior on installed devices before release. |
+| Phase 4 Profiles and My Sleep | TODO | After Phase 3 merges, branch `codex/ui-4-profiles-my-sleep` from current `dev`. Follow the Phase 4 plan for the identity header, Calendar and Schedule tabs, and My Sleep entry points. Start with `src/components/SleepCalendarModal.tsx`, `MyScheduleModal.tsx`, `StrikeHistory.tsx`, and `PunishmentList.tsx`. |
+
+## November 26 - UI/UX Phase 2 member cards
+
+- Consolidated the avatar and display name into one profile target. Each card shows the converted bedtime, status, star, labeled Details button, and state-specific journal action. The shared check-in panel carries the primary sleep actions across phone and desktop sizes.
+- Moved role, streak, member-local schedule, pending changes, accountability information, and secondary controls into Details. The signed-in viewer's own Details opens their private Punishments tab when the open count is available. Details restores focus after dismissing the sheet by keyboard, backdrop, or close button.
+- Updated `src/components/MemberCard.tsx`, `DESIGN_SYSTEM.md`, and `HANDOFF.md`. Updated `scripts/test-compact-member-cards.mjs`, `scripts/test-member-profile-and-overflow-fix.mjs`, `scripts/test-punishment-screens.mjs`, `scripts/test-state-sync-audit.mjs`, `scripts/test-ui-normalization-and-button-wrapping.mjs`, `scripts/test-wake-up-and-overflow.mjs`, and `scripts/test-wind-down-awake-fix.mjs`.
+- Local TypeScript and focused tests passed. The full local run passed 54 of 56 suites. The strike-history and Owner/role HTTP fixtures returned 503. Hosted TypeScript, the production build, and all 56 unit suites passed on the final code. [Hosted checks](https://github.com/KrishJdev/Z-Catchers/actions/runs/45821428341/job/139914385187)
+- Seeded Chromium verified layout at 360, 390, 430, 768, 1024, 1440, and 1600 px. It exercised long names, grace periods, a cross-timezone midnight bedtime, journal destinations and assist retries, stars, profile navigation, Details focus, Sleep Shield, private punishments, and roster read failures. The example overdue card went from 148 to 110 px at 390 px and from 212 to 110 px at 1440 px. [Browser check](https://github.com/KrishJdev/Z-Catchers/actions/runs/45822195353/job/139917029268) · [Screenshots](https://github.com/KrishJdev/Z-Catchers/actions/runs/45822195353/artifacts/15118352791)
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Phase 2 member card implementation and regression checks | DONE | Review the member-card feature branch against `dev`. |
+| UI/UX Phases 1–2 production release | TODO | After Phase 2 merges, check the installed iOS and Android PWAs and promote both phases together. |
+| Phase 3 moderator drawer | DONE | Implemented and verified in [PR #126](https://github.com/KrishJdev/Z-Catchers/pull/126). |
+
+## November 26 - UI/UX Phase 1 roster dashboard and navigation
+
+- Implemented the compact fox summary, All / Starred filter, and simpler counts for Overdue, Winding Down, Awake, and Sleeping. The summary uses the current filter. Filter and disclosure choices persist for the browser session. Saving the disclosure directly on click fixes a lost preference on immediate reload that the hosted preview reproduced.
+- The same quick check-in component appears beside the roster heading on desktops and above the mobile navigation in a shared footer. The roster reserves the footer's measured height, including the safe area. The panel preserves wake-time drafts when resizing.
+- Updated `src/app/page.tsx`, `src/app/globals.css`, `src/components/BottomNav.tsx`, `src/components/Header.tsx`, `src/components/PinnedSelfActionBar.tsx`, and `src/components/StatusBucket.tsx`.
+- Extended `scripts/test-phase2-mobile-touch-ux.mjs`, `scripts/test-phase35-pwa-phone-robustness.mjs`, `scripts/test-pinned-self-action-bar.mjs`, and `scripts/test-smart-status-bucket-folding.mjs`. Updated `DESIGN_SYSTEM.md` and `HANDOFF.md` and added `UI_UX_IMPLEMENTATION_PLAN.md`.
+- Local type checking and targeted roster/PWA tests passed. On both the baseline and feature branch, 54 of 56 suites passed locally. The private strike-history and Owner/role HTTP fixtures returned 503 where they expected 403. Hosted TypeScript, production build and all 56 unit suites passed after the disclosure fix. In the hosted Chromium comparison, the first overdue card moved about 120 px higher at 390 px. The fixture exercised 360, 390, 430, 768, 1024, and 1440 px, including scroll clearance, reload persistence, manual wake retry across the breakpoint, and undo. [390 px and 1440 px screenshots](https://github.com/KrishJdev/Z-Catchers/actions/runs/45813793086/artifacts/15113024901)
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Phase 1 roster dashboard and navigation implementation | DONE | [PR #124](https://github.com/KrishJdev/Z-Catchers/pull/124) merged into `dev` at `42d2adc`. |
+| Phase 1 hosted build, unit tests, and responsive preview | DONE | Review PR checks and the before-and-after screenshots. |
+| Installed PWA verification | TODO | Verify safe areas, resume, keyboard, and sheet close behavior on iOS and Android before the combined release. |
+| Phase 2 member cards | DONE | See the Phase 2 implementation and verification above. |
+
+## December 10 — Privilege hardening integration status
+
+- Verified [PRs #144–#148](https://github.com/KrishJdev/Z-Catchers/compare/9795e26...82a411c) are merged into `dev`. Phase 4 is the last implementation phase in the plan. [PR #148](https://github.com/KrishJdev/Z-Catchers/pull/148) merged at `82a411c`.
+- GitHub showed `main` at `9795e26` and no open PR targeting `main`. The live migration ledger and installed-device signoff still require operator verification.
+- Updated `HANDOFF.md` locally with the integration and release status.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Privilege hardening Phases 0–4 implementation | DONE | Integrated into `dev` through PR #148. |
+| Production rollout and Phase 4 signoff | TODO | Use the separate `dev` → `main` release and the [privilege rollout checklist](PUNISHMENTS_RELEASE_CHECKLIST.md#verify-privilege-hardening-phase-4) for migration order and live verification. |
+
+## December 9 — Privilege hardening Phase 2 continuation
+
+- [PR #145](https://github.com/KrishJdev/Z-Catchers/pull/145) passed hosted CI and merged into dev. Phase 2 [PR #146](https://github.com/KrishJdev/Z-Catchers/pull/146) is ready for review into `dev` at `21e3011`. Its handoff records the passing local TypeScript, build, 59 unit suites, and Edge fixture checks. GitHub build, unit tests, Vercel and [Supabase dispatcher integration](https://github.com/KrishJdev/Z-Catchers/actions/runs/48261896403) also passed.
+
+| Milestone | Status | Next action |
+| --- | --- | --- |
+| Privilege hardening Phase 1 integration | DONE | Merged at 76ec022. |
+| Privilege hardening Phase 2 implementation | DONE | Review PR #146 before merging it into `dev`. |
 
 ## December 8 — Documentation commits and branch reconciliation
 
@@ -3652,5 +4157,5 @@ d:\Projects\Z Catchers\
 
 ## 7. Immediate Next Steps (For the Next Agent / Session)
 
-1. Start Phase 0 of the [privilege hardening plan](PRIVILEGE_HARDENING_PLAN.md#phase-0--isolate-environments) from the latest `origin/dev`. Verify isolation with synthetic accounts before work on schedule promotion and the staff permission matrix.
+1. Prepare the separate `dev` → `main` privilege hardening release. Match the production deployment to its Supabase project and check the migration ledger, restore point, and aggregate baselines. Use the [Phase 4 production checklist](PUNISHMENTS_RELEASE_CHECKLIST.md#verify-privilege-hardening-phase-4) for migration order, staff access, the Owner task, and dispatcher and ledger checks.
 2. Continue any outstanding installed-device checks in the [moderation rollout checklist](MODERATION_ROLLOUT_CHECKLIST.md) and the [Punishments release checklist](PUNISHMENTS_RELEASE_CHECKLIST.md).

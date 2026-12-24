@@ -38,6 +38,13 @@ await db.exec(readFileSync('supabase/migrations/20261130_private_strike_history.
 const followupMigration = readFileSync('supabase/migrations/20261203_staff_strikes_and_profile_history.sql', 'utf8');
 assert.ok(schema.includes(followupMigration));
 await db.exec(followupMigration);
+const scheduleMigration = readFileSync('supabase/migrations/20261208_privilege_schedule_safety.sql', 'utf8');
+assert.ok(schema.includes(scheduleMigration));
+await db.exec(scheduleMigration);
+await db.exec(readFileSync('supabase/migrations/20261210_privilege_sessions_and_activation.sql', 'utf8'));
+await db.exec(readFileSync('supabase/migrations/20261211_privilege_privacy_and_admission.sql', 'utf8'));
+await db.exec(readFileSync('supabase/migrations/20261212_privilege_database_grants_and_roster_audit.sql', 'utf8'));
+await db.exec(readFileSync('supabase/migrations/20261213_privilege_staff_correction_audit.sql', 'utf8'));
 assert.equal((await db.query("SELECT actor FROM public.strike_moderator_corrections WHERE reason = 'Historical correction'")).rows[0].actor,
   'master_mod');
 assert.equal((await db.query("SELECT to_regprocedure('public.reserve_moderator_passcode_attempt(text,timestamptz)') AS fn")).rows[0].fn, null);
@@ -52,7 +59,7 @@ process.env.MOD_DISCORD_IDS = member.discord_id;
 const { supabaseAdmin } = await import('../src/lib/db.ts');
 const { activeStrikeLog } = await import('../src/lib/strikes.ts');
 const { getScheduleCooldownEffectiveAt, Settings } = await import('../src/lib/sleepEngine.ts');
-const { createSessionToken } = await import('../src/lib/auth.ts');
+const { createDatabaseSession } = await import('./fixtures/member-session.mjs');
 const { pendingScheduleSnapshot } = await import('../src/lib/pendingSchedule.ts');
 const { GET: authMe } = await import('../src/app/api/auth/me/route.ts');
 const { GET: modRead, POST: modRoute } = await import('../src/app/api/mod/route.ts');
@@ -71,14 +78,25 @@ const parameters = {
   moderate_dated_strike: ['p_actor_id', 'p_actor_discord_id', 'p_member_id', 'p_action', 'p_cycle', 'p_source',
     'p_reason', 'p_request_id'],
   get_member_punishments: ['p_member_id', 'p_discord_id', 'p_details'],
-  set_moderator: ['p_actor_id', 'p_actor_discord_id', 'p_target_id', 'p_expected_role', 'p_new_role'],
+  read_member_session: ['p_token_digest', 'p_idle_seconds', 'p_touch'],
+  set_moderator_with_session: ['p_actor_id', 'p_actor_discord_id', 'p_session_digest', 'p_recent_seconds',
+    'p_target_id', 'p_expected_role', 'p_new_role', 'p_expected_discord_id', 'p_expected_access_version'],
+  delete_member_with_session: ['p_actor_id', 'p_actor_discord_id', 'p_session_digest', 'p_recent_seconds', 'p_target_id', 'p_reason'],
+  set_member_active: ['p_actor_id', 'p_actor_discord_id', 'p_session_digest', 'p_recent_seconds', 'p_target_id',
+    'p_expected_active', 'p_expected_access_version', 'p_active'],
   moderate_roster_member: ['p_actor_id', 'p_actor_discord_id', 'p_target_id', 'p_action',
     'p_updates', 'p_expected_updated_at', 'p_expected_pending'],
   moderate_sleep: ['p_actor_id', 'p_actor_discord_id', 'p_target_id', 'p_action', 'p_cycle',
     'p_now', 'p_expected_updated_at', 'p_entry', 'p_guarded', 'p_expected_in_bed_at', 'p_expected_sleep_updated_at'],
   cancel_own_sleep_check_in: ['p_member_id', 'p_discord_id', 'p_cycle', 'p_clear_pending', 'p_expected_updated_at'],
+  cancel_own_pending_schedule: ['p_member_id', 'p_discord_id', 'p_expected_pending', 'p_cycle', 'p_expected_updated_at'],
+  moderate_cancel_pending_check_in: ['p_actor_id', 'p_actor_discord_id', 'p_target_id', 'p_cycle',
+    'p_now', 'p_expected_updated_at', 'p_expected_pending', 'p_reason'],
+  queue_own_schedule: ['p_member_id', 'p_discord_id', 'p_expected_updated_at', 'p_updates',
+    'p_expected_revision', 'p_expected_pending', 'p_reviewed_due'],
+  read_member_strike_projection: ['p_member_id', 'p_now'],
   refresh_member_strike_projection: ['p_member_id', 'p_now'],
-  moderate_strike_counts: ['p_actor_id', 'p_actor_discord_id', 'p_member_id', 'p_strikes', 'p_passes', 'p_relative'],
+  moderate_strike_counts: ['p_actor_id', 'p_actor_discord_id', 'p_member_id', 'p_strikes', 'p_passes', 'p_relative', 'p_reason'],
   moderate_nightly_strike: ['p_actor_id', 'p_actor_discord_id', 'p_member_id', 'p_cycle', 'p_month',
     'p_previous_type', 'p_type', 'p_reason', 'p_now', 'p_month_start', 'p_strike_cutoff', 'p_replacement_until',
     'p_schedule_revision'],
@@ -128,7 +146,8 @@ supabaseAdmin.from = table => {
 };
 supabaseAdmin.rpc = async (name, body) => {
   assert.ok(parameters[name], name);
-  if (beforeRpc) {
+  if (name === 'read_member_session' && readFailure) return { data: null, error: { code: '57014' } };
+  if (beforeRpc && name !== 'read_member_session') {
     const prepare = beforeRpc;
     beforeRpc = undefined;
     await prepare();
@@ -144,12 +163,10 @@ supabaseAdmin.rpc = async (name, body) => {
   }
 };
 
-const session = (row, discordId = row.discord_id) => createSessionToken({
-  memberId: row.id, discordId, isModerator: true, // Simulate a stale compatibility claim.
-});
-const ownerSession = session(owner);
-const modSession = session(mod);
-const memberSession = session(member);
+const session = (row, discordId = row.discord_id) => createDatabaseSession(db, row.id, discordId);
+const ownerSession = await session(owner);
+let modSession = await session(mod);
+let memberSession = await session(member);
 const origin = 'http://localhost:3000';
 const request = (token, body, headers = {}) => new Request(origin + '/api/mod', {
   method: body === undefined ? 'GET' : 'POST',
@@ -169,7 +186,7 @@ try {
   const edit = { action: 'edit_member', member_id: member.id, discord_username: 'Edited' };
   const retired = process.env.MOD_SECRET_PASSCODE;
   await expect(modRoute, 401, null, { ...edit, mod_passcode: retired }, { 'x-mod-passcode': retired });
-  await expect(modRoute, 401, session(mod, member.discord_id), edit);
+  await expect(modRoute, 401, await session(mod, member.discord_id), edit);
   await expect(modRoute, 403, memberSession, edit);
   await expect(modRoute, 403, modSession, edit, { Origin: 'https://other.example' });
   await expect(modRoute, 403, modSession, edit, { Host: '[abc]' });
@@ -179,9 +196,9 @@ try {
   await expect(modRoute, 400, ownerSession, { ...edit, is_moderator: true });
   await expect(modRoute, 403, modSession, { ...edit, member_id: peer.id });
   await expect(modRoute, 403, modSession, { ...edit, member_id: mod.id });
-  await expect(modRoute, 403, ownerSession, { ...edit, member_id: owner.id });
+  await expect(modRoute, 200, ownerSession, { ...edit, member_id: owner.id, discord_username: 'Owner' });
   await expect(modRoute, 403, modSession, { action: 'toggle_active', member_id: member.id, is_active: false });
-  await expect(modRoute, 403, ownerSession, { action: 'delete_member', member_id: owner.id });
+  await expect(modRoute, 403, ownerSession, { action: 'delete_member', member_id: owner.id, reason: 'Protected account fixture' });
   await expect(webhook, 401, null, undefined, { 'x-mod-passcode': retired });
   await expect(webhook, 403, modSession);
   await expect(webhookPost, 403, modSession, { action: 'test' });
@@ -201,11 +218,31 @@ try {
   const editSelf = (row, bedtime) => ({ member_id: row.id, bedtime_local: bedtime, mod_passcode: retired });
   for (const row of [member, mod, owner]) {
     const start = DateTime.utc();
-    const result = await expect(updateSchedule, 200, session(row), editSelf(row, '22:45'));
+    const result = await expect(updateSchedule, 200, await session(row), editSelf(row, '22:45'));
     assert.equal(result.cooldown_applied, true);
     assert.ok(DateTime.fromISO(result.pending_effective_at) >= start.plus({ hours: 48 }));
     assert.equal((await getMember(row.id)).bedtime_local, '23:00');
   }
+  const ownerPending = JSON.parse(JSON.stringify(await getMember(owner.id)));
+  const ownerApproval = { action: 'approve_cooldown', member_id: owner.id, expected_pending: pendingScheduleSnapshot(ownerPending) };
+  await expect(modRoute, 403, modSession, ownerApproval);
+  await expect(modRoute, 403, modSession, { ...ownerApproval, member_id: mod.id });
+  assert.equal((await expect(modRoute, 200, ownerSession, ownerApproval)).member.bedtime_local, '22:45');
+  const ownerSchedule = JSON.parse(JSON.stringify(await getMember(owner.id)));
+  assert.equal((await expect(modRoute, 200, ownerSession, {
+    action: 'edit_schedule', member_id: owner.id, expected_updated_at: ownerSchedule.updated_at, bedtime_local: '22:55',
+  })).member.bedtime_local, '22:55');
+  await expect(inBed, 403, modSession, { memberId: mod.id, action: 'cancel', staff_action: true });
+  await expect(inBed, 403, modSession, { memberId: owner.id, action: 'cancel', staff_action: true });
+  const ownerBeforeSleep = JSON.parse(JSON.stringify(await getMember(owner.id)));
+  await expect(inBed, 409, ownerSession, { memberId: owner.id, action: 'cancel', staff_action: true, expected_updated_at: ownerSchedule.updated_at });
+  await expect(inBed, 200, ownerSession, {
+    memberId: owner.id, action: 'cancel', staff_action: true, expected_updated_at: ownerBeforeSleep.updated_at,
+    reason: 'Corrected my check-in',
+  });
+  assert.equal((await db.query(`SELECT count(*)::integer AS count FROM public.moderation_actions
+    WHERE actor_id = $1 AND target_id = $1 AND action IN ('approve_cooldown', 'edit_schedule', 'cancel_checkin')`,
+  [owner.id])).rows[0].count, 3);
   await expect(updateSchedule, 403, modSession, editSelf(member, '22:10'));
   await expect(updateSchedule, 401, null, editSelf(member, '22:10'));
   await expect(modRoute, 400, modSession, { ...edit, bedtime_local: '22:10' });
@@ -225,6 +262,7 @@ try {
   assert.equal(applied.bedtime_local, '22:20');
   assert.equal(applied.pending_effective_at, null);
   await db.query("UPDATE public.members SET role = 'member' WHERE id = $1", [member.id]);
+  memberSession = await session(member);
 
   const legacyWeekly = { ...applied.weekly_schedule,
     tue: { bedtime: '21:45', wake_time: '08:00' },
@@ -249,9 +287,14 @@ try {
   await expect(modRoute, 200, modSession, { ...scheduleEdit, expected_updated_at });
   await expect(modRoute, 409, modSession, { ...scheduleEdit, expected_updated_at, bedtime_local: '21:20' });
   assert.equal((await getMember(member.id)).bedtime_local, '22:10');
-  await expect(modRoute, 200, ownerSession, { action: 'toggle_active', member_id: peer.id, is_active: false });
-  await expect(modRoute, 401, session(peer), edit);
-  await expect(modRoute, 200, ownerSession, { action: 'toggle_active', member_id: peer.id, is_active: true });
+  const changePeerAccess = async active => {
+    const current = await getMember(peer.id);
+    return expect(modRoute, 200, ownerSession, { action: 'set_member_active', member_id: peer.id,
+      is_active: active, expected_active: current.is_active, expected_access_version: current.access_version });
+  };
+  await changePeerAccess(false);
+  await expect(modRoute, 401, await session(peer), edit);
+  await changePeerAccess(true);
 
   for (const [handler, body] of [
     [cancelPending, { member_id: peer.id }],
@@ -265,31 +308,45 @@ try {
   await expect(cancelPending, 200, ownerSession, { member_id: peer.id, action: 'schedule' });
   const sleepTestNow = DateTime.fromISO('2026-11-24T23:40Z').toMillis();
   Settings.now = () => sleepTestNow;
-  const checkIn = await expect(inBed, 200, modSession, { memberId: member.id, action: 'check_in' });
+  const staffSleep = async (handler, body, status = 200) => expect(handler, status, modSession, {
+    memberId: member.id, expected_updated_at: (await getMember(member.id)).updated_at.toISOString(),
+    reason: 'Checked the sleep record', ...body,
+  });
+  await staffSleep(inBed, { action: 'check_in', reason: '   ' }, 400);
+  const checkIn = await staffSleep(inBed, { action: 'check_in' });
   assert.equal(checkIn.is_in_bed, true);
   const { rows: [sleep] } = await db.query('SELECT * FROM public.sleep_logs WHERE member_id = $1', [member.id]);
-  const wake = await expect(wakeUp, 200, modSession, { memberId: member.id, expectedInBedAt: sleep.in_bed_at.toISOString() });
+  for (const [handler, body] of [
+    [inBed, { memberId: member.id, action: 'cancel' }],
+    [wakeUp, { memberId: member.id, mode: 'button' }],
+    [cancelPending, { member_id: member.id, action: 'in_bed' }],
+  ]) {
+    await expect(handler, 409, modSession, body);
+    await expect(handler, 409, modSession, { ...body, expected_updated_at: '2026-11-01T00:00:00.000Z' });
+  }
+  assert.equal((await getMember(member.id)).last_notified_stage, 'IN_BED_EARLY');
+  const wake = await staffSleep(wakeUp, { expectedInBedAt: sleep.in_bed_at.toISOString() });
   assert.equal(wake.isDurable, true);
-  const staffCancelled = await expect(inBed, 200, modSession, { memberId: member.id, action: 'cancel' });
+  const staffCancelled = await staffSleep(inBed, { action: 'cancel' });
   assert.equal(staffCancelled.local_date, wake.sleep_log.cycle_date, JSON.stringify({
     checkIn: checkIn.local_date, wake: wake.sleep_log.cycle_date, cancelled: staffCancelled.local_date,
   }));
   assert.equal((await db.query('SELECT count(*)::int AS count FROM public.sleep_logs WHERE member_id = $1', [member.id])).rows[0].count, 0);
   // A receipt and history change without a members.updated_at change must still reject the stale entry.
-  await expect(inBed, 200, modSession, { memberId: member.id, action: 'check_in' });
+  await staffSleep(inBed, { action: 'check_in' });
   beforeRpc = async () => {
     await db.query('DELETE FROM public.notification_logs WHERE member_id = $1', [member.id]);
     await db.query('DELETE FROM public.sleep_logs WHERE member_id = $1', [member.id]);
   };
-  await expect(wakeUp, 409, modSession, { memberId: member.id });
+  await staffSleep(wakeUp, {}, 409);
   assert.equal((await db.query('SELECT count(*)::int AS count FROM public.sleep_logs WHERE member_id = $1', [member.id])).rows[0].count, 0);
 
-  const unguarded = await expect(wakeUp, 200, modSession, { memberId: member.id });
+  const unguarded = await staffSleep(wakeUp, {});
   assert.equal(unguarded.sleep_log.in_bed_at, null);
   await expect(inBed, 200, memberSession, { memberId: member.id, action: 'cancel' });
 
   const queued = await expect(updateSchedule, 200, memberSession, editSelf(member, '22:35'));
-  await expect(inBed, 200, modSession, { memberId: member.id, action: 'check_in' });
+  await staffSleep(inBed, { action: 'check_in' });
   // A failure in the final member update rolls back both receipt and history deletes.
   await db.exec(`ALTER TABLE public.members ADD CONSTRAINT test_cancel_rollback
     CHECK (id <> '${member.id}' OR last_notified_stage IS NOT NULL) NOT VALID`);
@@ -303,8 +360,15 @@ try {
 
   await expect(inBed, 200, memberSession, { memberId: member.id, action: 'cancel' });
   assert.equal((await getMember(member.id)).pending_bedtime_local, queued.member.pending_bedtime_local);
-  await expect(inBed, 200, modSession, { memberId: member.id, action: 'check_in' });
-  const cancelledSleep = await expect(cancelPending, 200, memberSession, { member_id: member.id, action: 'in_bed' });
+  await staffSleep(inBed, { action: 'check_in' });
+  const stalePending = { ...pendingScheduleSnapshot(queued.member), pending_bedtime_local: '00:55' };
+  await expect(cancelPending, 409, memberSession, {
+    member_id: member.id, action: 'in_bed', expected_pending: stalePending,
+  });
+  assert.equal(await countCycleRows('sleep_logs'), 1);
+  const cancelledSleep = await expect(cancelPending, 200, memberSession, {
+    member_id: member.id, action: 'in_bed', expected_pending: pendingScheduleSnapshot(queued.member),
+  });
   assert.equal(cancelledSleep.member.pending_effective_at, null);
   assert.equal(cancelledSleep.is_in_bed, false);
   assert.equal(await countCycleRows('sleep_logs'), 0);
@@ -312,7 +376,8 @@ try {
 
   const pass = await expect(metastrike, 200, modSession, { member_id: member.id, reason: 'Verified absence' });
   assert.equal(pass.log.record_type, 'metastrike');
-  const clear = { action: 'clear_strike_log', member_id: member.id, sleep_cycle_date: pass.sleep_cycle_date };
+  const clear = { action: 'clear_strike_log', member_id: member.id, sleep_cycle_date: pass.sleep_cycle_date,
+    reason: 'Verified the pass reversal' };
   await expect(modRoute, 403, modSession, clear);
   await expect(modRoute, 200, ownerSession, clear);
   assert.equal((await db.query("SELECT count(*)::int AS count FROM public.nightly_strike_logs WHERE target_member_id = $1",
@@ -506,7 +571,7 @@ try {
     const staffRemove = change('2026-11-05', {
       member_id: target.id, action: 'remove_strike', source_id: staffAdd.correction_id,
     });
-    if (target.role === 'moderator') await expect(modRoute, 403, session(target), staffRemove);
+    if (target.role === 'moderator') await expect(modRoute, 403, await session(target), staffRemove);
     const staffRemoved = await expect(modRoute, 200, token, staffRemove);
     assert.equal(staffRemoved.strikes_used, 0);
     assert.equal(staffRemoved.open_count, 0);
@@ -521,6 +586,7 @@ try {
   beforeRpc = () => db.query("UPDATE public.members SET role = 'member' WHERE id = $1", [mod.id]);
   await expect(modRoute, 403, modSession, first);
   await db.query("UPDATE public.members SET role = 'moderator' WHERE id = $1", [mod.id]);
+  modSession = await session(mod);
   await db.exec('UPDATE public.punishment_rollout SET screens_visible = false');
   const addedWhileHidden = await expect(modRoute, 200, modSession, first);
   assert.equal(addedWhileHidden.open_count, null);
@@ -537,7 +603,7 @@ try {
   await expect(modRoute, 409, ownerSession, { action: 'adjust_strikes', member_id: member.id, strike_delta: -1 });
   await expect(modRoute, 409, ownerSession, { ...clear, sleep_cycle_date: '2026-11-04' });
   assert.equal((await expect(modRoute, 200, ownerSession, {
-    action: 'adjust_passes', member_id: member.id, metastrike_delta: 1,
+    action: 'adjust_passes', member_id: member.id, metastrike_delta: 1, reason: 'Reviewed the pass balance',
   })).metastrikes_used, 1);
 
   const { rows: [task] } = await db.query('SELECT id, status FROM public.punishments WHERE member_id = $1', [member.id]);
@@ -575,24 +641,29 @@ try {
 
   beforeRpc = () => db.query("UPDATE public.members SET role = 'member' WHERE id = $1", [mod.id]);
   await expect(modRoute, 403, modSession, edit);
-  await expect(modRoute, 403, modSession, edit);
-  assert.equal((await expect(authMe, 200, modSession)).member.is_moderator, false);
+  await expect(modRoute, 401, modSession, edit);
+  assert.equal((await expect(authMe, 200, modSession)).authenticated, false);
 
-  const candidateSession = createSessionToken({
-    memberId: candidate.id, discordId: candidate.discord_id, isModerator: false,
-  });
-  const promote = { action: 'set_moderator', member_id: candidate.id, expected_role: 'member', new_role: 'moderator' };
+  const candidateSession = await session(candidate);
+  const reviewedAccess = async () => (await db.query(
+    'SELECT discord_id AS expected_discord_id, access_version AS expected_access_version FROM public.members WHERE id = $1',
+    [candidate.id],
+  )).rows[0];
+  const promote = { action: 'set_moderator', member_id: candidate.id, expected_role: 'member', new_role: 'moderator',
+    ...await reviewedAccess() };
   const revoke = { ...promote, expected_role: 'moderator', new_role: 'member' };
   const pending = (await expect(updateSchedule, 200, memberSession, editSelf(member, '22:15'))).member;
   const approve = { ...approval, expected_pending: pendingScheduleSnapshot(pending) };
   await expect(modRoute, 403, candidateSession, approve);
   assert.equal((await expect(modRoute, 200, ownerSession, promote)).role, 'moderator');
   await expect(modRoute, 409, ownerSession, promote);
-  assert.equal((await expect(authMe, 200, candidateSession)).member.role, 'moderator');
-  assert.equal((await expect(modRoute, 200, candidateSession, approve)).member.bedtime_local, '22:15');
-  assert.equal((await expect(modRoute, 200, ownerSession, revoke)).role, 'member');
-  await expect(modRoute, 403, candidateSession, approve);
-  assert.equal((await expect(authMe, 200, candidateSession)).member.is_moderator, false);
+  assert.equal((await expect(authMe, 200, candidateSession)).authenticated, false);
+  const promotedSession = await session(candidate);
+  assert.equal((await expect(authMe, 200, promotedSession)).member.role, 'moderator');
+  assert.equal((await expect(modRoute, 200, promotedSession, approve)).member.bedtime_local, '22:15');
+  assert.equal((await expect(modRoute, 200, ownerSession, { ...revoke, ...await reviewedAccess() })).role, 'member');
+  await expect(modRoute, 401, promotedSession, approve);
+  assert.equal((await expect(authMe, 200, candidateSession)).authenticated, false);
 
   const { rows: audit } = await db.query('SELECT actor_id, target_id, action FROM public.moderation_actions ORDER BY id');
   assert.deepEqual(audit.filter(row => row.target_id === member.id), [
@@ -606,8 +677,64 @@ try {
     { actor_id: mod.id, target_id: member.id, action: 'log_wake' },
     { actor_id: mod.id, target_id: member.id, action: 'check_in' },
     { actor_id: mod.id, target_id: member.id, action: 'check_in' },
+    { actor_id: owner.id, target_id: member.id, action: 'clear_metastrike' },
+    { actor_id: owner.id, target_id: member.id, action: 'adjust_passes' },
     { actor_id: candidate.id, target_id: member.id, action: 'approve_cooldown' },
   ]);
+  const sleepAudit = (await db.query(`SELECT actor_discord_id, reason, details FROM public.moderation_actions
+    WHERE target_id = $1 AND action = 'check_in' ORDER BY id LIMIT 1`, [member.id])).rows[0];
+  assert.equal(sleepAudit.actor_discord_id, mod.discord_id);
+  assert.equal(sleepAudit.reason, 'Checked the sleep record');
+  assert.equal(sleepAudit.details.before.checked_in_at, null);
+  assert.ok(sleepAudit.details.after.checked_in_at);
+  const due = JSON.parse(JSON.stringify((await db.query(`UPDATE public.members
+    SET pending_bedtime_local = '01:20', pending_timezone = 'Asia/Kolkata',
+        pending_effective_at = clock_timestamp() - interval '1 minute'
+    WHERE id = $1 RETURNING *`, [member.id])).rows[0]));
+  const dueSnapshot = pendingScheduleSnapshot(due);
+  const promoteDue = async (revision, expected) => (await db.query(
+    'SELECT public.promote_due_schedule($1,$2,$3,clock_timestamp()) AS result', [member.id, revision, expected],
+  )).rows[0].result;
+  await db.query("UPDATE public.members SET pending_bedtime_local = '01:30' WHERE id = $1", [member.id]);
+  assert.equal(await promoteDue(due.strike_schedule_revision, dueSnapshot), null);
+  const replacement = JSON.parse(JSON.stringify(await getMember(member.id)));
+  const persisted = await promoteDue(replacement.strike_schedule_revision, pendingScheduleSnapshot(replacement));
+  assert.equal(persisted.bedtime_local, '01:30');
+  assert.equal(persisted.timezone, 'Asia/Kolkata');
+  assert.equal(persisted.pending_effective_at, null);
+  assert.equal(persisted.strike_schedule_revision, replacement.strike_schedule_revision + 1);
+  assert.equal(await promoteDue(replacement.strike_schedule_revision, pendingScheduleSnapshot(replacement)), null);
+
+  Settings.now = realNow;
+  const storedCycle = DateTime.utc().toISODate();
+  const storedTime = DateTime.utc().minus({ hours: 1 }).toISO();
+  const { rows: [overdue] } = await db.query(`UPDATE public.members SET pending_bedtime_local = '22:30',
+    pending_effective_at = clock_timestamp() - interval '1 minute',
+    last_notified_stage = 'IN_BED_EARLY', last_notified_cycle_date = $2
+    WHERE id = $1 RETURNING *`, [member.id, storedCycle]);
+  await db.query(`INSERT INTO public.sleep_logs(member_id, cycle_date, in_bed_at) VALUES ($1,$2,$3)`, [member.id, storedCycle, storedTime]);
+  const overdueSnapshot = pendingScheduleSnapshot(JSON.parse(JSON.stringify(overdue)));
+  const undo = { member_id: member.id, action: 'in_bed', expected_pending: overdueSnapshot };
+  const obsoleteClient = await expect(cancelPending, 409, memberSession, { member_id: member.id, action: 'in_bed' });
+  assert.match(obsoleteClient.error, /Reload the page/);
+  await expect(cancelPending, 409, memberSession, { ...undo, action: 'schedule' });
+  await expect(cancelPending, 409, memberSession, { ...undo, expected_pending: { ...overdueSnapshot, pending_bedtime_local: '22:31' } });
+  assert.equal(await countCycleRows('sleep_logs'), 1);
+  assert.equal((await expect(cancelPending, 200, memberSession, undo)).message, 'Check-in cancelled.');
+  assert.equal(await countCycleRows('sleep_logs'), 0);
+  assert.equal((await getMember(member.id)).pending_bedtime_local, '22:30');
+
+  // A valid new request applies the due schedule and queues the new one for 48 hours.
+  beforeRpc = () => db.query("UPDATE public.members SET pending_bedtime_local = '22:35' WHERE id = $1", [member.id]);
+  await expect(updateSchedule, 409, memberSession, editSelf(member, '21:40'));
+  assert.equal((await getMember(member.id)).pending_bedtime_local, '22:35');
+  const beforeNewRequest = DateTime.utc();
+  const nextSchedule = await expect(updateSchedule, 200, memberSession, editSelf(member, '21:40'));
+  assert.equal(nextSchedule.member.bedtime_local, '22:35');
+  assert.equal(nextSchedule.member.pending_bedtime_local, '21:40');
+  assert.equal(nextSchedule.cooldown_applied, true);
+  assert.ok(DateTime.fromISO(nextSchedule.pending_effective_at) >= beforeNewRequest.plus({ hours: 48 }));
+  assert.ok(DateTime.fromISO(nextSchedule.pending_effective_at) <= DateTime.utc().plus({ hours: 48, seconds: 1 }));
   await db.exec('SET ROLE anon');
   await assert.rejects(db.query("SELECT public.read_moderation_strike_month($1,$2,$3,'2026-11-01')",
     [owner.id, owner.discord_id, member.id]), { code: '42501' });

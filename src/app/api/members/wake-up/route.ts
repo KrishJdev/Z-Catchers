@@ -12,8 +12,8 @@ import {
 } from '@/lib/db';
 import { DateTime } from 'luxon';
 import { getRequestSessionMemberId, sanitizeMember } from '@/lib/auth';
-import { authorizeProfileAction, staffIdentity, staffWriteError } from '@/lib/moderation';
-import { getNightScheduleDateTime, getSleepCycleDate, resolveActiveSleepCycleWindow } from '@/lib/sleepEngine';
+import { authorizeProfileAction, checkStaffSleepVersion, staffCorrectionReason, staffIdentity, staffWriteError } from '@/lib/moderation';
+import { checkCooldownPromotion, getNightScheduleDateTime, getSleepCycleDate, resolveActiveSleepCycleWindow } from '@/lib/sleepEngine';
 import { toValidLuxonZone } from '@/lib/timezone';
 
 
@@ -39,7 +39,7 @@ export async function POST(request: Request) {
     const { memberId: requestedMemberId, mode = 'button', wokeUpTime, cycleDate, expectedInBedAt } = body;
 
     // Authentication:
-    const sessionMemberId = getRequestSessionMemberId(request);
+    const sessionMemberId = await getRequestSessionMemberId(request);
     const targetMemberId = requestedMemberId || sessionMemberId;
 
     if (!targetMemberId) {
@@ -55,9 +55,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Member not found' }, { status: 404 });
     }
 
-    const member = rawMember;
-
-    const staff = await authorizeProfileAction(request, member);
+    const explicitStaffAction = body.staff_action === true;
+    const staff = await authorizeProfileAction(request, rawMember, explicitStaffAction);
     if (staff instanceof Response) return staff;
 
     const guardedWake = expectedInBedAt !== undefined;
@@ -69,6 +68,11 @@ export async function POST(request: Request) {
     }
 
     const nowUtc = DateTime.utc();
+    const member = checkCooldownPromotion(rawMember, nowUtc).activeMember;
+    if (staff) {
+      const stale = checkStaffSleepVersion(member, body.expected_updated_at);
+      if (stale) return stale;
+    }
     const sleeperZone = toValidLuxonZone(member.timezone);
     const sleeperNow = nowUtc.setZone(sleeperZone);
 
@@ -354,9 +358,11 @@ export async function POST(request: Request) {
     let updatedMember: Member | null;
     let isDurable;
     if (staff) {
+      const reason = staffCorrectionReason(body.reason);
+      if (reason instanceof Response) return reason;
       const { data, error } = await supabaseAdmin.rpc('moderate_sleep', {
         ...staffIdentity(staff), p_target_id: member.id, p_action: 'log_wake', p_cycle: targetCycleDate,
-        p_now: nowUtc.toISO(), p_expected_updated_at: member.updated_at, p_entry: sleepEntry,
+        p_now: nowUtc.toISO(), p_expected_updated_at: body.expected_updated_at, p_entry: { ...sleepEntry, staff_reason: reason },
         p_guarded: guardedWake,
         p_expected_in_bed_at: guardedWake ? expectedCheckIn?.toISO() ?? null : existingInBedAt,
         p_expected_sleep_updated_at: existingLog?.updated_at ?? null,

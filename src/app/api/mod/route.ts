@@ -3,32 +3,32 @@ import {
   supabaseAdmin,
   Member,
   type ModerationRosterMember,
-  updateMemberSafe,
   getMemberByIdSafe,
 } from '@/lib/db';
-import { canModerateTarget, isSameOriginMutation, sanitizeMember, verifyModeratorSession, getRequestSession } from '@/lib/auth';
-import { staffIdentity, staffWriteError } from '@/lib/moderation';
-import { pendingScheduleSnapshot } from '@/lib/pendingSchedule';
+import { canModerateTarget, isSameOriginMutation, sanitizeMember, verifyModeratorSession, recentSignInSeconds, requireRecentStaffSignIn, type StaffActor } from '@/lib/auth';
+import { staffCorrectionReason, staffIdentity, staffWriteError } from '@/lib/moderation';
+import { scheduleStrikeCorrectionNotice } from '@/lib/staffCorrectionNotice';
+import { isPendingScheduleSnapshot, pendingScheduleSnapshot } from '@/lib/pendingSchedule';
 import { DEMO_SEED_FINGERPRINTS, isDemoSeedMember } from '@/lib/demoSeed';
 import { checkCooldownPromotion, getSleepCycleDate } from '@/lib/sleepEngine';
 import { isValidTimezone, DAY_KEYS, type DayKey, type WeeklySchedule } from '@/lib/timezone';
 import { resolveMemberStrikeCounts, modAdjustPasses, modClearMetastrikeLog } from '@/lib/strikes';
 import { punishmentDependencyResponse, punishmentResponse, punishmentRpcResponse, UUID_PATTERN } from '@/lib/punishments';
 import { DateTime } from 'luxon';
+import { sharedRosterMember } from '@/lib/rosterPrivacy';
+import { COMMUNITY_ADMISSION_ACTIONS, DISCORD_ID_PATTERN, getCommunityAdmission, type CommunityAdmissionAction } from '@/lib/communityAdmission';
 
 const DISCORD_JOURNAL_REGEX = /^https:\/\/(ptb\.|canary\.)?discord\.com\/channels\/\d+\/\d+(\/\d+)?$/;
 const TIME_FORMAT_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 const STRIKE_MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 const CYCLE_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
-async function setModerator(request: Request, body: Record<string, unknown>) {
-  const session = getRequestSession(request);
-  if (!session?.discordId) {
-    return NextResponse.json({ error: 'Sign in with your linked Discord account.' }, { status: 401 });
-  }
-
-  const { member_id, expected_role, new_role } = body;
+async function setModerator(actor: StaffActor, body: Record<string, unknown>) {
+  const { member_id, expected_role, new_role, expected_discord_id, expected_access_version } = body;
   if (typeof member_id !== 'string' || !UUID_PATTERN.test(member_id) ||
+      (expected_discord_id !== null && (typeof expected_discord_id !== 'string' || !DISCORD_ID_PATTERN.test(expected_discord_id))) ||
+      (new_role === 'moderator' && !expected_discord_id) ||
+      typeof expected_access_version !== 'string' || !UUID_PATTERN.test(expected_access_version) ||
       (expected_role !== 'member' && expected_role !== 'moderator') ||
       (new_role !== 'member' && new_role !== 'moderator') || expected_role === new_role) {
     return NextResponse.json(
@@ -38,15 +38,16 @@ async function setModerator(request: Request, body: Record<string, unknown>) {
   }
 
   // Use the signed identity; the RPC checks the actor's live owner role under lock.
-  const { data: role, error } = await supabaseAdmin.rpc('set_moderator', {
-    p_actor_id: session.memberId,
-    p_actor_discord_id: session.discordId,
+  const { data: role, error } = await supabaseAdmin.rpc('set_moderator_with_session', {
+    ...staffIdentity(actor), p_session_digest: actor.sessionDigest, p_recent_seconds: recentSignInSeconds(),
     p_target_id: member_id,
     p_expected_role: expected_role,
     p_new_role: new_role,
+    p_expected_discord_id: expected_discord_id,
+    p_expected_access_version: expected_access_version,
   });
 
-  if (error && /^PT(400|403|404|409)$/.test(error.code)) {
+  if (error && /^PT(400|401|403|404|409|428)$/.test(error.code)) {
     return NextResponse.json({ error: error.message }, { status: Number(error.code.slice(2)) });
   }
   if (error || role !== new_role) {
@@ -71,6 +72,16 @@ export async function GET(request: Request) {
       if (review && auth.status === 503) return punishmentDependencyResponse('moderator read', auth.databaseCode);
       return review ? punishmentResponse({ error: auth.error }, auth.status)
         : NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
+
+    if (params.get('view') === 'community_admission') {
+      if (auth.actor.role !== 'owner') return punishmentResponse({ error: 'Owner access is required.' }, 403);
+      const discordId = params.get('discord_id');
+      if (!discordId || !DISCORD_ID_PATTERN.test(discordId)) {
+        return punishmentResponse({ error: 'Enter a verified Discord user ID.' }, 400);
+      }
+      const admission = await getCommunityAdmission(discordId);
+      return punishmentResponse({ admission });
     }
 
     if (review) {
@@ -98,39 +109,21 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    // Run self-healing promotion check on all members
+    const now = DateTime.utc();
     const processedMembers: ModerationRosterMember[] = [];
     for (const member of (members as Member[]) || []) {
-      const { promoted, activeMember } = checkCooldownPromotion(member);
-      let rosterMember = member;
-      if (promoted) {
-        const { data: saved } = await updateMemberSafe(member.id, {
-          bedtime_local: activeMember.bedtime_local,
-          wake_time_local: activeMember.wake_time_local,
-          timezone: activeMember.timezone,
-          weekend_bedtime_local: activeMember.weekend_bedtime_local || null,
-          weekend_wake_time_local: activeMember.weekend_wake_time_local || null,
-          weekly_schedule: activeMember.weekly_schedule || member.weekly_schedule || null,
-          pending_bedtime_local: null,
-          pending_wake_time_local: null,
-          pending_timezone: null,
-          pending_weekend_bedtime_local: null,
-          pending_weekend_wake_time_local: null,
-          pending_weekly_schedule: null,
-          pending_effective_at: null,
-          updated_at: DateTime.utc().toISO() as string,
-        }, { conditions: { updated_at: member.updated_at, pending_effective_at: member.pending_effective_at } });
-        if (saved) rosterMember = saved;
-      }
-      const hydrated = rosterMember;
+      const hydrated = member.is_active ? checkCooldownPromotion(member, now).activeMember : member;
       let strikeCounts;
       try {
-        strikeCounts = await resolveMemberStrikeCounts(hydrated);
+        strikeCounts = await resolveMemberStrikeCounts(hydrated, now, { readOnly: true });
       } catch (error) {
         console.error(`[mod] Could not resolve strike counts for ${hydrated.id}:`, error);
       }
       processedMembers.push({
-        ...sanitizeMember(hydrated),
+        ...(canModerateTarget(auth.actor, hydrated, { allowOwnerSelf: true }) ? {
+          ...sanitizeMember(hydrated),
+          access_version: hydrated.access_version,
+        } : sharedRosterMember(hydrated)),
         can_review_strikes: auth.actor.role === 'owner' || auth.actor.id !== hydrated.id,
         strike_counts_unavailable: !strikeCounts,
         strikes_used: strikeCounts?.strikes_used,
@@ -160,7 +153,7 @@ export async function GET(request: Request) {
  * - 'edit_member': Edit routine profile details
  * - 'edit_schedule': Edit the active schedule immediately
  * - 'set_moderator': Promote or demote a roster member with a signed owner session
- * - 'toggle_active': Activate or deactivate a member
+ * - 'set_member_active': Activate or deactivate a reviewed eligible account
  * - 'delete_member': Permanently remove a member
  */
 /**
@@ -184,11 +177,8 @@ export async function POST(request: Request) {
 
     const { action } = body;
     datedCorrection = action === 'add_strike' || action === 'remove_strike';
-    if (action === 'set_moderator') {
-      if (!origin) {
-        return NextResponse.json({ error: 'Moderator assignment requires a same-origin request.' }, { status: 403 });
-      }
-      return await setModerator(request, body);
+    if (action === 'set_moderator' && !origin) {
+      return NextResponse.json({ error: 'Moderator assignment requires a same-origin request.' }, { status: 403 });
     }
 
     const auth = await verifyModeratorSession(request);
@@ -199,9 +189,35 @@ export async function POST(request: Request) {
     }
     const { actor } = auth;
     const identity = staffIdentity(actor);
-    if (['toggle_active', 'delete_member', 'purge_seed_members', 'adjust_passes', 'adjust_strikes', 'clear_metastrike_log', 'clear_strike_log'].includes(action) &&
-        actor.role !== 'owner') {
+    const ownerOnly = ['set_community_admission', 'set_moderator', 'delete_member', 'purge_seed_members', 'adjust_passes', 'adjust_strikes',
+      'clear_metastrike_log', 'clear_strike_log'].includes(action);
+    if (ownerOnly && actor.role !== 'owner') {
       return NextResponse.json({ error: 'Owner access is required.' }, { status: 403 });
+    }
+    if (ownerOnly || action === 'set_member_active') {
+      const reauthenticate = requireRecentStaffSignIn(actor);
+      if (reauthenticate) return reauthenticate;
+    }
+    if (action === 'set_moderator') return await setModerator(actor, body);
+    if (action === 'set_community_admission') {
+      const { discord_id, decision } = body;
+      if (typeof discord_id !== 'string' || !DISCORD_ID_PATTERN.test(discord_id) ||
+          !COMMUNITY_ADMISSION_ACTIONS.includes(decision as CommunityAdmissionAction)) {
+        return punishmentResponse({ error: 'Choose an admission action and a verified Discord user ID.' }, 400);
+      }
+      const { data, error } = await supabaseAdmin.rpc('set_community_admission', {
+        ...identity, p_session_digest: actor.sessionDigest, p_recent_seconds: recentSignInSeconds(),
+        p_target_discord_id: discord_id, p_action: decision,
+      });
+      if (error && /^PT(400|401|403|404|409|428)$/.test(error.code)) {
+        return punishmentResponse({ error: error.message }, Number(error.code.slice(2)));
+      }
+      if (error || !data) return punishmentResponse({ error: 'Could not update community admission.' }, 503);
+      return punishmentResponse({ admission: data });
+    }
+    if (action === 'toggle_active') {
+      return NextResponse.json({ error: 'Refresh the Mod Panel to review the current account status.' },
+        { status: actor.role === 'owner' ? 409 : 403 });
     }
 
     if (datedCorrection) {
@@ -223,14 +239,16 @@ export async function POST(request: Request) {
         p_reason: reason.trim(),
         p_request_id: request_id,
       });
+      if (!error && data?.success && data.correction_id && actor.id !== member_id) {
+        scheduleStrikeCorrectionNotice(member_id, data.correction_id, cycle_date);
+      }
       return punishmentRpcResponse('moderator write', data, error);
     }
 
     if (action === 'approve_cooldown' || action === 'cancel_cooldown') {
       const { member_id, expected_pending } = body;
-      if (!member_id || (action === 'approve_cooldown' &&
-          (!expected_pending || typeof expected_pending.pending_effective_at !== 'string' ||
-           !DateTime.fromISO(expected_pending.pending_effective_at).isValid))) {
+      if (typeof member_id !== 'string' || !UUID_PATTERN.test(member_id) ||
+          !isPendingScheduleSnapshot(expected_pending) || !expected_pending.pending_effective_at) {
         return NextResponse.json({ error: 'Provide the member and the pending schedule you reviewed.' }, { status: 400 });
       }
 
@@ -238,7 +256,7 @@ export async function POST(request: Request) {
         ...identity,
         p_target_id: member_id,
         p_action: action,
-        p_expected_pending: expected_pending ? pendingScheduleSnapshot(expected_pending) : null,
+        p_expected_pending: pendingScheduleSnapshot(expected_pending),
       });
       if (error || !data) return staffWriteError(error);
 
@@ -280,7 +298,7 @@ export async function POST(request: Request) {
       if (fetchErr || !existing) {
         return NextResponse.json({ error: 'Member not found' }, { status: 404 });
       }
-      if (!canModerateTarget(actor, existing)) {
+      if (!canModerateTarget(actor, existing, { allowOwnerSelf: true })) {
         return NextResponse.json({ error: 'You cannot manage this profile.' }, { status: 403 });
       }
 
@@ -508,24 +526,23 @@ export async function POST(request: Request) {
       });
     }
 
-    // 6. Toggle Member Active Status (Soft Delete / Reactivate)
-    if (action === 'toggle_active') {
-      const { member_id, is_active } = body;
-      if (!member_id || typeof is_active !== 'boolean') {
-        return NextResponse.json(
-          { error: 'Missing member_id or is_active boolean.' },
-          { status: 400 }
-        );
+    if (action === 'set_member_active') {
+      const { member_id, is_active, expected_active, expected_access_version } = body;
+      if (typeof member_id !== 'string' || !UUID_PATTERN.test(member_id) ||
+          typeof is_active !== 'boolean' || typeof expected_active !== 'boolean' || is_active === expected_active ||
+          typeof expected_access_version !== 'string' || !UUID_PATTERN.test(expected_access_version)) {
+        return NextResponse.json({ error: 'Review the current account status and choose a change.' }, { status: 400 });
       }
-
-      const { data: updated, error } = await supabaseAdmin.rpc('moderate_roster_member', {
-        ...identity, p_target_id: member_id, p_action: action, p_updates: { is_active },
+      const { data: updated, error } = await supabaseAdmin.rpc('set_member_active', {
+        ...identity, p_session_digest: actor.sessionDigest, p_recent_seconds: recentSignInSeconds(),
+        p_target_id: member_id, p_active: is_active, p_expected_active: expected_active,
+        p_expected_access_version: expected_access_version,
       });
       if (error || !updated) return staffWriteError(error);
 
       return NextResponse.json({
         success: true,
-        message: `Member status set to ${is_active ? 'Active' : 'Deactivated'}.`,
+        message: is_active ? 'Member reactivated. They can sign in again with Discord.' : 'Member deactivated.',
         member: sanitizeMember(updated as Member),
       });
     }
@@ -537,8 +554,10 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Missing member_id.' }, { status: 400 });
       }
 
-      const { error } = await supabaseAdmin.rpc('moderate_roster_member', {
-        ...identity, p_target_id: member_id, p_action: action,
+      const reason = staffCorrectionReason(body.reason);
+      if (reason instanceof Response) return reason;
+      const { error } = await supabaseAdmin.rpc('delete_member_with_session', {
+        ...identity, p_session_digest: actor.sessionDigest, p_recent_seconds: recentSignInSeconds(), p_target_id: member_id, p_reason: reason,
       });
       if (error) return staffWriteError(error);
 
@@ -550,6 +569,8 @@ export async function POST(request: Request) {
 
     // 9. Purge Demo Seed Members ('Aoi', 'SarahK', 'Marcus', 'Arjun')
     if (action === 'purge_seed_members') {
+      const reason = staffCorrectionReason(body.reason);
+      if (reason instanceof Response) return reason;
       const seedNames = DEMO_SEED_FINGERPRINTS.map((s) => s.discord_username);
 
       // Match demo profiles specifically by name, handle, and dummy demo journal URL to protect real users
@@ -573,7 +594,7 @@ export async function POST(request: Request) {
 
       const { data: deleted, error: purgeErr } = await supabaseAdmin.rpc('purge_moderation_demo_members', {
         ...identity,
-        p_profiles: verifiedDemoProfiles,
+        p_profiles: verifiedDemoProfiles, p_reason: reason,
       });
       if (purgeErr) return staffWriteError(purgeErr);
 
@@ -601,7 +622,9 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Enter a valid Metastrike balance adjustment.' }, { status: 400 });
       }
 
-      const result = await modAdjustPasses(member_id, passes, relative, actor);
+      const reason = staffCorrectionReason(body.reason);
+      if (reason instanceof Response) return reason;
+      const result = await modAdjustPasses(member_id, passes, relative, actor, reason);
       if (!result.success) {
         return NextResponse.json({ error: result.error }, { status: result.status ?? 400 });
       }
@@ -637,7 +660,9 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Enter a valid sleep cycle date.' }, { status: 400 });
       }
 
-      const result = await modClearMetastrikeLog(member_id, cycleDate, actor);
+      const reason = staffCorrectionReason(body.reason);
+      if (reason instanceof Response) return reason;
+      const result = await modClearMetastrikeLog(member_id, cycleDate, actor, reason);
       if (!result.success) {
         return NextResponse.json({ error: result.error }, { status: result.status ?? 400 });
       }

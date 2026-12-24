@@ -1,150 +1,59 @@
-import { NextResponse } from 'next/server';
-import { supabaseAdmin, Member } from '@/lib/db';
-import { getRequestSessionMemberId } from '@/lib/auth';
+import { getRequestSession, isSameOriginMutation } from '@/lib/auth';
+import { getMemberByIdSafe, MemberNotFoundError, supabaseAdmin } from '@/lib/db';
+import { punishmentResponse, UUID_PATTERN } from '@/lib/punishments';
+import { loadRosterSleepEvidence, resolveRosterSleep } from '@/lib/rosterSleep';
 import { DateTime } from 'luxon';
-import { toValidLuxonZone } from '@/lib/timezone';
-import crypto from 'crypto';
 
-/**
- * Handles Nag Assists when community members click "Nag in Discord Journal"
- * for a member whose bedtime has hit.
- *
- * Enforces:
- * 1. Luxon-based local date calculation based on sleeper's specific timezone.
- * 2. Idempotent logging: one assist per helper per sleeper per local date.
- * 3. Graceful fallback for anonymous community helpers.
- */
+async function findSleeper(memberId: string | null) {
+  if (!memberId || !UUID_PATTERN.test(memberId)) return null;
+  const { data, error } = await getMemberByIdSafe(memberId, { requireFresh: true });
+  if (error && !(error instanceof MemberNotFoundError)) throw error;
+  return data?.is_active ? data : null;
+}
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json().catch(() => ({}));
-    const { sleeper_id, visitor_id } = body;
-
-    if (!sleeper_id || typeof sleeper_id !== 'string') {
-      return NextResponse.json({ error: 'Missing or invalid sleeper_id' }, { status: 400 });
+    if (!isSameOriginMutation(request)) return punishmentResponse({ error: 'Use a same-origin request.' }, 403);
+    const session = await getRequestSession(request);
+    if (!session) return punishmentResponse({ error: 'Sign in with Discord.' }, 401);
+    const body = await request.json().catch(() => null);
+    if (typeof body?.sleeper_id !== 'string' || !UUID_PATTERN.test(body.sleeper_id)) {
+      return punishmentResponse({ error: 'Choose a member.' }, 400);
     }
-
-    // 1. Fetch sleeper profile to determine timezone
-    const { data: sleeper, error: sleeperErr } = await supabaseAdmin
-      .from('members')
-      .select('*')
-      .eq('id', sleeper_id)
-      .eq('is_active', true)
-      .single();
-
-    if (sleeperErr || !sleeper) {
-      return NextResponse.json({ error: 'Sleeper member not found or inactive' }, { status: 404 });
-    }
-
-    // 2. Identify the helper (authenticated session or hashed visitor token)
-    const sessionMemberId = getRequestSessionMemberId(request);
-    let helperKey = sessionMemberId ? `user_${sessionMemberId}` : null;
-
-    if (!helperKey) {
-      const userAgent = request.headers.get('user-agent') || 'unknown';
-      const ip =
-        request.headers.get('x-forwarded-for')?.split(',')[0].trim() ||
-        request.headers.get('x-real-ip') ||
-        'anonymous';
-      const seed = `${ip}:${userAgent}:${visitor_id || ''}`;
-      const anonHash = crypto.createHash('sha256').update(seed).digest('hex').substring(0, 16);
-      helperKey = `anon_${anonHash}`;
-    }
-
-    // 3. Compute sleeper's current local date with Luxon
-    const nowUtc = DateTime.utc();
-    const sleeperLocalNow = nowUtc.setZone(toValidLuxonZone((sleeper as Member).timezone));
-    const localDate = sleeperLocalNow.toISODate();
-
-    if (!localDate) {
-      return NextResponse.json({ error: 'Could not resolve local date for timezone' }, { status: 500 });
-    }
-
-    const notificationType = `NAG_ASSIST:${helperKey}`;
-
-    // 4. Insert assist log (idempotent via unique constraint on member_id, notification_type, local_date)
-    let alreadyAssisted = false;
-    const { error: insertErr } = await supabaseAdmin.from('notification_logs').insert({
-      member_id: sleeper.id,
-      notification_type: notificationType,
-      local_date: localDate,
-      dispatched_at: nowUtc.toISO(),
+    const sleeper = await findSleeper(body.sleeper_id);
+    if (!sleeper) return punishmentResponse({ error: 'Member not found.' }, 404);
+    const now = DateTime.utc();
+    const evidence = await loadRosterSleepEvidence(now, sleeper.id);
+    const { cycleDate: cycle } = resolveRosterSleep(sleeper, now, evidence.get(sleeper.id));
+    const { data, error } = await supabaseAdmin.rpc('record_community_nag_assist', {
+      p_actor_id: session.memberId, p_actor_discord_id: session.discordId, p_session_digest: session.digest,
+      p_target_id: sleeper.id, p_cycle_date: cycle,
     });
-
-    if (insertErr) {
-      // Postgres error 23505 = unique_violation
-      if (insertErr.code === '23505' || insertErr.message.includes('unique constraint')) {
-        alreadyAssisted = true;
-      } else {
-        return NextResponse.json({ error: insertErr.message }, { status: 500 });
-      }
+    if (error && /^PT(400|401|404)$/.test(error.code)) {
+      return punishmentResponse({ error: error.message }, Number(error.code.slice(2)));
     }
-
-    // 5. Query total assists for this sleeper on tonight's local date
-    const { data: assists, count } = await supabaseAdmin
-      .from('notification_logs')
-      .select('id', { count: 'exact' })
-      .eq('member_id', sleeper.id)
-      .like('notification_type', 'NAG_ASSIST:%')
-      .eq('local_date', localDate);
-
-    const totalAssists = count ?? (assists?.length || 0);
-
-    return NextResponse.json({
-      success: true,
-      sleeper_id: sleeper.id,
-      local_date: localDate,
-      totalAssists,
-      alreadyAssisted,
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return NextResponse.json({ error: message }, { status: 500 });
+    if (error || !data) throw error;
+    return punishmentResponse({ success: true, sleeper_id: sleeper.id, local_date: cycle, ...data });
+  } catch {
+    return punishmentResponse({ error: 'Could not record the assist. Try again.' }, 503);
   }
 }
 
-/**
- * GET: Retrieve the count of community nag assists for a target sleeper member on their current local date.
- *
- * @param request - Incoming HTTP request with sleeper_id query parameter
- * @returns JSON response containing total assists count
- */
 export async function GET(request: Request) {
   try {
-    const { searchParams } = new URL(request.url);
-    const sleeper_id = searchParams.get('sleeper_id');
-
-    if (!sleeper_id) {
-      return NextResponse.json({ error: 'sleeper_id query parameter required' }, { status: 400 });
-    }
-
-    const { data: sleeper, error: sleeperErr } = await supabaseAdmin
-      .from('members')
-      .select('timezone')
-      .eq('id', sleeper_id)
-      .single();
-
-    if (sleeperErr || !sleeper) {
-      return NextResponse.json({ error: 'Sleeper member not found' }, { status: 404 });
-    }
-
-    const nowUtc = DateTime.utc();
-    const localDate = nowUtc.setZone(toValidLuxonZone(sleeper.timezone)).toISODate();
-
-    const { count } = await supabaseAdmin
-      .from('notification_logs')
-      .select('id', { count: 'exact' })
-      .eq('member_id', sleeper_id)
-      .like('notification_type', 'NAG_ASSIST:%')
-      .eq('local_date', localDate);
-
-    return NextResponse.json({
-      sleeper_id,
-      local_date: localDate,
-      totalAssists: count || 0,
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return NextResponse.json({ error: message }, { status: 500 });
+    if (!await getRequestSession(request)) return punishmentResponse({ error: 'Sign in with Discord.' }, 401);
+    const sleeperId = new URL(request.url).searchParams.get('sleeper_id');
+    if (!sleeperId || !UUID_PATTERN.test(sleeperId)) return punishmentResponse({ error: 'Choose a member.' }, 400);
+    const sleeper = await findSleeper(sleeperId);
+    if (!sleeper) return punishmentResponse({ error: 'Member not found.' }, 404);
+    const now = DateTime.utc();
+    const evidence = await loadRosterSleepEvidence(now, sleeper.id);
+    const { cycleDate: cycle } = resolveRosterSleep(sleeper, now, evidence.get(sleeper.id));
+    const { count, error } = await supabaseAdmin.from('notification_logs').select('id', { count: 'exact', head: true })
+      .eq('member_id', sleeper.id).like('notification_type', 'NAG_ASSIST:%').eq('local_date', cycle);
+    if (error) throw error;
+    return punishmentResponse({ sleeper_id: sleeper.id, local_date: cycle, totalAssists: count ?? 0 });
+  } catch {
+    return punishmentResponse({ error: 'Could not read the assist count. Try again.' }, 503);
   }
 }

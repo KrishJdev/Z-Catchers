@@ -9,6 +9,7 @@ if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key-test-durability';
 }
 
+const { createFixtureSession } = await import('./fixtures/member-session.mjs');
 const {
   upsertSleepLog,
   getMemberSleepLogs,
@@ -21,7 +22,6 @@ const {
 } = await import('../src/lib/db.ts');
 
 const {
-  createSessionToken,
   hashPin,
 } = await import('../src/lib/auth.ts');
 
@@ -255,7 +255,7 @@ async function run() {
     // --------------------------------------------------------------------------
     console.log('\n--- 3. Instant Wake-Up API Route ---');
 
-    const validToken = createSessionToken({
+    const validToken = createFixtureSession({
       memberId: testMemberId,
       discordId: mockKrishMember.discord_id,
       isModerator: false,
@@ -265,7 +265,7 @@ async function run() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${validToken}`,
+        Cookie: `zcatchers_session=${validToken}`,
       },
       body: JSON.stringify({ memberId: testMemberId, mode: 'button' }),
     });
@@ -285,7 +285,7 @@ async function run() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${validToken}`,
+        Cookie: `zcatchers_session=${validToken}`,
       },
       body: JSON.stringify({ memberId: testMemberId, mode: 'button', cycleDate: '2026-11-10' }),
     });
@@ -312,7 +312,7 @@ async function run() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${validToken}`,
+        Cookie: `zcatchers_session=${validToken}`,
       },
       body: JSON.stringify({
         memberId: testMemberId,
@@ -336,7 +336,7 @@ async function run() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${validToken}`,
+        Cookie: `zcatchers_session=${validToken}`,
       },
       body: JSON.stringify({
         memberId: testMemberId,
@@ -354,7 +354,7 @@ async function run() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${validToken}`,
+        Cookie: `zcatchers_session=${validToken}`,
       },
       body: JSON.stringify({
         memberId: testMemberId,

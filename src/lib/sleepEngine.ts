@@ -2,6 +2,17 @@ import { DateTime, IANAZone, Settings } from 'luxon';
 import type { Member, DayKey, DailySchedule, WeeklySchedule } from './db';
 
 export { Settings };
+
+/** Maximum early check-in window before the scheduled bedtime. */
+export const EARLY_CHECK_IN_MINUTES = 6 * 60;
+
+/** Minutes after bedtime before a missed check-in is eligible for an automatic strike. */
+export const BEDTIME_GRACE_MINUTES = 10;
+
+/** Cooldown shared by all manual reminders for a sender, recipient, and sleep cycle. */
+export const MANUAL_NAG_COOLDOWN_SECONDS = 5 * 60;
+export const SLEEP_CHECK_IN_STALE_HOURS = 16;
+export const SHARED_CHECKIN_FRESHNESS_SECONDS = 120;
 export type { DayKey, DailySchedule, WeeklySchedule };
 
 export const DAY_KEYS: readonly DayKey[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
@@ -144,6 +155,12 @@ export function toValidLuxonZone(zoneStr: string | null | undefined): string {
   }
 
   return clean;
+}
+
+export function getMemberCalendarDate(timezone: string | null | undefined, now = DateTime.utc()) {
+  const zoned = now.setZone(toValidLuxonZone(timezone));
+  const localNow = zoned.isValid ? zoned : now.toUTC();
+  return { localNow, today: localNow.toISODate(), month: localNow.toFormat('yyyy-MM') };
 }
 
 /**
@@ -869,6 +886,7 @@ export interface StreakMilestone {
 }
 
 export interface MemberState {
+  sleepCycleDate: string;
   bucket: SleepBucket;
   status: SleepStatus;
   statusText: string;
@@ -925,12 +943,13 @@ export function checkCooldownPromotion(
   const effectiveAt = DateTime.fromISO(member.pending_effective_at, { zone: 'utc' });
 
   if (nowUtc >= effectiveAt) {
+    const legacyPartialSchedule = !member.pending_weekly_schedule && Boolean(member.weekly_schedule);
     const nextWeekendBedtime =
-      member.pending_weekend_bedtime_local !== undefined
+      member.pending_weekend_bedtime_local !== undefined && (!legacyPartialSchedule || member.pending_weekend_bedtime_local)
         ? (member.pending_weekend_bedtime_local || null)
         : (member.weekend_bedtime_local || null);
     const nextWeekendWakeTime =
-      member.pending_weekend_wake_time_local !== undefined
+      member.pending_weekend_wake_time_local !== undefined && (!legacyPartialSchedule || member.pending_weekend_wake_time_local)
         ? (member.pending_weekend_wake_time_local || null)
         : (member.weekend_wake_time_local || null);
 
@@ -963,10 +982,10 @@ export function checkCooldownPromotion(
         if (member.pending_wake_time_local) {
           for (const d of weekdays) cloned[d].wake_time = member.pending_wake_time_local;
         }
-        if (member.pending_weekend_bedtime_local !== undefined) {
+        if (member.pending_weekend_bedtime_local) {
           for (const d of weekends) cloned[d].bedtime = baseWeekendBed;
         }
-        if (member.pending_weekend_wake_time_local !== undefined) {
+        if (member.pending_weekend_wake_time_local) {
           for (const d of weekends) cloned[d].wake_time = baseWeekendWake;
         }
         nextWeeklySchedule = cloned;
@@ -1348,11 +1367,16 @@ export function getPreviousScheduledBedtime(
   };
 }
 
+function isSharedCheckinFresh(member: Member, now: DateTime): boolean {
+  if (!member.shared_checkin_cycle_date) return true;
+  return Boolean(member.shared_checkin_valid_until && now < DateTime.fromISO(member.shared_checkin_valid_until));
+}
+
 /**
  * Personal protection shown on the roster, using the hydrated sleep cycle and Metastrike evidence.
  */
 export function hasRosterSleepShield(member: Member, at = DateTime.utc()): boolean {
-  if ((member.is_in_bed && !member.is_woke_up) ||
+  if ((member.is_in_bed && !member.is_woke_up && isSharedCheckinFresh(member, at)) ||
       member.is_metastrike_active || member.tonight_strike_log?.record_type === 'metastrike') {
     return true;
   }
@@ -1400,7 +1424,7 @@ export function resolveActiveSleepCycle(
   const yesterdayNight = sleeperNow.minus({ days: 1 }).startOf('day');
   const yesterdayCycleDate = yesterdayNight.toISODate()!;
   const ySched = getNightScheduleDateTime(member, yesterdayNight);
-  const yStart = ySched.bedtimeDateTime.minus({ minutes: 180 });
+  const yStart = ySched.bedtimeDateTime.minus({ minutes: EARLY_CHECK_IN_MINUTES });
 
   const isYesterdayWakeTimestamp = Boolean(
     member.last_woke_up_at &&
@@ -1427,11 +1451,13 @@ export function resolveActiveSleepCycle(
 
   const todayNightForWindDown = sleeperNow.startOf('day');
   const tSchedForWindDown = getNightScheduleDateTime(member, todayNightForWindDown);
-  const todayWindDownStart = tSchedForWindDown.bedtimeDateTime.minus({ minutes: 180 });
+  const todayWindDownStart = tSchedForWindDown.bedtimeDateTime.minus({ minutes: EARLY_CHECK_IN_MINUTES });
 
   // Calculate yesterday cycle end:
   let yEnd: DateTime;
-  if (effectiveInBed && !hasWokeUpForYesterday) {
+  const sharedCheckin = member.shared_checkin_cycle_date;
+  if (effectiveInBed && !hasWokeUpForYesterday && isSharedCheckinFresh(member, sleeperNow) &&
+      (!sharedCheckin || sharedCheckin === yesterdayCycleDate)) {
     // Authoritative Requirement (Phase 110 & Phase 111 State Machine Alignment):
     // An open check-in remains in the SLEEPING state past scheduled wake_time until an
     // explicit "Wake Up" action is logged, allowing the sleeper to record their wake-up
@@ -1442,7 +1468,9 @@ export function resolveActiveSleepCycle(
     const inBedRef = member.in_bed_at
       ? DateTime.fromISO(member.in_bed_at, { zone: sleeperNow.zone })
       : ySched.bedtimeDateTime;
-    const stalenessLimit = (inBedRef.isValid ? inBedRef : ySched.bedtimeDateTime).plus({ hours: 16 });
+    // The roster confirms the current check-in without publishing its timestamp.
+    const stalenessLimit = sharedCheckin ? DateTime.fromISO(member.shared_checkin_valid_until!)
+      : (inBedRef.isValid ? inBedRef : ySched.bedtimeDateTime).plus({ hours: SLEEP_CHECK_IN_STALE_HOURS });
     yEnd = DateTime.max(ySched.wakeDateTime, DateTime.min(stalenessLimit, todayWindDownStart));
   } else if (hasWokeUpForYesterday) {
     // Member woke up: keep yesterday's cycle active for post-wake window (up to 4 hours or until today's wind-down)
@@ -1485,7 +1513,7 @@ export function resolveActiveSleepCycle(
   const mondaySched = getScheduleForDay(member, todayNight.set({ weekday: 1 }));
   const isCustomScheduleToday =
     tSched.bedtimeStr !== mondaySched.bedtime || tSched.wakeTimeStr !== mondaySched.wake_time;
-  const tStart = tSched.bedtimeDateTime.minus({ minutes: 180 });
+  const tStart = tSched.bedtimeDateTime.minus({ minutes: EARLY_CHECK_IN_MINUTES });
 
   return {
     cycleAnchorDate: todayNight.toISODate()!,
@@ -1515,12 +1543,13 @@ export function resolveActiveSleepCycleWindow(
   nowUtc = DateTime.utc(),
   isInBed?: boolean
 ): ActiveSleepCycleWindow {
-  const normalizedSleeperZone = toValidLuxonZone(member.timezone);
+  const effectiveMember = checkCooldownPromotion(member, nowUtc).activeMember;
+  const normalizedSleeperZone = toValidLuxonZone(effectiveMember.timezone);
   const sleeperZone = DateTime.now().setZone(normalizedSleeperZone).isValid
     ? normalizedSleeperZone
     : 'UTC';
   const sleeperNow = nowUtc.setZone(sleeperZone);
-  return resolveActiveSleepCycle(member, sleeperNow, isInBed);
+  return resolveActiveSleepCycle(effectiveMember, sleeperNow, isInBed);
 }
 
 /**
@@ -1538,6 +1567,14 @@ export function getSleepCycleDate(
     isInBed !== undefined ? isInBed : member.is_in_bed
   );
   return window.cycleAnchorDate;
+}
+
+export function isManualBedtimeNagWindow(diffMinutes: number): boolean {
+  return diffMinutes >= -60 && diffMinutes <= 8 * 60;
+}
+
+export function getBedtimeMinutesRemaining(bedtime: DateTime, now: DateTime): number {
+  return Math.max(0, Math.ceil(bedtime.diff(now, 'minutes').minutes));
 }
 
 /**
@@ -1573,11 +1610,12 @@ export function formatTime12h(timeStr: string | null | undefined): string {
  * Supports distinct 7-day variable sleep schedules and weekend hours.
  */
 export function computeMemberState(
-  member: Member,
+  rawMember: Member,
   viewerTz: string,
   nowUtc = DateTime.utc(),
   isInBed?: boolean
 ): MemberState {
+  const member = checkCooldownPromotion(rawMember, nowUtc).activeMember;
   // Validate timezone (supports strict IANA zones and GMT offsets)
   const normalizedSleeperZone = toValidLuxonZone(member.timezone);
   const normalizedViewerZone = toValidLuxonZone(viewerTz);
@@ -1620,7 +1658,7 @@ export function computeMemberState(
   if (member.last_woke_up_at) {
     const wakeDt = DateTime.fromISO(member.last_woke_up_at, { zone: sleeperZone });
     if (wakeDt.isValid) {
-      const cycleStart = activeCycle.targetBedtime.minus({ minutes: 180 });
+      const cycleStart = activeCycle.targetBedtime.minus({ minutes: EARLY_CHECK_IN_MINUTES });
       if (wakeDt >= cycleStart && wakeDt <= sleeperNow.plus({ minutes: 5 })) {
         isWakeBelongingToCycle = true;
       }
@@ -1663,9 +1701,11 @@ export function computeMemberState(
     !hasCompletedCycle
   );
 
-  const effectiveInBed = isInBed !== undefined
-    ? (isInBed && !hasCompletedCycle)
-    : (Boolean(member.is_in_bed) || hasDbInBedForActiveCycle);
+  const inBedForCycle = isInBed !== undefined
+    ? isInBed && !hasCompletedCycle
+    : Boolean(member.is_in_bed) || hasDbInBedForActiveCycle;
+  const effectiveInBed = inBedForCycle && isSharedCheckinFresh(member, sleeperNow) &&
+    (!member.shared_checkin_cycle_date || member.shared_checkin_cycle_date === activeCycle.cycleEveningDate);
 
   const isPastWakeTime = sleeperNow >= activeCycle.targetWakeTime;
 
@@ -1682,7 +1722,7 @@ export function computeMemberState(
     checkedInEarly = false;
     needsWakeUpLog = false;
     isOverdue = false;
-  } else if (effectiveInBed && !hasLoggedWakeUp && (diffMinutes >= -180 || isPastWakeTime)) {
+  } else if (effectiveInBed && !hasLoggedWakeUp && (diffMinutes >= -EARLY_CHECK_IN_MINUTES || isPastWakeTime)) {
     // 2. If member has checked in via "I'm in Bed" Safe Button
     // (Manual-Only trigger: member enters SLEEPING state strictly when clicking "I'm in Bed")
     bucket = 'SLEEPING';
@@ -1726,13 +1766,11 @@ export function computeMemberState(
     needsWakeUpLog = false;
     checkedInEarly = false;
 
-    if (diffMinutes <= 5) {
-      // 5-minute wind-down grace window
+    if (diffMinutes < BEDTIME_GRACE_MINUTES) {
       status = 'BEDTIME_GRACE';
-      graceMinutesLeft = Math.max(1, Math.ceil(5 - diffMinutes));
+      graceMinutesLeft = Math.ceil(BEDTIME_GRACE_MINUTES - diffMinutes);
       statusText = `Grace Period: ${graceMinutesLeft}m left`;
     } else {
-      // Past 5 minutes: Bedtime nag active (automated strike fires at 10m via cron, member remains overdue)
       status = 'OVERDUE_NAG_NOW';
       statusText = `Bedtime hit ${Math.floor(diffMinutes)}m ago — Nag them!`;
     }
@@ -1758,7 +1796,7 @@ export function computeMemberState(
     const nextBedtime = upcomingCandidates[0] || targetBedtime.plus({ days: 1 });
     const hoursUntil = Math.floor(nextBedtime.diff(sleeperNow, 'hours').hours);
     const minsUntil = Math.floor(nextBedtime.diff(sleeperNow, 'minutes').minutes % 60);
-    statusText = `Awake • in ${hoursUntil}h ${minsUntil}m`;
+    statusText = `Awake · Bedtime in ${hoursUntil}h ${minsUntil}m`;
   }
 
   // Convert bedtime to viewer's local time (DST-aware Luxon conversion)
@@ -1798,6 +1836,7 @@ export function computeMemberState(
     streakMilestone,
     isWeekendSchedule,
     isCustomScheduleToday,
+    sleepCycleDate: activeCycle.cycleAnchorDate,
     activeBedtimeLocal,
     activeWakeTimeLocal,
     dayKey,
@@ -1847,12 +1886,20 @@ export function getPunishmentDeadlineState(dueAt: string | null | undefined, tim
  * Returns the current calendar month in the member's local timezone (format: 'YYYY-MM', e.g. '2026-11').
  */
 export function getCurrentStrikeMonth(member: Member, nowUtc = DateTime.utc()): string {
-  const normalizedSleeperZone = toValidLuxonZone(member.timezone);
+  const normalizedSleeperZone = toValidLuxonZone(getEffectiveScheduleTimezone(member, nowUtc));
   const sleeperZone = DateTime.now().setZone(normalizedSleeperZone).isValid
     ? normalizedSleeperZone
     : 'UTC';
   const sleeperNow = nowUtc.setZone(sleeperZone);
   return sleeperNow.toFormat('yyyy-MM');
+}
+
+export function getEffectiveScheduleTimezone(
+  member: Pick<Member, 'timezone' | 'pending_timezone' | 'pending_effective_at'>, nowUtc = DateTime.utc(),
+): string {
+  if (member.pending_timezone && member.pending_effective_at &&
+      DateTime.fromISO(member.pending_effective_at, { zone: 'utc' }) <= nowUtc) return member.pending_timezone;
+  return member.timezone;
 }
 
 /**

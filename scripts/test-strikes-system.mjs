@@ -1,28 +1,5 @@
-import fs from 'fs';
-import path from 'path';
 import { DateTime } from 'luxon';
-
-// Auto-load .env.local if present
-try {
-  const envPath = path.resolve(process.cwd(), '.env.local');
-  if (fs.existsSync(envPath)) {
-    const envContent = fs.readFileSync(envPath, 'utf8');
-    for (const line of envContent.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eqIdx = trimmed.indexOf('=');
-      if (eqIdx > 0) {
-        const key = trimmed.slice(0, eqIdx).trim();
-        const val = trimmed.slice(eqIdx + 1).trim();
-        if (!process.env[key]) {
-          process.env[key] = val;
-        }
-      }
-    }
-  }
-} catch {
-  // Ignore missing .env.local
-}
+import { assertIsolatedSupabase } from '../src/lib/environmentIsolation.mjs';
 import {
   computeMemberState,
   checkMonthlyStrikeReset,
@@ -45,6 +22,7 @@ import {
   saveNightlyStrikeLog,
 } from '../src/lib/strikes.ts';
 
+assertIsolatedSupabase(process.env);
 console.log('🧪 Starting Monthly Strikes & Metastrikes Accountability System Verification...\n');
 
 let failed = false;
@@ -83,25 +61,19 @@ async function run() {
     updated_at: new Date().toISOString(),
   };
 
-  console.log('--- 1. Timezone & 5-Minute Grace Period Logic ---');
-  // Bedtime is 23:00 GMT+00:00
-  // Test 1A: Exactly at Bedtime (23:00 UTC) -> diffMinutes = 0
-  const t0 = DateTime.fromISO('2026-11-10T23:00:00.000Z');
-  const state0 = computeMemberState(dummyMember, 'GMT+00:00', t0);
-  assert(state0.bucket === 'BEDTIME_NOW', 'At 23:00, bucket is BEDTIME_NOW');
-  assert(state0.status === 'BEDTIME_GRACE', 'At 23:00, status is BEDTIME_GRACE');
-  assert(state0.statusText.includes('Grace Period'), 'At 23:00, statusText displays grace period');
-
-  // Test 1B: 3 minutes past bedtime (23:03 UTC) -> diffMinutes = 3
-  const t3 = DateTime.fromISO('2026-11-10T23:03:00.000Z');
-  const state3 = computeMemberState(dummyMember, 'GMT+00:00', t3);
-  assert(state3.status === 'BEDTIME_GRACE', 'At 23:03, status remains BEDTIME_GRACE');
-
-  // Test 1C: 6 minutes past bedtime (23:06 UTC) -> diffMinutes = 6
-  const t6 = DateTime.fromISO('2026-11-10T23:06:00.000Z');
-  const state6 = computeMemberState(dummyMember, 'GMT+00:00', t6);
-  assert(state6.bucket === 'BEDTIME_NOW', 'At 23:06, bucket is BEDTIME_NOW');
-  assert(state6.status === 'OVERDUE_NAG_NOW', 'At 23:06, status transitions to OVERDUE_NAG_NOW');
+  console.log('--- 1. Timezone & 10-Minute Grace Period Logic ---');
+  const lateNightMember = { ...dummyMember, bedtime_local: '23:55', timezone: 'Asia/Kolkata' };
+  const bedtime = DateTime.fromISO('2026-11-10T23:55:00', { zone: lateNightMember.timezone });
+  for (const [offsetSeconds, minutesLeft] of [[0, 10], [300, 5], [599, 1]]) {
+    const at = bedtime.plus({ seconds: offsetSeconds }).toUTC();
+    const state = computeMemberState(lateNightMember, 'America/New_York', at);
+    assert(state.bucket === 'BEDTIME_NOW', `At +${offsetSeconds}s, bucket is BEDTIME_NOW`);
+    assert(state.status === 'BEDTIME_GRACE', `At +${offsetSeconds}s, status is BEDTIME_GRACE`);
+    assert(state.graceMinutesLeft === minutesLeft, `At +${offsetSeconds}s, grace has ${minutesLeft}m left`);
+    assert(state.statusText === `Grace Period: ${minutesLeft}m left`, `At +${offsetSeconds}s, status text shows the countdown`);
+  }
+  const afterGrace = computeMemberState(lateNightMember, 'America/New_York', bedtime.plus({ minutes: 10 }).toUTC());
+  assert(afterGrace.status === 'OVERDUE_NAG_NOW' && afterGrace.graceMinutesLeft === 0, 'Grace ends at +10:00 across local midnight');
 
   console.log('\n--- 2. Automated 10-Minute Bedtime Strike Engine ---');
   // Test 2A: Member is 9 minutes past bedtime without checking in -> 0 strikes issued
@@ -417,9 +389,11 @@ async function run() {
   );
 
   console.log('\n--- 6. Moderator Override Operations ---');
-  const passReviewMember = { ...dummyMember, id: 'test-pass-review' };
+  const reviewDay = DateTime.utc();
+  const reviewMonth = reviewDay.toFormat('yyyy-MM');
+  const passReviewMember = { ...dummyMember, id: 'test-pass-review', strike_cycle_month: reviewMonth };
   const owner = { id: 'test-mod', discordId: '1234', role: 'owner' };
-  await updateMemberStrikeCounts(passReviewMember.id, 2, 0, '2026-11');
+  await updateMemberStrikeCounts(passReviewMember.id, 2, 0, reviewMonth);
   const modCountsRes = await modAdjustPasses(passReviewMember.id, 1, false, owner);
   assert(modCountsRes.success === true, 'Mod adjusted metastrikes_used successfully');
   const modCounts = await resolveMemberStrikeCounts(passReviewMember);
@@ -429,7 +403,7 @@ async function run() {
   const log = {
     id: 'test-mod-clear',
     target_member_id: passReviewMember.id,
-    sleep_cycle_date: '2026-11-13',
+    sleep_cycle_date: reviewDay.toISODate(),
     record_type: 'strike',
     voter_ids: ['voter-1', 'voter-2'],
     created_at: DateTime.utc().toISO(),

@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { DiscordJournalHandoff } from '@/components/DiscordJournalHandoff';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -45,6 +46,7 @@ export default function RootLayout({
         <div className="w-full flex-1 flex flex-col bg-night-bg">
           {children}
         </div>
+        <DiscordJournalHandoff />
       </body>
     </html>
   );
