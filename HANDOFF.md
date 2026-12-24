@@ -1,9 +1,9 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-12-24T22:17:33+05:30
-> **Active working branch:** `krish` at `8b941a8` before this handoff. Remote dev merged #157 at `89c4de2`.
-> **Verification:** The dev tree matches tested #157 head `20e6db9`. `npx tsc --noEmit`, `npm run test:unit` (62 suites), hosted build and Supabase smoke passed. No new code changes.
-> **Release branch:** `origin/main` at `caafab1` from [PR #156](https://github.com/KrishJdev/Z-Catchers/pull/156).
+> **Last Updated:** 2026-12-24T22:24:41+05:30
+> **Active working branch:** `krish` at `212ede8` before this release note.
+> **Verification:** Production matches tested #157 tree. `npx tsc --noEmit` and `npm run test:unit` (62 suites) passed on that tree. Both #158 build checks and Supabase smoke passed. CodeRabbit skipped main. Vercel deployed successfully.
+> **Release branch:** `origin/main` at `f6635ce` from [PR #158](https://github.com/KrishJdev/Z-Catchers/pull/158).
 > **Integration verification:** Node.js 22 passed `tsc --noEmit`, `npm run build`, and all 61 `npm run test:unit` suites on the final Phase 4 PR head `6ee59e6`. The Supabase dispatcher and push smoke test passed on the same head. The merge at `82a411c` has the same tree. [Build and unit checks](https://github.com/KrishJdev/Z-Catchers/actions/runs/48390018658/job/148610945754) · [Dispatcher and push smoke](https://github.com/KrishJdev/Z-Catchers/actions/runs/48390018651/job/148610947256)
 > **Target Integration Branch:** `dev`  
 > **Production Branch:** `main`  
@@ -22,7 +22,7 @@
 | Milestone | Status | Next step |
 | --- | --- | --- |
 | Local cleanup and verification | DONE | Keep the local recovery archive private. The earlier branch audit below describes the pre-cleanup state. |
-| Pardon and monthly numbers | DONE | #157 merged into dev. #151 and #153 closed. Release [#158](https://github.com/KrishJdev/Z-Catchers/pull/158) is open from dev to main. Only HANDOFF.md changed locally this session. |
+| Pardon and monthly numbering | DONE | #157 and #158 merged. #151 and #153 closed. Production serves the editable preset and monthly number. Only HANDOFF.md changed locally. |
 
 ## December 24 — Repository and backlog audit
 
@@ -32,7 +32,7 @@
 | Milestone | Status | Next step |
 | --- | --- | --- |
 | Repository audit | DONE | Preserve stashes and worktree edits before any cleanup. Review draft #141 against src/lib/pushActions.ts. |
-| Production release | IN PROGRESS | Check #158 and verify migration 20261224170000_punishment_pardon.sql before authorized deployment. No production migration or merge performed. Remaining work includes #152, #71 and custom quiet hours. |
+| Production release | DONE | Applied 20261224170000_punishment_pardon.sql once to Z-Catchers as 20261224165244 punishment_pardon before merging. Do not replay. 75 tasks, 52 open, 143 actions and grants unchanged. Zero ledger issues. Backup access unavailable. Home returned 200 and both private punishment endpoints returned 401 signed out. Next verify the signed-in Mod Panel and My Sleep on a phone without modifying live tasks. |
 | Live verification | TODO | Check signed-in tour replay and Phase 4 device signoff per PUNISHMENTS_RELEASE_CHECKLIST.md. |
 | Local verification | TODO | Recheck scripts/test-strikes-system.mjs on current dev before diagnosing the older krish fixtures. |
 
