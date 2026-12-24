@@ -380,10 +380,12 @@ Manual push nags require an active member session. A friend can send a bedtime n
 4. **Punishment status and moderation**
    * At assignment, set a completion deadline that defaults to seven calendar days in the member’s timezone. Staff can edit it. The task stays open when overdue and retains its deadline across months.
    * An earned punishment counts as open immediately. The queue and member task list explain a Metastrike hold when a replacement window or pending request could undo the threshold. Assignment waits for the hold to clear. An affected assigned task retains its instructions while completion is on hold.
+   * Show the earned threshold number beside the earned date in the queue and private task list. Each member starts at #1 each local month. Assignment, completion and pardon preserve the original number.
+   * Staff can pardon any open task they can manage, including held tasks. Require confirmation and a written reason. Close only that task, keep the strikes and Metastrike review independent, and show Pardoned in private history.
    * A moderator assigns a short title and optional instructions, can edit an assigned task, and completes each task individually. Completion lowers the open count by one and moves the task to history.
-   * A dated correction or Metastrike replacement cancels any disqualified open threshold. Earning it again reuses its record. Completed tasks stay in history.
+   * A dated correction or Metastrike replacement cancels any disqualified open threshold. Earning it again reuses its record. Completed and pardoned tasks stay in history.
    * In the Mod Panel roster, the Owner can review and correct strikes on every profile, including their own. Moderators can review and correct strikes on any other profile, including another Moderator or the Owner. A Moderator's own strikes require another Moderator or the Owner. The review is available for profiles with zero tasks. Corrections require a cycle date and reason. Removal also requires the exact source.
-   * Members read their own progress, tasks, and completed history. The roster includes only the signed-in member’s own open count and includes no task instructions. Effective moderators can read the queue and manage tasks. See the [accountability API contract](BACKEND_TZ_PWA_SPEC.md#23-monthly-strikes--metastrikes-accountability-system-engine).
+   * Members read their own progress, tasks, and completed and pardoned history. The roster includes only the signed-in member’s own open count and includes no task instructions. Effective moderators can read the queue and manage tasks. See the [accountability API contract](BACKEND_TZ_PWA_SPEC.md#23-monthly-strikes--metastrikes-accountability-system-engine).
 
 ### 5.7 "I Woke Up" Mechanic & State Transition Engine
 

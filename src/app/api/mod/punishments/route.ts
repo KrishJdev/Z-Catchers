@@ -72,6 +72,11 @@ export async function POST(request: Request) {
     args.p_source = source_id ?? null;
     args.p_reason = reason.trim();
     args.p_request_id = request_id;
+  } else if (action === 'pardon') {
+    if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 500) {
+      return punishmentResponse({ error: 'Enter a pardon reason of up to 500 characters.' }, 400);
+    }
+    args.p_reason = reason.trim();
   } else if (action !== 'complete') {
     return punishmentResponse({ error: 'Unknown punishment action.' }, 400);
   }

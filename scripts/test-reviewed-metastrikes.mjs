@@ -385,6 +385,24 @@ try {
     assert.ok(schema.includes(phaseMigration));
     await db.exec(phaseMigration);
   }
+  await db.exec(readFileSync('supabase/migrations/20261224170000_punishment_pardon.sql', 'utf8'));
+  const forgiven = await addMember('111111111111111124');
+  const source = await insertStrike(forgiven, heldCycle);
+  await insertStrike(forgiven, stableDates[1]);
+  await apply(forgiven, settleCycle, 'strike');
+  await db.query("UPDATE public.punishments SET status='assigned', title='Existing task' WHERE member_id=$1", [forgiven.id]);
+  const review = await submit(forgiven, heldCycle);
+  const task = await taskStatus(forgiven);
+  assert.equal(task.metastrike_hold, true);
+  const pardon = await result("SELECT public.moderate_punishment($1,$2,$3,'pardon',p_reason=>'Holiday') AS result",
+    [mod.id, mod.discord_id, task.id]);
+  assert.equal(pardon.item.status, 'pardoned');
+  assert.equal(pardon.open_count, 0);
+  await decide(mod, review.item, 'approve', source.id);
+  assert.equal((await taskStatus(forgiven)).status, 'pardoned');
+  assert.equal((await db.query('SELECT * FROM public.punishment_ledger_issues($1) WHERE punishment_id=$2',
+    [month, task.id])).rows.length, 0);
+
   const reviewedPeer = await changeRole(await addMember('111111111111111123'), 'moderator');
   const peerRequest = await submit(reviewedPeer, settleCycle);
   assert.ok((await queue(mod)).items.some(item => item.id === peerRequest.item.id));
