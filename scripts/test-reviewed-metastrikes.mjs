@@ -394,6 +394,17 @@ try {
   const review = await submit(forgiven, heldCycle);
   const task = await taskStatus(forgiven);
   assert.equal(task.metastrike_hold, true);
+  // A hold can mask the stored status in the queue. Audit the actual transition.
+  await db.exec('BEGIN');
+  await db.query("UPDATE public.punishments SET status='awaiting_assignment' WHERE id=$1", [task.id]);
+  assert.equal((await taskStatus(forgiven)).effective_status, 'pending');
+  await result("SELECT public.moderate_punishment($1,$2,$3,'pardon',p_reason=>'Holiday') AS result",
+    [mod.id, mod.discord_id, task.id]);
+  const audit = await first(`SELECT details FROM public.punishment_actions
+    WHERE punishment_id=$1 AND action='pardoned'`, [task.id]);
+  assert.equal(audit.details.previous_status, 'awaiting_assignment');
+  await db.exec('ROLLBACK');
+
   const pardon = await result("SELECT public.moderate_punishment($1,$2,$3,'pardon',p_reason=>'Holiday') AS result",
     [mod.id, mod.discord_id, task.id]);
   assert.equal(pardon.item.status, 'pardoned');

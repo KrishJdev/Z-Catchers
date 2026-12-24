@@ -160,7 +160,7 @@ BEGIN
       END IF;
       INSERT INTO public.punishment_actions(punishment_id, action, actor, occurred_at, details)
         VALUES (p_id, 'pardoned', p_actor, item.pardoned_at,
-          jsonb_build_object('reason', btrim(p_reason), 'previous_status', item.effective_status));
+          jsonb_build_object('reason', btrim(p_reason), 'previous_status', item.status));
     ELSIF item.status = 'pardoned' THEN
       IF NOT EXISTS (SELECT FROM public.punishment_actions
         WHERE punishment_id = p_id AND action = 'pardoned'

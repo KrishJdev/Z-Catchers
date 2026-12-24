@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { DateTime } from 'luxon';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { PardonReasonField } from '../src/components/ModeratorPunishmentQueue.tsx';
 import { BottomNav } from '../src/components/BottomNav.tsx';
 import { Header } from '../src/components/Header.tsx';
 import { MemberCard } from '../src/components/MemberCard.tsx';
@@ -14,6 +15,10 @@ import { withoutMetastrikeReasons } from '../src/lib/rosterPrivacy.ts';
 import { fetchMetastrikes, metastrikeAvailability, metastrikeOutcome, metastrikeDate, metastrikeQuotaLabel, metastrikeReasonError } from '../src/lib/metastrikeScreens.ts';
 
 const render = (component, props) => renderToStaticMarkup(createElement(component, props));
+const reasonField = render(PardonReasonField, {});
+assert.match(reasonField, /<textarea[^>]*name="reason"[^>]*required[^>]*>Pardoned at staff discretion\.<\/textarea>/);
+assert.doesNotMatch(reasonField, /readonly|disabled/i);
+
 const member = {
   id: 'fox',
   discord_username: 'Fox',

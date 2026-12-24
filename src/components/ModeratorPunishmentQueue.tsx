@@ -1,7 +1,7 @@
 'use client';
 
 import { getPunishmentDeadlineOptions, punishmentDeadlineInputValue } from '@/lib/sleepEngine';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import React, { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   EmptyPunishments, PunishmentDetails, PunishmentReadNotice, punishmentStatus, type Punishment,
 } from '@/components/PunishmentList';
@@ -36,6 +36,16 @@ async function readQueue(status: QueueStatus, offset: number, signal: AbortSigna
     // A network error or invalid JSON should offer the same retry as a failed dependency.
   }
   return { failure: 'unavailable' };
+}
+
+export function PardonReasonField() {
+  return (
+    <label className="block text-sm">Reason for pardon (required)
+      <textarea autoFocus name="reason" required maxLength={500} rows={3}
+        defaultValue="Pardoned at staff discretion."
+        className="mt-1 block w-full rounded-lg border border-night-border bg-night-surface p-3" />
+    </label>
+  );
 }
 
 export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged, onAccessChanged }: {
@@ -228,10 +238,7 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
                         {editor.action === 'pardon' ? (
                           <>
                             <p className="text-sm">Pardon punishment #{item.threshold_number}? This closes the task permanently. Strikes and Metastrike requests stay unchanged.</p>
-                            <label className="block text-sm">Reason for pardon (required)
-                              <textarea autoFocus name="reason" required maxLength={500} rows={3}
-                                className="mt-1 block w-full rounded-lg border border-night-border bg-night-surface p-3" />
-                            </label>
+                            <PardonReasonField />
                           </>
                         ) : editor.action === 'complete' ? (
                           <p className="text-sm">Mark this task complete?</p>
