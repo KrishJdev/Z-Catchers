@@ -1,8 +1,16 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-12-25T22:31:30.391Z
-> **Active working branch:** `codex/winter-theme` at implementation commit `8116be3`.
-> **Verification:** On `krish` at `bf75601`, `npx tsc --noEmit`, `npm run build` and `npm run test:unit` passed (64/64 suites). The same visual changes are in `8116be3` on [PR #160](https://github.com/KrishJdev/Z-Catchers/pull/160) targeting dev.
+> **Last Updated:** 2026-12-25T22:38:18+00:00
+> **Active working branch:** `codex/session-persistence` at implementation commit `49c3288` on [PR #161](https://github.com/KrishJdev/Z-Catchers/pull/161).
+> **Verification:** `npx tsc --noEmit`, `npm run test:unit` (62/62), hosted build and test, and Vercel preview build passed. All roles survived two 29-day gaps and expired after 30 idle days in PGlite.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Rolling 30-day sessions | DONE | Apply `supabase/migrations/20261226000100_rolling_sessions.sql` before app rollout. Verify cookie renewal on GET /api/auth/me and authenticated writes in browser and PWA. |
+
+Added the migration and updated `supabase/schema.sql`, `src/lib/auth.ts`, `src/app/api/auth/me/route.ts`, `scripts/test-login-and-auth.mjs`, `.env.example`, `src/lib/environmentIsolation.mjs`, `BACKEND_TZ_PWA_SPEC.md` and `HANDOFF.md`. Rolling expiry replaces the earlier 72-hour proposal for all roles. Renewal preserves Discord sign-in time. Passive polling cannot renew sessions. No production changes.
+
+### Winter theme verification from PR #160
 
 **Additional snow effects**
 

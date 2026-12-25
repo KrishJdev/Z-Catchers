@@ -48,6 +48,9 @@ await db.exec(migration);
 await db.exec('GRANT SELECT, INSERT, UPDATE ON public.members TO service_role');
 await db.exec(phaseThree);
 await db.exec(phaseFour);
+const rolling = readFileSync('supabase/migrations/20261226000100_rolling_sessions.sql', 'utf8');
+assert.ok(schema.includes(rolling));
+await db.exec(rolling);
 await db.exec('SET ROLE service_role');
 await assert.rejects(() => db.query(`INSERT INTO public.members (discord_username, discord_id, journal_url, bedtime_local, timezone)
   VALUES ('Legacy Enrollment', '2229', 'https://discord.com/channels/1/2', '23:00', 'UTC')`), { code: '42501' });
@@ -157,13 +160,43 @@ try {
   const peerCookie = await signIn(peer);
   const memberCookie = await signIn(member);
   const candidateCookie = await signIn(candidate);
+  for (const account of [member, mod, owner]) {
+    const cookie = await signIn(account);
+    const elapse = (days) => db.query(`UPDATE public.member_sessions SET
+      signed_in_at = signed_in_at - make_interval(days => $2),
+      idle_expires_at = idle_expires_at - make_interval(days => $2),
+      expires_at = expires_at - make_interval(days => $2)
+      WHERE token_digest = $1`, [digest(cookie), days]);
+    const state = async () => (await db.query(
+      'SELECT * FROM public.member_sessions WHERE token_digest = $1', [digest(cookie)])).rows[0];
+    for (const days of [29, 29]) {
+      await elapse(days);
+      const before = await state();
+      const res = await authMe(request('/api/auth/me', cookie));
+      assert.equal((await res.json()).member.id, account.id);
+      const after = await state();
+      assert.deepEqual(after.signed_in_at, before.signed_in_at);
+      assert.deepEqual(after.idle_expires_at, after.expires_at);
+      assert.ok(Math.abs(after.expires_at.getTime() - Date.now() - 30 * 86400000) < 10000);
+      const header = res.headers.get('set-cookie');
+      assert.ok(header.startsWith(cookie + ';'));
+      assert.ok(header.includes('Expires=' + after.expires_at.toUTCString()));
+      assert.match(header, /HttpOnly/);
+      assert.match(header, /Secure/);
+    }
+    await elapse(30);
+    const expired = await authMe(request('/api/auth/me', cookie));
+    assert.equal((await expired.json()).authenticated, false);
+    assert.equal(expired.headers.get('set-cookie'), null);
+  }
+
   const stored = (await db.query(`SELECT token_digest,
     round(extract(epoch FROM (idle_expires_at - signed_in_at))) AS idle,
     round(extract(epoch FROM (expires_at - signed_in_at))) AS absolute
     FROM public.member_sessions WHERE token_digest = $1`, [digest(modCookie)])).rows[0];
   assert.equal(stored.token_digest, digest(modCookie));
-  assert.equal(Number(stored.idle), 12 * 3600);
-  assert.equal(Number(stored.absolute), 7 * 86400);
+  assert.equal(Number(stored.idle), 30 * 86400);
+  assert.equal(Number(stored.absolute), 30 * 86400);
 
   const signedLegacyPayload = Buffer.from(JSON.stringify({ memberId: owner.id, discordId: owner.discord_id,
     exp: Date.now() + 60_000 })).toString('base64url');
