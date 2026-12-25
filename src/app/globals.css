@@ -104,7 +104,34 @@ nav {
   height: 6px;
   pointer-events: none;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='6'%3E%3Cpath fill='%23F5EBE1' d='M0 4Q17 4 30 2T72 3T125 4Q143 0 168 3T235 4T278 2T320 4V6H0Z'/%3E%3C/svg%3E") repeat-x bottom;
-  opacity: 0.56;
+  opacity: 0.8;
+}
+
+[data-season="winter"] [data-snow-cap] {
+  position: relative;
+}
+
+[data-season="winter"] [data-snow-cap]::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  top: -4px;
+  right: 6%;
+  width: min(42%, 210px);
+  height: 12px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 210 12' preserveAspectRatio='none'%3E%3Cpath fill='%23F5EBE1' d='M0 5Q9 3 19 4Q32 0 54 4Q60 6 55 7Q35 5 22 7T0 5M68 5Q75 2 93 4Q102 0 119 2Q129 -1 146 3Q159 4 169 2T210 5Q204 7 191 7Q184 7 183 10Q180 13 176 10Q174 7 157 8Q135 6 121 9Q113 11 110 8Q107 6 95 7T68 5Z'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  opacity: 0.78;
+}
+
+[data-season="winter"] section:nth-child(even) > [data-snow-cap]::before {
+  right: auto;
+  left: 12%;
+  transform: scaleX(-1);
+}
+
+[data-season="winter"] .winter-scene > [data-snow-cap]::before {
+  top: -1px;
+  width: 68%;
 }
 
 [data-season="winter"] .winter-scene {
@@ -119,7 +146,7 @@ nav {
   overflow: hidden;
   pointer-events: none;
   color: #F5EBE1;
-  mask-image: linear-gradient(to right, #120F0D, rgb(18 15 13 / 40%) 28% 72%, #120F0D);
+  mask-image: linear-gradient(to right, #120F0D, rgb(18 15 13 / 62%) 28% 72%, #120F0D);
 }
 
 .winter-snow span {
@@ -140,13 +167,14 @@ nav {
 }
 
 /* Keep some flakes in the gutters even when the roster fills the screen. */
-.winter-snow .snow-edge {
+.winter-snow .snow-left,
+.winter-snow .snow-right {
   left: clamp(8px, 2vw, 32px);
-  margin-left: -6px;
+  translate: -50% 0;
   --drift: 3px;
 }
 
-.winter-snow .snow-edge:nth-child(12n + 7) {
+.winter-snow .snow-right {
   left: calc(100% - clamp(8px, 2vw, 32px));
   --drift: -3px;
 }
@@ -158,7 +186,7 @@ nav {
 }
 
 @media (max-width: 767px) {
-  .winter-snow span:nth-child(n + 25) {
+  .winter-snow span:nth-child(n + 49) {
     display: none;
   }
 }

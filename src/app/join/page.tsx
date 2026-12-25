@@ -226,7 +226,7 @@ function JoinPageContent() {
       </div>
 
       {/* Main Card Container */}
-      <div className="w-full max-w-md bg-night-surface border border-night-border rounded-2xl shadow-2xl p-6 sm:p-7 relative overflow-hidden">
+      <div data-snow-cap="" className="w-full max-w-md bg-night-surface border border-night-border rounded-2xl shadow-2xl p-6 sm:p-7 relative overflow-hidden">
         {/* Subtle Warm Amber Glow Behind Mascot */}
         <div className="absolute -top-16 -right-16 w-32 h-32 bg-status-amber/10 rounded-full blur-2xl pointer-events-none" />
 

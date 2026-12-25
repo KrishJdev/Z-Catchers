@@ -5,7 +5,7 @@ import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseAppearance, latestAppearance } from '../src/lib/appearance.ts';
-import { AppearanceProvider, Snowfall, WinterThemeControl } from '../src/components/Appearance.tsx';
+import { AppearanceProvider, Snowfall, Snowfield, WinterThemeControl } from '../src/components/Appearance.tsx';
 
 const off = { winter_enabled: false, revision: 0 };
 const on = { winter_enabled: true, revision: 1 };
@@ -19,7 +19,15 @@ const initial = renderToStaticMarkup(createElement(AppearanceProvider, null,
   createElement(WinterThemeControl), createElement(Snowfall)));
 assert.match(initial, /role="switch" aria-checked="false"[^>]+disabled/);
 assert.doesNotMatch(initial, /winter-snow/);
+const snow = renderToStaticMarkup(createElement(Snowfield));
+assert.match(snow, /aria-hidden="true" class="winter-snow"/);
+assert.equal(snow.match(/<span/g).length, 96);
+assert.equal(snow.match(/<svg/g).length, 24);
+for (const side of ['left', 'right']) assert.equal(snow.match(new RegExp('snow-' + side, 'g')).length, 8);
 const read = path => readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
+const css = read('src/app/globals.css');
+assert.match(css, /max-width: 767px[^}]+nth-child\(n \+ 49\)[^}]+display: none/);
+assert.match(css, /\[data-season="winter"\] \[data-snow-cap\]::before[^}]+pointer-events: none/);
 assert.match(read('src/components/ModDrawer.tsx'), /isOwner && activeTab === 'webhook' && \(\s*<div[^>]*>\s*<WinterThemeControl/);
 assert.match(read('src/app/globals.css'), /prefers-reduced-motion: reduce[^}]+animation-play-state: paused/);
 

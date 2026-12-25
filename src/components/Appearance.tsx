@@ -78,17 +78,21 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
 export function Snowfall() {
   const appearance = useContext(AppearanceContext);
   if (!appearance?.saved?.winter_enabled) return null;
+  return <Snowfield />;
+}
+
+export function Snowfield() {
   return (
     <div aria-hidden="true" className="winter-snow">
-      {Array.from({ length: 48 }, (_, i) => {
-        const seconds = 24 + (i * 7) % 19;
+      {Array.from({ length: 96 }, (_, i) => {
         const edge = i % 6 === 0;
-        const crystal = edge || i % 12 === 3;
+        const crystal = i % 12 === 0 || i % 12 === 7 || i % 12 === 3;
+        const seconds = (crystal ? 24 : 31) + (i * 7) % 17;
         return (
-          <span key={i} className={edge ? 'snow-edge' : undefined} style={{
+          <span key={i} className={edge ? (i % 24 < 12 ? 'snow-left' : 'snow-right') : undefined} style={{
             left: edge ? undefined : `${(i * 61.8 + 2) % 100}%`,
-            width: crystal ? 12 + i % 5 : 2 + i % 3,
-            opacity: crystal ? 0.5 : 0.26 + (i % 4) * 0.09,
+            width: crystal ? 13 + i % 6 : 2 + i % 4,
+            opacity: crystal ? 0.64 : 0.32 + (i % 5) * 0.09,
             animationDuration: `${seconds}s`,
             animationDelay: `-${seconds * ((i * 37 + 17) % 101) / 101}s`,
           }}>
