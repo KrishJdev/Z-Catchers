@@ -99,6 +99,7 @@ export function StatusBucket({
       <button
         type="button"
         id={`bucket-heading-${bucketKey}`}
+        data-snow-cap=""
         onClick={handleToggle}
         aria-expanded={isDisplayedExpanded}
         aria-controls={contentId}

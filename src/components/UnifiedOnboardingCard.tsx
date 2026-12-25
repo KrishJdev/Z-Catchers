@@ -321,6 +321,7 @@ export function UnifiedOnboardingCard({
   return (
     <section
       aria-label="App Setup Guide"
+      data-snow-cap=""
       className="relative mb-6 rounded-2xl border border-night-border/80 bg-night-surface/95 p-4 sm:p-5 shadow-lg backdrop-blur-sm"
     >
       {/* Dismiss Button */}
