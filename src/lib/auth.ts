@@ -474,7 +474,7 @@ function durationSeconds(value: string | undefined, fallback: number, multiplier
   return Number.isInteger(units) && units > 0 && units <= maximum ? units * multiplier : fallback * multiplier;
 }
 
-const idleSeconds = () => durationSeconds(process.env.SESSION_IDLE_HOURS, 12, 3600, 168);
+const idleSeconds = () => durationSeconds(process.env.SESSION_IDLE_HOURS, 72, 3600, 168);
 const staffSeconds = () => durationSeconds(process.env.STAFF_SESSION_ABSOLUTE_DAYS, 7, 86400, 30);
 const memberSeconds = () => durationSeconds(process.env.MEMBER_SESSION_ABSOLUTE_DAYS, 30, 86400, 90);
 export const recentSignInSeconds = () => durationSeconds(process.env.STAFF_RECENT_SIGN_IN_MINUTES, 15, 60, 60);

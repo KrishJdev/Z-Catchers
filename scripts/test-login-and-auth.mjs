@@ -157,12 +157,27 @@ try {
   const peerCookie = await signIn(peer);
   const memberCookie = await signIn(member);
   const candidateCookie = await signIn(candidate);
+  // Simulate closing the app after waking up and returning at bedtime.
+  const returningCookie = await signIn(member);
+  const elapse = (hours) => db.query(`UPDATE public.member_sessions SET
+    signed_in_at = signed_in_at - make_interval(hours => $2),
+    idle_expires_at = idle_expires_at - make_interval(hours => $2),
+    expires_at = expires_at - make_interval(hours => $2)
+    WHERE token_digest = $1`, [digest(returningCookie), hours]);
+  const reopen = () => expect(authMe(request('/api/auth/me', returningCookie)), 200);
+  await elapse(16);
+  assert.equal((await reopen()).member?.id, member.id);
+  await elapse(60); // Beyond the initial deadline, within the renewed window.
+  assert.equal((await reopen()).member?.id, member.id);
+  await elapse(73);
+  assert.equal((await reopen()).authenticated, false);
+
   const stored = (await db.query(`SELECT token_digest,
     round(extract(epoch FROM (idle_expires_at - signed_in_at))) AS idle,
     round(extract(epoch FROM (expires_at - signed_in_at))) AS absolute
     FROM public.member_sessions WHERE token_digest = $1`, [digest(modCookie)])).rows[0];
   assert.equal(stored.token_digest, digest(modCookie));
-  assert.equal(Number(stored.idle), 12 * 3600);
+  assert.equal(Number(stored.idle), 72 * 3600);
   assert.equal(Number(stored.absolute), 7 * 86400);
 
   const signedLegacyPayload = Buffer.from(JSON.stringify({ memberId: owner.id, discordId: owner.discord_id,
