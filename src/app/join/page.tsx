@@ -3,6 +3,7 @@
 import React, { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { FoxMascot } from '@/components/FoxMascot';
+import { Snowfall } from '@/components/Appearance';
 import { detectUserTimezone } from '@/lib/timezone';
 import { TimezoneSelect } from '@/components/TimezoneSelect';
 import {
@@ -211,10 +212,11 @@ function JoinPageContent() {
   };
 
   return (
-    <main className="min-h-[100dvh] bg-night-bg flex flex-col items-center justify-center px-4 py-8 sm:py-12 pt-[calc(2rem+env(safe-area-inset-top,0px))] pb-[calc(2.5rem+env(safe-area-inset-bottom,0px))]">
+    <main className="winter-scene min-h-[100dvh] bg-night-bg flex flex-col items-center justify-center px-4 py-8 sm:py-12 pt-[calc(2rem+env(safe-area-inset-top,0px))] pb-[calc(2.5rem+env(safe-area-inset-bottom,0px))]">
+      <Snowfall />
       {/* Brand Header with Sleepy Fox Mascot */}
       <div className="flex flex-col items-center text-center mb-6 animate-fade-in">
-        <FoxMascot state="logo" size={56} className="mb-3 drop-shadow-lg" />
+        <FoxMascot state="logo" size={56} className="winter-brand mb-3 drop-shadow-lg" />
         <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-cream-primary">
           Z Catchers
         </h1>
@@ -224,7 +226,7 @@ function JoinPageContent() {
       </div>
 
       {/* Main Card Container */}
-      <div className="w-full max-w-md bg-night-surface border border-night-border rounded-2xl shadow-2xl p-6 sm:p-7 relative overflow-hidden">
+      <div data-snow-cap="" className="w-full max-w-md bg-night-surface border border-night-border rounded-2xl shadow-2xl p-6 sm:p-7 relative overflow-hidden">
         {/* Subtle Warm Amber Glow Behind Mascot */}
         <div className="absolute -top-16 -right-16 w-32 h-32 bg-status-amber/10 rounded-full blur-2xl pointer-events-none" />
 

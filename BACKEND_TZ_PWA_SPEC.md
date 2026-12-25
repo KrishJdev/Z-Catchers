@@ -377,6 +377,14 @@ Apply `20261201_reviewed_metastrikes.sql` before deploying the reviewed screens.
 
 ## 3. PWA & Web Push Notification Engine
 
+### Shared appearance
+
+Apply `20261225221200_winter_theme.sql` before deploying. The single `site_appearance` row starts with winter disabled and revision zero. The service role can read this row. Browser roles have no direct access.
+
+`GET /api/appearance` is public and returns only `winter_enabled` and `revision` with `Cache-Control: no-store`. A failed read returns 503. Clients start in Warm Dark and keep the newest confirmed revision through transient failures. Refresh on load, foreground return, reconnect and every 60 seconds while visible.
+
+`POST /api/mod` accepts `action: "set_winter_theme"`, a boolean `winter_enabled` and an integer `expected_revision`. Require a same-origin request and a recent Owner sign-in. The service-only function locks the live Owner and appearance row, rechecks the session and rejects a stale revision with 409. Return 428 for a sign-in that needs renewal. Each actual change increments the revision and records the old and new values in `moderation_actions.details` with a null target in the same transaction. The Owner immediately applies the returned state.
+
 ### 3.1 Service Worker (`public/sw.js`)
 Must be placed in the public directory to intercept push payloads and handle deep links.
 

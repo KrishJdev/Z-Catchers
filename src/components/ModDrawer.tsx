@@ -14,6 +14,7 @@ import { ModeratorMetastrikeQueue } from '@/components/ModeratorMetastrikeQueue'
 import { ModeratorStrikeReview } from '@/components/ModeratorStrikeReview';
 import { ResponsiveDialog } from '@/components/ResponsiveDialog';
 import { CommunityAdmissionControls } from '@/components/CommunityAdmissionControls';
+import { WinterThemeControl } from '@/components/Appearance';
 import { RosterRoleAction, type ModeratorRoleChange } from '@/components/RosterRoleAction';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { FoxMascot } from './FoxMascot';
@@ -1672,6 +1673,7 @@ export function ModDrawer({
           )}
           {isOwner && activeTab === 'webhook' && (
             <div className="space-y-4">
+              <WinterThemeControl />
               <div className="rounded-2xl border border-night-border bg-night-elevated p-4">
                 <div className="flex items-start gap-3">
                   <div className="rounded-xl border border-status-amber/30 bg-night-surface p-2.5">
