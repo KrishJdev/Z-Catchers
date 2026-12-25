@@ -112,6 +112,10 @@ A cozy, minimalist fox mascot serves as the companion and visual anchor of Z Cat
   3. **Sleeping / Quiet Hours:** Curled-up sleeping fox with subtle floating "Zzz" accents displayed when the viewer's own Sleep Shield is active, or when a status bucket is empty (*"Every fox in this den is fast asleep"*).
 * **PWA & Notification Assets:** PWA app icons and Web Push notification badge feature the minimalist Sleepy Fox mascot silhouette and sleeping profile.
 
+### 3.4 Winter theme
+
+The Owner can turn winter on or off for everyone under **Mod Panel → Advanced → Appearance**. The switch starts off and stays at its saved value until the Owner changes it. The website and installed app share the same setting, including sign-in and joining. Open views update within a minute of a successful change while online. Returning to the app or reconnecting triggers another check. Appearance must never delay sign-in, roster loading or check-in.
+
 ## 4. Database Schema & Data Models
 
 ### 4.1 `members` Table

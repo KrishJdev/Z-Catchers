@@ -1,8 +1,28 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-12-24T22:10:13+05:30
-> **Active working branch:** `codex/punishment-pardon-numbering` at implementation commit `7e0de1a` on [PR #157](https://github.com/KrishJdev/Z-Catchers/pull/157).
-> **Verification:** `npx tsc --noEmit`, screen, held-task and API suites passed. Edge at 360 and 1200 pixels verified preset submission, blank rejection and editing using simulated responses. All 62 unit suites and hosted build and Supabase smoke passed on the preceding PR revision. The full `npm run test:unit` rerun was in progress at push. See [current checks](https://github.com/KrishJdev/Z-Catchers/pull/157/checks).
+> **Last Updated:** 2026-12-25T22:31:30.391Z
+> **Active working branch:** `codex/winter-theme` at implementation commit `8116be3`.
+> **Verification:** On `krish` at `bf75601`, `npx tsc --noEmit`, `npm run build` and `npm run test:unit` passed (64/64 suites). The same visual changes are in `8116be3` on [PR #160](https://github.com/KrishJdev/Z-Catchers/pull/160) targeting dev.
+
+**Additional snow effects**
+
+Updated `src/components/Appearance.tsx` and `src/app/globals.css` to show 48 flakes on phones and 96 on desktop with varied sizes and drift speeds. Added decorative snow caps in `src/app/join/page.tsx`, `src/components/StatusBucket.tsx` and `src/components/UnifiedOnboardingCard.tsx`. Updated `scripts/test-winter-theme.mjs`, `DESIGN_SYSTEM.md` and `HANDOFF.md`. No additional migration.
+
+Edge checks with simulated sessions at 375, 390 and 1366 px passed for mobile and desktop flake counts, reduced motion, keyboard toggling, off-state removal, scrolling and check-in reachability. Review hosted checks for PR #160 and follow the rollout below.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| [Winter theme](WINTER_THEME_PLAN.md) and snowfall | DONE | Review the isolated change against dev. The leaderboard remains in its own PR. |
+| Additional snow effects | DONE | Verify on an installed PWA during rollout. |
+| Winter release | TODO | Apply the migration before the app rollout. Verify the default, Owner change and rollback with two signed-in sessions and an installed PWA. |
+
+**Winter changes**
+
+- Added `supabase/migrations/20261225221200_winter_theme.sql`, `src/app/api/appearance/route.ts` and `src/lib/appearance.ts`. Updated `supabase/schema.sql` and `src/app/api/mod/route.ts`. The shared switch starts off. A recent Owner session, a matching revision and a successful audit insert are required for changes.
+- Added `src/components/Appearance.tsx`. Updated `src/components/ModDrawer.tsx`, `src/components/FoxMascot.tsx`, `src/components/Header.tsx`, `src/app/layout.tsx`, `src/app/globals.css`, `src/app/page.tsx` and `src/app/join/page.tsx`. Mod Panel → Advanced → Appearance controls the scarf, glow, header snow and gentle background snowfall. Reduced motion keeps flakes still.
+- Added `WINTER_THEME_PLAN.md` and `scripts/test-winter-theme.mjs`. Updated `scripts/run-tests.mjs`, `PROJECT_SPEC.md`, `BACKEND_TZ_PWA_SPEC.md`, `DESIGN_SYSTEM.md` and `HANDOFF.md`.
+- Verified API and database behavior using PGlite. Edge with simulated sessions at 375, 390 and 1366 px covered an eight-person roster across four time zones including Asia/Kolkata, keyboard switching, role visibility, reconnect, foreground refresh, scrolling, check-in reachability, reduced motion, sign-in and join. No live migration, real Discord session, physical device verification or production deployment.
+
 > **Target Integration Branch:** `dev`  
 > **Production Branch:** `main`  
 > **Merged Integration Pull Requests:** [#14 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/14), [#16 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/16), [#17 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/17), [#18 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/18), [#19 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/19), [#21 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/21), [#23 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/23), [#25 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/25), [#27 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/27), [#44 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/44), [#49 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/49), [#51 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/51), [#53 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/53), [#54 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/54), [#55 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/55), [#56 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/56), [#57 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/57), [#58 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/58), [#60 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/60), [#72 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/72), [#73 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/73), [#74 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/74), [#75 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/75), [#77 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/77), [#78 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/78), [#80 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/80), [#82 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/82), [#84 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/84), [#85 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/85), [#86 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/86), [#87 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/87), [#89 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/89), [#90 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/90), [#91 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/91), [#92 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/92), [#93 [MERGED]](https://github.com/KrishJdev/Z-Catchers/pull/93)  

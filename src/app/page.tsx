@@ -7,6 +7,7 @@ import { TourChoice, UnifiedOnboardingCard } from '@/components/UnifiedOnboardin
 import { StatusBucket } from '@/components/StatusBucket';
 import { MemberCard } from '@/components/MemberCard';
 import { FoxMascot } from '@/components/FoxMascot';
+import { Snowfall } from '@/components/Appearance';
 import { MyScheduleModal } from '@/components/MyScheduleModal';
 import { ModDrawer } from '@/components/ModDrawer';
 import { PushModal } from '@/components/PushModal';
@@ -860,7 +861,8 @@ export default function HomePage() {
 
   if (!showRoster) {
     return (
-      <main className="flex min-h-screen flex-col items-center justify-center bg-night-bg text-cream-primary p-4">
+      <main className="winter-scene flex min-h-screen flex-col items-center justify-center bg-night-bg text-cream-primary p-4">
+        <Snowfall />
         <FoxMascot state="sleeping" size={56} className="animate-pulse mb-3" />
         <h1 className="text-xl font-bold tracking-tight">Z Catchers</h1>
         {sessionRetry || <p className="text-xs text-cream-secondary mt-1">Entering the Fox Den...</p>}
@@ -869,7 +871,8 @@ export default function HomePage() {
   }
 
   return (
-    <main className="flex min-h-screen flex-col bg-night-bg">
+    <main className="winter-scene flex min-h-screen flex-col bg-night-bg">
+      <Snowfall />
       {sessionRetry}
       <Header
         viewerTimezone={viewerTimezone}

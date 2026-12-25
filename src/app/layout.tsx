@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { AppearanceProvider } from '@/components/Appearance';
 import { DiscordJournalHandoff } from '@/components/DiscordJournalHandoff';
 import './globals.css';
 
@@ -44,7 +45,7 @@ export default function RootLayout({
         suppressHydrationWarning
       >
         <div className="w-full flex-1 flex flex-col bg-night-bg">
-          {children}
+          <AppearanceProvider>{children}</AppearanceProvider>
         </div>
         <DiscordJournalHandoff />
       </body>

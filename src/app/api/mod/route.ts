@@ -16,6 +16,7 @@ import { resolveMemberStrikeCounts, modAdjustPasses, modClearMetastrikeLog } fro
 import { punishmentDependencyResponse, punishmentResponse, punishmentRpcResponse, UUID_PATTERN } from '@/lib/punishments';
 import { DateTime } from 'luxon';
 import { sharedRosterMember } from '@/lib/rosterPrivacy';
+import { isRevision, parseAppearance } from '@/lib/appearance';
 import { COMMUNITY_ADMISSION_ACTIONS, DISCORD_ID_PATTERN, getCommunityAdmission, type CommunityAdmissionAction } from '@/lib/communityAdmission';
 
 const DISCORD_JOURNAL_REGEX = /^https:\/\/(ptb\.|canary\.)?discord\.com\/channels\/\d+\/\d+(\/\d+)?$/;
@@ -177,8 +178,8 @@ export async function POST(request: Request) {
 
     const { action } = body;
     datedCorrection = action === 'add_strike' || action === 'remove_strike';
-    if (action === 'set_moderator' && !origin) {
-      return NextResponse.json({ error: 'Moderator assignment requires a same-origin request.' }, { status: 403 });
+    if ((action === 'set_moderator' || action === 'set_winter_theme') && !origin) {
+      return NextResponse.json({ error: 'This action requires a same-origin request.' }, { status: 403 });
     }
 
     const auth = await verifyModeratorSession(request);
@@ -189,7 +190,7 @@ export async function POST(request: Request) {
     }
     const { actor } = auth;
     const identity = staffIdentity(actor);
-    const ownerOnly = ['set_community_admission', 'set_moderator', 'delete_member', 'purge_seed_members', 'adjust_passes', 'adjust_strikes',
+    const ownerOnly = ['set_winter_theme', 'set_community_admission', 'set_moderator', 'delete_member', 'purge_seed_members', 'adjust_passes', 'adjust_strikes',
       'clear_metastrike_log', 'clear_strike_log'].includes(action);
     if (ownerOnly && actor.role !== 'owner') {
       return NextResponse.json({ error: 'Owner access is required.' }, { status: 403 });
@@ -199,6 +200,19 @@ export async function POST(request: Request) {
       if (reauthenticate) return reauthenticate;
     }
     if (action === 'set_moderator') return await setModerator(actor, body);
+    if (action === 'set_winter_theme') {
+      const { winter_enabled, expected_revision } = body;
+      if (typeof winter_enabled !== 'boolean' || !isRevision(expected_revision)) {
+        return NextResponse.json({ error: 'Supply a theme setting and revision.' }, { status: 400 });
+      }
+      const { data, error } = await supabaseAdmin.rpc('set_winter_theme', {
+        ...identity, p_session_digest: actor.sessionDigest, p_recent_seconds: recentSignInSeconds(),
+        p_winter_enabled: winter_enabled, p_expected_revision: expected_revision,
+      });
+      const saved = parseAppearance(data);
+      if (error || !saved) return staffWriteError(error);
+      return NextResponse.json(saved, { headers: { 'Cache-Control': 'no-store' } });
+    }
     if (action === 'set_community_admission') {
       const { discord_id, decision } = body;
       if (typeof discord_id !== 'string' || !DISCORD_ID_PATTERN.test(discord_id) ||
