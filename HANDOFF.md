@@ -1,12 +1,19 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-12-25T22:22:36.877Z
-> **Active working branch:** `codex/winter-theme` at implementation commit `cad8c61`.
-> **Verification:** On `krish` at `b07dd06`, `npx tsc --noEmit`, `npm run build` and `npm run test:unit` passed (64/64 suites). The isolated review branch at `cad8c61` also passed TypeScript and the winter and moderation drawer suites.
+> **Last Updated:** 2026-12-25T22:31:30.391Z
+> **Active working branch:** `codex/winter-theme` at implementation commit `8116be3`.
+> **Verification:** On `krish` at `bf75601`, `npx tsc --noEmit`, `npm run build` and `npm run test:unit` passed (64/64 suites). The same visual changes are in `8116be3` on [PR #160](https://github.com/KrishJdev/Z-Catchers/pull/160) targeting dev.
+
+**Additional snow effects**
+
+Updated `src/components/Appearance.tsx` and `src/app/globals.css` to show 48 flakes on phones and 96 on desktop with varied sizes and drift speeds. Added decorative snow caps in `src/app/join/page.tsx`, `src/components/StatusBucket.tsx` and `src/components/UnifiedOnboardingCard.tsx`. Updated `scripts/test-winter-theme.mjs`, `DESIGN_SYSTEM.md` and `HANDOFF.md`. No additional migration.
+
+Edge checks with simulated sessions at 375, 390 and 1366 px passed for mobile and desktop flake counts, reduced motion, keyboard toggling, off-state removal, scrolling and check-in reachability. Review hosted checks for PR #160 and follow the rollout below.
 
 | Milestone | Status | Next step |
 | --- | --- | --- |
 | [Winter theme](WINTER_THEME_PLAN.md) and snowfall | DONE | Review the isolated change against dev. The leaderboard remains in its own PR. |
+| Additional snow effects | DONE | Verify on an installed PWA during rollout. |
 | Winter release | TODO | Apply the migration before the app rollout. Verify the default, Owner change and rollback with two signed-in sessions and an installed PWA. |
 
 **Winter changes**
