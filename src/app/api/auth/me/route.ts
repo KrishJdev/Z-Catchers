@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { supabaseAdmin, Member, getInMemorySleepLogs } from '@/lib/db';
 import {
   getRequestSession,
+  renewForegroundCookie,
   SessionUnavailableError,
   sanitizeMember,
 } from '@/lib/auth';
@@ -96,9 +97,11 @@ export async function GET(request: Request) {
       sanitized.in_bed_at = null;
     }
 
-    return NextResponse.json({ authenticated: true, member: sanitized }, {
+    const response = NextResponse.json({ authenticated: true, member: sanitized }, {
       headers: { 'Cache-Control': 'private, no-store' },
     });
+    renewForegroundCookie(request, response, session);
+    return response;
   } catch (err: unknown) {
     const unavailable = err instanceof SessionUnavailableError;
     return NextResponse.json({ error: 'Could not verify your session. Try again.' }, {

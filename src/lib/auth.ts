@@ -11,6 +11,7 @@ interface SessionRecord {
   discordId: string;
   role: Member['role'];
   signedInAt: string;
+  expiresAt?: string;
 }
 
 interface RequestSession extends SessionRecord {
@@ -474,27 +475,40 @@ function durationSeconds(value: string | undefined, fallback: number, multiplier
   return Number.isInteger(units) && units > 0 && units <= maximum ? units * multiplier : fallback * multiplier;
 }
 
-const idleSeconds = () => durationSeconds(process.env.SESSION_IDLE_HOURS, 72, 3600, 168);
-const staffSeconds = () => durationSeconds(process.env.STAFF_SESSION_ABSOLUTE_DAYS, 7, 86400, 30);
-const memberSeconds = () => durationSeconds(process.env.MEMBER_SESSION_ABSOLUTE_DAYS, 30, 86400, 90);
+const sessionSeconds = 30 * 86400;
 export const recentSignInSeconds = () => durationSeconds(process.env.STAFF_RECENT_SIGN_IN_MINUTES, 15, 60, 60);
 
 function digestToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
-function readSessionDigest(request: Request): string | null {
+function readSessionToken(request: Request): string | null {
   if (request.method !== 'GET' && request.method !== 'HEAD' && !isSameOriginMutation(request)) return null;
   const cookies = request.headers.get('cookie')?.split(';') ?? [];
   const sessionCookies = cookies.map(cookie => cookie.trim()).filter(cookie => cookie.startsWith(SESSION_COOKIE_NAME + '='));
   if (sessionCookies.length !== 1) return null;
   const token = sessionCookies[0].slice(SESSION_COOKIE_NAME.length + 1);
-  return sessionTokenPattern.test(token) ? digestToken(token) : null;
+  return sessionTokenPattern.test(token) ? token : null;
 }
 
 export class SessionUnavailableError extends Error {
   constructor(readonly databaseCode?: string) {
     super('Could not verify your session. Try again.');
+  }
+}
+
+function sessionCookie(token: string, expiresAt: string) {
+  return {
+    name: SESSION_COOKIE_NAME, value: token, httpOnly: true,
+    secure: process.env.NODE_ENV === 'production', sameSite: 'lax' as const,
+    path: '/', expires: new Date(expiresAt),
+  };
+}
+
+export function renewForegroundCookie(request: Request, response: NextResponse, session: RequestSession) {
+  const token = readSessionToken(request);
+  if (token && session.expiresAt && isSameOriginMutation(request)) {
+    response.cookies.set(sessionCookie(token, session.expiresAt));
   }
 }
 
@@ -506,31 +520,31 @@ export async function startDiscordSession(
   const token = 's2_' + crypto.randomBytes(32).toString('base64url');
   const { data: expiresAt, error } = await supabaseAdmin.rpc('create_admitted_member_session', {
     p_member_id: profile.id, p_discord_id: profile.discord_id, p_access_version: profile.access_version,
-    p_token_digest: digestToken(token), p_idle_seconds: idleSeconds(),
-    p_staff_seconds: staffSeconds(), p_member_seconds: memberSeconds(), p_guild_verified: guildVerified,
+    p_token_digest: digestToken(token), p_idle_seconds: sessionSeconds,
+    p_staff_seconds: sessionSeconds, p_member_seconds: sessionSeconds, p_guild_verified: guildVerified,
   });
   if (error || !expiresAt) throw new SessionUnavailableError(error?.code);
-  response.cookies.set({
-    name: SESSION_COOKIE_NAME,
-    value: token,
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    path: '/',
-    expires: new Date(expiresAt),
-  });
+  response.cookies.set(sessionCookie(token, expiresAt));
   response.headers.set('Cache-Control', 'private, no-store');
 }
 
 async function readRequestSession(request: Request): Promise<RequestSession | null> {
-  const digest = readSessionDigest(request);
-  if (!digest) return null;
+  const token = readSessionToken(request);
+  if (!token) return null;
+  const digest = digestToken(token);
   const { supabaseAdmin } = await import('@/lib/db');
+  const write = request.method !== 'GET' && request.method !== 'HEAD';
+  const foreground = request.method === 'GET' && new URL(request.url).pathname === '/api/auth/me';
   const { data, error } = await supabaseAdmin.rpc('read_member_session', {
-    p_token_digest: digest, p_idle_seconds: idleSeconds(),
-    p_touch: (request.method !== 'GET' && request.method !== 'HEAD') || new URL(request.url).pathname === '/api/auth/me',
+    p_token_digest: digest, p_idle_seconds: sessionSeconds,
+    p_touch: write || (foreground && isSameOriginMutation(request)),
   });
   if (error) throw new SessionUnavailableError(error.code);
+  // Next route handlers share a mutable response cookie store across write endpoints.
+  if (write && data?.expiresAt && 'cookies' in request) {
+    const { cookies } = await import('next/headers');
+    (await cookies()).set(sessionCookie(token, data.expiresAt));
+  }
   return data ? { ...(data as SessionRecord), digest } : null;
 }
 
@@ -545,8 +559,9 @@ export function getRequestSession(request: Request): Promise<RequestSession | nu
 }
 
 export async function revokeRequestSession(request: Request): Promise<void> {
-  const digest = readSessionDigest(request);
-  if (!digest) return;
+  const token = readSessionToken(request);
+  if (!token) return;
+  const digest = digestToken(token);
   const { supabaseAdmin } = await import('@/lib/db');
   const { error } = await supabaseAdmin.rpc('revoke_member_session', { p_token_digest: digest });
   if (error) throw new SessionUnavailableError(error.code);
