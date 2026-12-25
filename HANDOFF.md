@@ -1,14 +1,14 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-12-25T22:27:14+00:00
-> **Active working branch:** `codex/session-persistence` at implementation commit `42ea3d0` on [PR #161](https://github.com/KrishJdev/Z-Catchers/pull/161).
-> **Verification:** `npx tsc --noEmit` and `npm run test:unit` passed (62/62). A simulated 16-hour absence failed before the fix. Reopening after 16 hours and another 60 hours now succeeds, and 73 idle hours still expires the session.
+> **Last Updated:** 2026-12-25T22:38:18+00:00
+> **Active working branch:** `codex/session-persistence` at implementation commit `49c3288` on [PR #161](https://github.com/KrishJdev/Z-Catchers/pull/161).
+> **Verification:** `npx tsc --noEmit`, `npm run test:unit` (62/62), hosted build and test, and Vercel preview build passed. All roles survived two 29-day gaps and expired after 30 idle days in PGlite.
 
 | Milestone | Status | Next step |
 | --- | --- | --- |
-| Daily session persistence | DONE | Review #161 into dev and verify signed-in browser and installed PWA reopening via GET /api/auth/me before release. |
+| Rolling 30-day sessions | DONE | Apply `supabase/migrations/20261226000100_rolling_sessions.sql` before app rollout. Verify cookie renewal on GET /api/auth/me and authenticated writes in browser and PWA. |
 
-Changed `src/lib/auth.ts`, `.env.example`, `BACKEND_TZ_PWA_SPEC.md`, `scripts/test-login-and-auth.mjs` and `HANDOFF.md`. Vercel project settings showed no SESSION_IDLE_HOURS override. The default for all roles rises from 12 to 72 hours on sign-in or renewal of a valid session. Absolute limits remain unchanged. No migration or production change.
+Added the migration and updated `supabase/schema.sql`, `src/lib/auth.ts`, `src/app/api/auth/me/route.ts`, `scripts/test-login-and-auth.mjs`, `.env.example`, `src/lib/environmentIsolation.mjs`, `BACKEND_TZ_PWA_SPEC.md` and `HANDOFF.md`. Rolling expiry replaces the earlier 72-hour proposal for all roles. Renewal preserves Discord sign-in time. Passive polling cannot renew sessions. No production changes.
 
 > **Target Integration Branch:** `dev`  
 > **Production Branch:** `main`  
