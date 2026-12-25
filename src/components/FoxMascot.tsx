@@ -65,6 +65,12 @@ export function FoxMascot({
         />
         {/* Tiny Espresso Nose */}
         <ellipse cx="24" cy="30" rx="2" ry="1.4" fill="#1C1714" />
+        <g className="winter-scarf" aria-hidden="true" strokeLinejoin="round">
+          <path d="M29 38Q36 36 42 42L39 46Q34 42 29 42Z" fill="#D96B52" stroke="#1C1714" />
+          <path d="M38 40L35.5 43.5" stroke="#F5EBE1" strokeWidth="2" />
+          <path d="M13 34Q24 40 35 34Q38 36 35 40Q24 46 13 40Q10 37 13 34Z" fill="#D96B52" stroke="#1C1714" />
+          <path d="M13 37Q24 43 35 37" stroke="#F5EBE1" strokeWidth="1.8" />
+        </g>
       </svg>
     );
   }

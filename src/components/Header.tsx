@@ -69,11 +69,11 @@ export function Header({
   const timezoneDisplayName = formatGmtOffset(viewerTimezone);
 
   return (
-    <header className="sticky top-0 z-40 border-b border-night-border bg-night-bg/95 backdrop-blur-md pt-[env(safe-area-inset-top,0px)]">
+    <header className="winter-header sticky top-0 z-40 border-b border-night-border bg-night-bg/95 backdrop-blur-md pt-[env(safe-area-inset-top,0px)]">
       <div className="mx-auto flex min-h-14 max-w-7xl items-center justify-between px-4 py-1.5 sm:px-6 md:py-3 lg:px-8">
         {/* Left side: Fox icon + "Z Catchers" with detected timezone as tiny muted subtitle directly underneath */}
         <div data-tour="tour-header-brand" className="flex items-center gap-2.5 shrink-0">
-          <FoxMascot state="logo" size={32} className="shrink-0 transition-transform hover:scale-105" />
+          <FoxMascot state="logo" size={32} className="winter-brand shrink-0 transition-transform hover:scale-105" />
           <div className="flex flex-col">
             <span className="whitespace-nowrap text-lg font-bold leading-tight tracking-tight text-cream-primary">
               Z Catchers

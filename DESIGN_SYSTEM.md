@@ -109,6 +109,12 @@ The mascot changes pose and expression depending on community activity and the v
 
 ---
 
+### 3.4 Winter theme
+
+When `data-season="winter"` is present on the document root, give the Sleepy Fox logo a rust scarf with a cream stripe, add an amber glow behind the brand and a thin snow line under the dashboard header. Gentle snowfall drifts continuously behind the content on the dashboard and join screens. Keep flakes sparse and dimmer near the center, with fewer on phones. Use still flakes for reduced motion. Leave status colors, PWA icons and notifications unchanged.
+
+Place the Owner’s **Winter theme** switch above the webhook card in Advanced. Provide a 44 px touch target, a visible keyboard focus indicator and the caption “Applies to everyone on the website and installed app.” Show the last confirmed state during a save and offer recovery if verification fails.
+
 ## 4. Dual Responsive Layout Architecture
 
 ### 4.1 Mobile View (< 768px)
