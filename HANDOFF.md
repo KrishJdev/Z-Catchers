@@ -1,5 +1,21 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2026-12-26T08:56:23.0215280Z
+> **Active working branch:** `codex/strike-leaderboard-152` at `89953c2`.
+> **Verification:** `npx tsc --noEmit` and `npm run test:unit` passed (64 suites after integrating dev 2c1e617 and resolving the HANDOFF.md conflict). Edge at 375 and 1366 px with simulated roster data in four time zones passed sorting, Starred, profile navigation and horizontal overflow checks.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Local OAuth | TODO | Configure isolated local settings and verify the callback on port 3000. |
+| #152 local preview | DONE | Review [PR #159](https://github.com/KrishJdev/Z-Catchers/pull/159) before integration. |
+| [#152](https://github.com/KrishJdev/Z-Catchers/issues/152) Monthly strike leaderboard | DONE | Review the change for dev and check the signed-in preview before release. |
+
+Updated `AGENTS.md` and `HANDOFF.md` for the local launch. Always use http://localhost:3000 for local runs. The branch returned HTTP 200 there and the previous 3152 server stopped. Discord login returned HTTP 500 because the local Discord client ID is missing. Configure separate local Discord and Supabase settings per README before checking live login. The earlier eight-member preview used simulated responses. Verification above is from the unchanged implementation.
+
+Added `src/components/StrikeLeaderboard.tsx` and `scripts/test-strike-leaderboard.mjs`. Updated `src/app/page.tsx`, `scripts/run-tests.mjs` and `HANDOFF.md`. Roster → Leaderboard ranks the selected group by each member’s current local month from `GET /api/members`. Fewest wins, ties share rank and unavailable counts stay unranked. Most first reverses score groups only. No migration.
+
+**Previous session release**
+
 > **Last Updated:** 2026-12-25T22:38:18+00:00
 > **Active working branch:** `codex/session-persistence` at implementation commit `49c3288` on [PR #161](https://github.com/KrishJdev/Z-Catchers/pull/161).
 > **Verification:** `npx tsc --noEmit`, `npm run test:unit` (62/62), hosted build and test, and Vercel preview build passed. All roles survived two 29-day gaps and expired after 30 idle days in PGlite.

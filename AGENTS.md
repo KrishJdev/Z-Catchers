@@ -15,6 +15,7 @@
 5. **Discord URL Sanitization:** Enforce the regex `^https:\/\/(ptb\.|canary\.)?discord\.com\/channels\/\d+\/\d+(\/\d+)?$` for all journal links.
 6. **Warm Dark UI:** Strictly adhere to the Warm Dark low-blue-light design system (`#120F0D` background, `#F5EBE1` text) and include the Sleepy Fox mascot.
 7. **Mandatory Unit Tests:** Every feature that is implemented **must** have corresponding automated unit tests. Never consider a feature complete or merge-ready without automated test coverage (`npm run test:unit` must pass cleanly).
+8. **Local server:** Always use `http://localhost:3000` for local runs so the origin matches the Discord OAuth callback. Start with `npm run dev -- --hostname localhost --port 3000`. If the port is occupied, identify the listener and resolve the conflict before starting. Never silently switch ports.
 
 ---
 
