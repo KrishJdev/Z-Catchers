@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
+import { createRosterRequests, shouldPollRoster } from '@/lib/rosterRefresh';
+import { RosterSkeleton, RosterStatus } from '@/components/RosterFeedback';
 import { Header } from '@/components/Header';
 import { TourChoice, UnifiedOnboardingCard } from '@/components/UnifiedOnboardingCard';
 import { StatusBucket } from '@/components/StatusBucket';
@@ -42,7 +44,6 @@ import {
   Sparkles,
   Sun,
   Moon,
-  RefreshCw,
   Star,
   Trophy,
   KeyRound,
@@ -63,6 +64,11 @@ export default function HomePage() {
   const router = useRouter();
   const [isSessionChecked, setIsSessionChecked] = useState(false);
   const [members, setMembers] = useState<Member[]>([]);
+  const [requests] = useState(createRosterRequests);
+  const [lastUpdated, setLastUpdated] = useState<number | null>(null);
+  const [rosterFailed, setRosterFailed] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  useEffect(() => requests.cancel, [requests]);
   const [loading, setLoading] = useState(true);
   const [isOffline, setIsOffline] = useState(false);
   const [viewerTimezone, setViewerTimezone] = useState<string>('GMT+00:00');
@@ -161,6 +167,10 @@ export default function HomePage() {
     setIsOnboardingResolved(false);
     setCurrentUser(null);
     setIsSessionChecked(false);
+    requests.cancel();
+    setLastUpdated(null);
+    setRosterFailed(false);
+    setRefreshing(false);
     setMembers([]);
     setLoading(true);
     setIsPushEnabled(false);
@@ -171,7 +181,7 @@ export default function HomePage() {
     setToastMessage(null);
     setStarredMembers([]);
     setShowLeaderboard(false);
-  }, []);
+  }, [requests]);
 
   const acceptSession = useCallback((member: Member) => {
     if (signedInId.current !== member.id) {
@@ -232,7 +242,7 @@ export default function HomePage() {
     });
   }, [currentUser?.id]);
 
-  const tourOffer = showRoster && !loading && currentUser && !isTourOpen
+  const tourOffer = showRoster && !loading && lastUpdated !== null && currentUser && !isTourOpen
     ? getTourOffer(isOnboardingResolved, currentUser.id, tourProgress)
     : null;
 
@@ -290,9 +300,11 @@ export default function HomePage() {
   const fetchRoster = useCallback(async () => {
     const viewer = signedInId.current;
     if (!viewer) return;
+    const request = requests.start();
+    setRefreshing(true);
     try {
-      const res = await fetch('/api/members', { cache: 'no-store' });
-      if (signedInId.current !== viewer) return;
+      const res = await fetch('/api/members', { cache: 'no-store', signal: request.signal });
+      if (!request.current() || signedInId.current !== viewer) return;
       if (res.status === 401 || res.status === 403) {
         clearPrivateView();
         retrySessionCheck(attempt => attempt + 1);
@@ -300,12 +312,15 @@ export default function HomePage() {
       }
       if (!res.ok) throw new Error('The roster is unavailable.');
       const json = await res.json();
-      if (signedInId.current !== viewer) return;
+      if (!request.current() || signedInId.current !== viewer) return;
       if (json.viewerId !== viewer) {
         clearPrivateView();
         retrySessionCheck(attempt => attempt + 1);
         return;
       }
+      if (!Array.isArray(json.members)) throw new Error('Invalid roster');
+      setRosterFailed(false);
+      setLastUpdated(Date.now());
       setMembers(json.members);
       setCurrentUser(previous => {
         const ownRow = json.members.find((member: Member) => member.id === viewer);
@@ -318,12 +333,16 @@ export default function HomePage() {
             }
           : previous;
       });
-    } catch (err) {
-      console.error('Failed to load roster:', err);
+    } catch {
+      if (request.current()) setRosterFailed(true);
     } finally {
-      if (signedInId.current === viewer) setLoading(false);
+      if (request.current()) {
+        request.finish();
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  }, [clearPrivateView]);
+  }, [clearPrivateView, requests]);
 
   const refreshVerifiedRoster = useCallback(async (memberId: string, refreshPushHealth: boolean) => {
     if (signedInId.current !== memberId) return;
@@ -721,7 +740,7 @@ export default function HomePage() {
 
     // Periodic 60s roster sync to reflect buddy check-ins and bedtime shifts
     const rosterInterval = setInterval(() => {
-      fetchRoster();
+      if (shouldPollRoster(!document.hidden, navigator.onLine, requests.busy())) void fetchRoster();
     }, 60000);
 
     // Throttled sync on window focus or tab visibility resume
@@ -744,7 +763,7 @@ export default function HomePage() {
       window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [fetchRoster, handleForegroundResume, isSessionChecked]);
+  }, [fetchRoster, handleForegroundResume, isSessionChecked, requests]);
 
   // Toggle buddy star
   const handleToggleStar = (memberId: string) => {
@@ -819,7 +838,9 @@ export default function HomePage() {
 
   const overdueFriends = categorized.overdue.filter(({ member }) => member.id !== currentUser?.id).length;
   const windingDownFriends = categorized.windingDown.filter(({ member }) => member.id !== currentUser?.id).length;
-  const rosterSummary = overdueFriends > 0
+  const rosterSummary = lastUpdated === null
+    ? (rosterFailed ? 'Roster unavailable' : 'Gathering the den…')
+    : overdueFriends > 0
     ? `${overdueFriends} ${overdueFriends === 1 ? 'friend' : 'friends'} past bedtime`
     : windingDownFriends > 0 ? `${windingDownFriends} winding down` : 'The den is quiet';
   const rosterFox = overdueFriends > 0 ? 'alert' : windingDownFriends > 0 ? 'lantern' : 'sleeping';
@@ -915,7 +936,7 @@ export default function HomePage() {
         )}
 
         {/* Offline Connectivity Notification Banner */}
-        {isOffline && (
+        {isOffline && !rosterFailed && (
           <div className="mb-4 flex items-center justify-between rounded-xl border border-night-border bg-night-surface px-4 py-2.5 text-xs text-cream-secondary shadow-md animate-fade-in">
             <div className="flex items-center gap-2.5">
               <span className="h-2 w-2 rounded-full bg-status-amber animate-pulse shrink-0" />
@@ -993,12 +1014,11 @@ export default function HomePage() {
           </button>
         </div>
 
+        <RosterStatus updated={lastUpdated} zone={viewerTimezone} failed={rosterFailed}
+          retrying={refreshing} retry={() => void fetchRoster()} />
         {loading ? (
-          <div className="flex min-h-[300px] flex-col items-center justify-center gap-3 text-cream-muted">
-            <RefreshCw className="h-6 w-6 animate-spin text-status-amber" />
-            <p className="text-xs">Gathering community foxes from across timezones...</p>
-          </div>
-        ) : displayedMembers.length === 0 && buddyFilter === 'buddies' ? (
+          <RosterSkeleton />
+        ) : rosterFailed && lastUpdated === null ? null : displayedMembers.length === 0 && buddyFilter === 'buddies' ? (
           <div className="flex min-h-[200px] flex-col items-center justify-center rounded-2xl border border-dashed border-night-border bg-night-surface/50 p-6 text-center text-cream-muted">
             <Star className="h-8 w-8 text-status-amber/60 mb-2" />
             <p className="text-sm font-semibold text-cream-primary">No Starred Buddies Yet</p>
