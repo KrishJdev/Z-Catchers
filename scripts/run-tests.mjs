@@ -43,6 +43,7 @@ const UNIT_TESTS = [
   'test-signup-and-profiles.mjs',
   'test-sleep-history-and-wakeup.mjs',
   'test-strikes-system.mjs',
+  'test-strike-leaderboard.mjs',
   'test-wake-up-and-overflow.mjs',
   'test-wake-up-durability-and-times.mjs',
   'test-wake-up-nag.mjs',
