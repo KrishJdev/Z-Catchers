@@ -1,8 +1,8 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-12-24T18:23:10.596Z
-> **Active working branch:** `codex/strike-leaderboard-152` at `14cc6c6`.
-> **Verification:** `npx tsc --noEmit` and `npm run test:unit` passed (63 suites). Edge at 375 and 1366 px with simulated roster data in four time zones passed sorting, Starred, profile navigation and horizontal overflow checks.
+> **Last Updated:** 2026-12-26T08:56:23.0215280Z
+> **Active working branch:** `codex/strike-leaderboard-152` at `89953c2`.
+> **Verification:** `npx tsc --noEmit` and `npm run test:unit` passed (64 suites after integrating dev 2c1e617 and resolving the HANDOFF.md conflict). Edge at 375 and 1366 px with simulated roster data in four time zones passed sorting, Starred, profile navigation and horizontal overflow checks.
 
 | Milestone | Status | Next step |
 | --- | --- | --- |
@@ -13,6 +13,39 @@
 Updated `AGENTS.md` and `HANDOFF.md` for the local launch. Always use http://localhost:3000 for local runs. The branch returned HTTP 200 there and the previous 3152 server stopped. Discord login returned HTTP 500 because the local Discord client ID is missing. Configure separate local Discord and Supabase settings per README before checking live login. The earlier eight-member preview used simulated responses. Verification above is from the unchanged implementation.
 
 Added `src/components/StrikeLeaderboard.tsx` and `scripts/test-strike-leaderboard.mjs`. Updated `src/app/page.tsx`, `scripts/run-tests.mjs` and `HANDOFF.md`. Roster → Leaderboard ranks the selected group by each member’s current local month from `GET /api/members`. Fewest wins, ties share rank and unavailable counts stay unranked. Most first reverses score groups only. No migration.
+
+**Previous session release**
+
+> **Last Updated:** 2026-12-25T22:38:18+00:00
+> **Active working branch:** `codex/session-persistence` at implementation commit `49c3288` on [PR #161](https://github.com/KrishJdev/Z-Catchers/pull/161).
+> **Verification:** `npx tsc --noEmit`, `npm run test:unit` (62/62), hosted build and test, and Vercel preview build passed. All roles survived two 29-day gaps and expired after 30 idle days in PGlite.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Rolling 30-day sessions | DONE | Apply `supabase/migrations/20261226000100_rolling_sessions.sql` before app rollout. Verify cookie renewal on GET /api/auth/me and authenticated writes in browser and PWA. |
+
+Added the migration and updated `supabase/schema.sql`, `src/lib/auth.ts`, `src/app/api/auth/me/route.ts`, `scripts/test-login-and-auth.mjs`, `.env.example`, `src/lib/environmentIsolation.mjs`, `BACKEND_TZ_PWA_SPEC.md` and `HANDOFF.md`. Rolling expiry replaces the earlier 72-hour proposal for all roles. Renewal preserves Discord sign-in time. Passive polling cannot renew sessions. No production changes.
+
+### Winter theme verification from PR #160
+
+**Additional snow effects**
+
+Updated `src/components/Appearance.tsx` and `src/app/globals.css` to show 48 flakes on phones and 96 on desktop with varied sizes and drift speeds. Added decorative snow caps in `src/app/join/page.tsx`, `src/components/StatusBucket.tsx` and `src/components/UnifiedOnboardingCard.tsx`. Updated `scripts/test-winter-theme.mjs`, `DESIGN_SYSTEM.md` and `HANDOFF.md`. No additional migration.
+
+Edge checks with simulated sessions at 375, 390 and 1366 px passed for mobile and desktop flake counts, reduced motion, keyboard toggling, off-state removal, scrolling and check-in reachability. Review hosted checks for PR #160 and follow the rollout below.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| [Winter theme](WINTER_THEME_PLAN.md) and snowfall | DONE | Review the isolated change against dev. The leaderboard remains in its own PR. |
+| Additional snow effects | DONE | Verify on an installed PWA during rollout. |
+| Winter release | TODO | Apply the migration before the app rollout. Verify the default, Owner change and rollback with two signed-in sessions and an installed PWA. |
+
+**Winter changes**
+
+- Added `supabase/migrations/20261225221200_winter_theme.sql`, `src/app/api/appearance/route.ts` and `src/lib/appearance.ts`. Updated `supabase/schema.sql` and `src/app/api/mod/route.ts`. The shared switch starts off. A recent Owner session, a matching revision and a successful audit insert are required for changes.
+- Added `src/components/Appearance.tsx`. Updated `src/components/ModDrawer.tsx`, `src/components/FoxMascot.tsx`, `src/components/Header.tsx`, `src/app/layout.tsx`, `src/app/globals.css`, `src/app/page.tsx` and `src/app/join/page.tsx`. Mod Panel → Advanced → Appearance controls the scarf, glow, header snow and gentle background snowfall. Reduced motion keeps flakes still.
+- Added `WINTER_THEME_PLAN.md` and `scripts/test-winter-theme.mjs`. Updated `scripts/run-tests.mjs`, `PROJECT_SPEC.md`, `BACKEND_TZ_PWA_SPEC.md`, `DESIGN_SYSTEM.md` and `HANDOFF.md`.
+- Verified API and database behavior using PGlite. Edge with simulated sessions at 375, 390 and 1366 px covered an eight-person roster across four time zones including Asia/Kolkata, keyboard switching, role visibility, reconnect, foreground refresh, scrolling, check-in reachability, reduced motion, sign-in and join. No live migration, real Discord session, physical device verification or production deployment.
 
 > **Target Integration Branch:** `dev`  
 > **Production Branch:** `main`  
