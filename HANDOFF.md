@@ -1,5 +1,17 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2026-12-26T10:19:35+00:00
+> **Active working branch:** `codex/roster-polish` at `510bf31` before this handoff, based on dev ba70fc6.
+> **Verification:** npx tsc --noEmit, npm run build and npm run test:unit passed (66/66). Local Edge with eight synthetic members across four zones passed 320, 390 and 1366 px checks for loading, failure, retry, retained data/time, mascot, width, hidden polling and idle storage reads. Cross-tab cooldown and expiry passed at 390 px.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Six roster improvements | DONE | Review into dev. On a signed-in phone check resume after backgrounding, retry on poor connectivity and nag countdown. No schema changes. |
+
+Updated src/app/page.tsx and src/components/MemberCard.tsx for visibility-aware polling, superseded request cancellation and active countdowns. Added src/lib/rosterRefresh.ts and src/components/RosterFeedback.tsx for scheduling, skeletons, error recovery and local last-success time. Registered new scripts/test-roster-refresh.mjs in scripts/run-tests.mjs. Updated HANDOFF.md. No deletions.
+
+### Previous handoff
+
 > **Last Updated:** 2026-12-26T09:09:54.448Z
 > **Active working branch:** `codex/discord-avatars` at `97ab3b3` before this handoff.
 > **Verification:** `npx tsc --noEmit` and `npm run test:unit` passed (65 suites). Edge component checks using synthetic data passed at 320, 375 and 1366 px for broken images, replacement, profile clicks and overflow. Live Discord verification pending.
