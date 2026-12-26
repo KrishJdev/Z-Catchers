@@ -46,6 +46,7 @@ async function run() {
     onClose() {}, onLogout() {}, async onRefreshRoster() {},
   }));
   const account = renderAccount(currentUser);
+  assert(account.includes('href="/api/auth/discord"') && account.includes('Refresh profile picture'), 'Profile offers Discord reauthentication for avatar refresh');
   assert(/Account settings.*Rowan Fox.*@rowan.*Edit profile.*Sleep schedule.*Pending change applies.*Sign out/.test(account),
     'Account sheet shows the identity, separate editor actions, pending schedule, and sign out');
   assert(/Pending change applies.*23:20 bedtime, 07:40 wake/.test(account), 'Account settings shows both pending times alongside the effective date');

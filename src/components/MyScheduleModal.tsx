@@ -397,6 +397,15 @@ export function MyScheduleModal({
               </div>
             </div>
             <div className="divide-y divide-night-border border-y border-night-border">
+              <a href="/api/auth/discord"
+                className="flex min-h-[44px] items-center gap-2.5 rounded-lg px-2 py-2 text-sm hover:bg-night-elevated">
+                <RefreshCw className="h-4 w-4 shrink-0 text-cream-secondary" aria-hidden="true" />
+                <span className="min-w-0 flex-1">
+                  <span className="block font-semibold">Refresh profile picture</span>
+                  <span className="block text-xs text-cream-secondary">Sign in again with the same Discord account</span>
+                </span>
+                <ExternalLink className="h-4 w-4 shrink-0 text-cream-secondary" aria-hidden="true" />
+              </a>
               <button type="button" onClick={() => openView('edit')}
                 className="flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left text-sm hover:bg-night-elevated">
                 <Pencil className="h-4 w-4 shrink-0 text-cream-secondary" aria-hidden="true" />
