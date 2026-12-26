@@ -1,11 +1,17 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-12-26T08:56:23.0215280Z
-> **Active working branch:** `codex/strike-leaderboard-152` at `89953c2`.
-> **Verification:** `npx tsc --noEmit` and `npm run test:unit` passed (64 suites after integrating dev 2c1e617 and resolving the HANDOFF.md conflict). Edge at 375 and 1366 px with simulated roster data in four time zones passed sorting, Starred, profile navigation and horizontal overflow checks.
+> **Last Updated:** 2026-12-26T09:09:54.448Z
+> **Active working branch:** `codex/discord-avatars` at `97ab3b3` before this handoff.
+> **Verification:** `npx tsc --noEmit` and `npm run test:unit` passed (65 suites). Edge component checks using synthetic data passed at 320, 375 and 1366 px for broken images, replacement, profile clicks and overflow. Live Discord verification pending.
+
+**Discord pictures and strike leaderboard** — [PR #164](https://github.com/KrishJdev/Z-Catchers/pull/164) targets dev. Profile links to Discord sign-in for a manual refresh. The leaderboard uses initials on image failure. With a bot token, /api/auth/me checks the signed-in member on open or resume with a five-minute throttle per server instance. A conditional write protects newer pictures and relinked accounts. No schema changes.
+
+Files changed or added — .env.example, scripts/run-tests.mjs, scripts/test-discord-avatar.mjs, scripts/test-profile-and-schedule-tab.mjs, scripts/test-strike-leaderboard.mjs, src/app/api/auth/discord/callback/route.ts, src/app/api/auth/me/route.ts, src/components/MyScheduleModal.tsx, src/components/StrikeLeaderboard.tsx, src/lib/discordAvatar.ts, src/lib/environmentIsolation.mjs, HANDOFF.md.
 
 | Milestone | Status | Next step |
 | --- | --- | --- |
+| Discord avatar refresh and leaderboard pictures | DONE | Review PR #164. |
+| Automatic refresh rollout | TODO | Vercel did not list DISCORD_BOT_TOKEN. Configure the server secret, then change and remove a test account picture and verify /api/auth/me, roster and leaderboard after resume. |
 | Local OAuth | TODO | Configure isolated local settings and verify the callback on port 3000. |
 | #152 local preview | DONE | Review [PR #159](https://github.com/KrishJdev/Z-Catchers/pull/159) before integration. |
 | [#152](https://github.com/KrishJdev/Z-Catchers/issues/152) Monthly strike leaderboard | DONE | Review the change for dev and check the signed-in preview before release. |
