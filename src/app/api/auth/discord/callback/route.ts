@@ -7,32 +7,7 @@ import {
 } from '@/lib/auth';
 import { DateTime } from 'luxon';
 import { DISCORD_ID_PATTERN, getCommunityAdmission, verifyCommunityGuild } from '@/lib/communityAdmission';
-
-/**
- * Computes a user's Discord avatar URL with fallback to default Discord avatars.
- */
-function computeDiscordAvatarUrl(
-  id: string,
-  avatarHash: string | null,
-  discriminator?: string
-): string {
-  if (avatarHash) {
-    const isAnimated = avatarHash.startsWith('a_');
-    const ext = isAnimated ? 'gif' : 'png';
-    return `https://cdn.discordapp.com/avatars/${id}/${avatarHash}.${ext}?size=256`;
-  }
-  let index = 0;
-  try {
-    if (!discriminator || discriminator === '0') {
-      index = Number((BigInt(id) >> BigInt(22)) % BigInt(6));
-    } else {
-      index = Number(discriminator) % 5;
-    }
-  } catch {
-    index = 0;
-  }
-  return `https://cdn.discordapp.com/embed/avatars/${index}.png`;
-}
+import { computeDiscordAvatarUrl } from '@/lib/discordAvatar';
 
 /**
  * GET: Handle Discord OAuth2 authorization callback.
@@ -127,6 +102,7 @@ export async function GET(request: Request) {
 
     // 2. Fetch authenticated Discord user profile (@me)
     const userResponse = await fetch('https://discord.com/api/v10/users/@me', {
+      cache: 'no-store',
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },

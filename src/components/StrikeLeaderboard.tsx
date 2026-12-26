@@ -1,6 +1,19 @@
 import React, { useMemo, useState } from 'react';
 import type { Member } from '@/lib/db';
 
+function LeaderboardAvatar({ member }: { member: Member }) {
+  const [failed, setFailed] = useState(false);
+  const style = 'h-8 w-8 shrink-0 rounded-full bg-night-elevated';
+  return member.avatar_url && !failed ? (
+    <img src={member.avatar_url} alt="" loading="lazy" className={style + ' object-cover'}
+      onError={() => setFailed(true)} />
+  ) : (
+    <span aria-hidden="true" className={style + ' grid place-items-center text-xs font-semibold text-cream-secondary'}>
+      {Array.from(member.discord_username.trim())[0]?.toUpperCase() || '?'}
+    </span>
+  );
+}
+
 function monthlyStrikes(member: Member) {
   if (member.strike_counts_unavailable) return null;
   const counts = [member.strikes_used, member.strikes_count].filter(
@@ -67,6 +80,7 @@ export function StrikeLeaderboard({ members, viewerId, onOpenProfile }: Props) {
               <span className="min-w-9 font-semibold tabular-nums text-status-amber">
                 {rank === null ? '—' : '#' + rank}
               </span>
+              <LeaderboardAvatar key={member.avatar_url} member={member} />
               <span className="truncate">{member.discord_username}</span>
               {member.id === viewerId && <span className="text-xs text-status-amber">You</span>}
               <span className="ml-auto shrink-0 tabular-nums text-cream-secondary">
