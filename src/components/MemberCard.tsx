@@ -1,5 +1,6 @@
 'use client';
 
+import { readNagExpiry, watchCooldown } from '@/lib/rosterRefresh';
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   ExternalLink,
@@ -400,38 +401,39 @@ export function MemberCard({
 
   const [isSendingNagNotif, setIsSendingNagNotif] = useState(false);
   const [cooldown, setCooldown] = useState({ key: '', seconds: 0 });
-  const inMemoryCooldownRef = useRef({ key: '', expiry: 0 });
+  const [nagExpiry, setNagExpiry] = useState({ key: '', expiry: 0 });
   const nagStorageKey = `nag_cooldown_v2_${currentMemberId}_${member.id}`;
   const cycleKey = `${nagStorageKey}_${state.sleepCycleDate}`;
   const nagCooldownSeconds = cooldown.key === cycleKey ? cooldown.seconds : 0;
 
   useEffect(() => {
     if (!canSendPushNag) return;
-    const checkCooldown = () => {
-      const memory = inMemoryCooldownRef.current;
-      let expiry = memory.key === cycleKey ? memory.expiry : 0;
+    const sync = (event?: StorageEvent) => {
+      if (event?.key && event.key !== nagStorageKey) return;
+      let stored: string | null = null;
       try {
-        const [storedCycle, storedExpiry] = (localStorage.getItem(nagStorageKey) || '').split('|');
-        if (storedCycle === state.sleepCycleDate && Number.isFinite(Number(storedExpiry))) {
-          expiry = Math.max(expiry, Number(storedExpiry));
-        }
+        stored = localStorage.getItem(nagStorageKey);
       } catch {
-        // Use the in-memory expiry when localStorage is unavailable.
+        // A locally started countdown still works without storage.
       }
-      const seconds = Math.max(0, Math.ceil((expiry - Date.now()) / 1000));
-      setCooldown(previous => previous.key === cycleKey && previous.seconds === seconds
-        ? previous
-        : { key: cycleKey, seconds });
+      setNagExpiry(previous => {
+        const expiry = readNagExpiry(stored, state.sleepCycleDate, previous.key === cycleKey ? previous.expiry : 0);
+        return previous.key === cycleKey && previous.expiry === expiry ? previous : { key: cycleKey, expiry };
+      });
     };
-
-    checkCooldown();
-    const interval = setInterval(checkCooldown, 1000);
-    return () => clearInterval(interval);
+    sync();
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
   }, [canSendPushNag, cycleKey, nagStorageKey, state.sleepCycleDate]);
+
+  useEffect(() => {
+    if (!canSendPushNag || nagExpiry.key !== cycleKey || !nagExpiry.expiry) return;
+    return watchCooldown(nagExpiry.expiry, seconds => setCooldown({ key: cycleKey, seconds }));
+  }, [canSendPushNag, cycleKey, nagExpiry]);
 
   const startNagCooldown = (seconds: number) => {
     const expiry = Date.now() + seconds * 1000;
-    inMemoryCooldownRef.current = { key: cycleKey, expiry };
+    setNagExpiry({ key: cycleKey, expiry });
     try {
       localStorage.setItem(nagStorageKey, `${state.sleepCycleDate}|${expiry}`);
     } catch {
