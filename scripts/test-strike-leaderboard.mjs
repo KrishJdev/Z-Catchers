@@ -5,7 +5,7 @@ import { rankByStrikes, StrikeLeaderboard } from '../src/components/StrikeLeader
 
 const members = [
   { id: 'e', discord_username: 'Echo', strike_counts_unavailable: true, strikes_used: 0 },
-  { id: 'b', discord_username: 'Bee', strikes_used: 0, metastrikes_used: 3 },
+  { id: 'b', avatar_url: 'https://cdn.discordapp.com/avatars/123/abc.png', discord_username: 'Bee', strikes_used: 0, metastrikes_used: 3 },
   { id: 'c', discord_username: 'Cee', strikes_count: 1 },
   { id: 'a', discord_username: 'Ace', strikes_used: 0 },
   { id: 'd', discord_username: 'Dee', strikes_used: 2, strikes_count: 7 },
@@ -29,3 +29,6 @@ assert.match(html, />0 strikes</);
 assert.equal(html.match(/Unavailable/g)?.length, 2);
 assert.match(html, /Fewest first/);
 assert.match(html, /Most first/);
+
+assert.ok(html.includes('src="' + members[1].avatar_url + '" alt=""'));
+assert.match(html, />A<\/span><span class="truncate">Ace/);

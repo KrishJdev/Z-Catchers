@@ -20,6 +20,7 @@ const UNIT_TESTS = [
   'test-cancel-pending-and-subscribe-rate-limiting.mjs',
   'test-demo-seed-fingerprint.mjs',
   'test-environment-isolation.mjs',
+  'test-discord-avatar.mjs',
   'test-discord-webhook-and-assists.mjs',
   'test-gmt-timezones.mjs',
   'test-in-bed-and-streaks.mjs',

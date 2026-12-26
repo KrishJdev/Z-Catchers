@@ -1,3 +1,4 @@
+import { syncDiscordAvatar } from '@/lib/discordAvatar';
 import { NextResponse } from 'next/server';
 import { supabaseAdmin, Member, getInMemorySleepLogs } from '@/lib/db';
 import {
@@ -36,6 +37,7 @@ export async function GET(request: Request) {
     const nowUtc = DateTime.utc();
     const currentMember = checkCooldownPromotion(memberData as Member, nowUtc).activeMember;
 
+    currentMember.avatar_url = await syncDiscordAvatar(currentMember);
     const sanitized = sanitizeMember(currentMember);
 
     // Hydrate active sleep cycle in_bed and woke_up flags
