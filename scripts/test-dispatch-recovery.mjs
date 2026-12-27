@@ -44,7 +44,12 @@ let cycleTotal = null;
 let promoteSchedule;
 let readProjection = id => refreshProjection(id);
 let refreshProjection = id => ({ data: null, error: { message: 'Unexpected refresh for ' + id } });
+const issuedActions = [];
 supabaseAdmin.rpc = async (name, params) => {
+  if (name === 'issue_personal_push') {
+    issuedActions.push(params);
+    return { data: crypto.randomUUID(), error: null };
+  }
   if (name === 'get_member_punishments') return { data: null, error: { code: 'PT503' } };
   if (name === 'reconcile_checking_metastrikes') return { data: null, error: null };
   if (name === 'claim_manual_nag') return claimNag(params);
@@ -181,19 +186,27 @@ for (const id of ['sleeping', 'rested', 'winding-down', 'live-check-in']) {
 tables.sleep_logs.push({ member_id: 'sleeping', cycle_date: '2026-11-19', in_bed_at: '2026-11-19T22:00Z' },
   { member_id: 'rested', cycle_date: '2026-11-19', in_bed_at: '2026-11-19T22:00Z', woke_up_at: '2026-11-19T22:50Z' });
 sleeper.journal_url = 'https://discord.com/channels/123/456';
+process.env.PERSONAL_PUSH_ACTIONS = 'true';
+sleeper.updated_at = sleeper.created_at;
 const bedtime = await run('2026-11-19T23:00Z');
 assert.equal(bedtime.communityNagsDispatched, 2);
 assert.deepEqual(attempts.slice(-4), ['device-a', 'device-b', 'awake', 'peer']);
 assert.equal(bedtime.bedtimeHitDispatched, 2);
 for (const endpoint of ['awake', 'peer']) {
   const reminder = lastPushByEndpoint.get(endpoint);
+  assert.equal(reminder.sleepRef, undefined);
   assert.equal(reminder.url, sleeper.journal_url);
   assert.deepEqual(reminder.actions, [{ action: 'open_journal', title: '💬 Nag in Discord' }]);
 }
 for (const endpoint of ['device-a', 'device-b']) {
   const reminder = lastPushByEndpoint.get(endpoint);
   assert.deepEqual(reminder.actions.map(action => action.action), ['in_bed', 'open_journal']);
+  assert.match(reminder.sleepRef, /^v1\./);
+  assert.equal(reminder.personal, undefined);
 }
+assert.equal(issuedActions.length, 2);
+assert.ok(issuedActions.every(a => a.p_member === sleeper.id && a.p_cycle === '2026-11-19' && a.p_action === 'in-bed'));
+process.env.PERSONAL_PUSH_ACTIONS = 'false';
 for (const id of ['sleeping', 'rested', 'winding-down', 'live-check-in']) assert.ok(!attempts.includes(id));
 tables.sleep_logs.push({ member_id: sleeper.id, cycle_date: '2026-11-19', in_bed_at: '2026-11-19T22:55Z' });
 assert.equal((await run('2026-11-19T23:10Z')).autoStrikesDispatched, 0);
@@ -323,8 +336,19 @@ const alreadyAwake = await wakeNag();
 assert.equal(alreadyAwake.status, 400);
 assert.match((await alreadyAwake.json()).error, /already awake/);
 delete tables.sleep_logs.at(-1).woke_up_at;
-webpush.sendNotification = async () => ({ statusCode: 201 });
+process.env.PERSONAL_PUSH_ACTIONS = 'true';
+const wakePayloads = [];
+webpush.sendNotification = async (_, json) => {
+  wakePayloads.push(JSON.parse(json));
+  return { statusCode: 201 };
+};
 assert.equal((await (await wakeNag()).json()).deliveredCount, 2);
+assert.equal(wakePayloads.length, 2);
+assert.ok(wakePayloads.every(p => p.actions[0].action === 'wake_up' && p.sleepRef));
+assert.notEqual(wakePayloads[0].sleepRef, wakePayloads[1].sleepRef);
+assert.equal(issuedActions.at(-1).p_start, '2026-11-20T23:12Z');
+assert.equal(issuedActions.at(-1).p_cycle, '2026-11-20');
+process.env.PERSONAL_PUSH_ACTIONS = 'false';
 assert.ok(tables.notification_logs.some(row => isPeerClaim(row) && row.local_date === '2026-11-20'));
 Settings.now = () => Date.parse('2026-11-21T08:04:59Z');
 const wakeRetry = await wakeNag();

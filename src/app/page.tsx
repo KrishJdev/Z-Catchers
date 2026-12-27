@@ -746,6 +746,7 @@ export default function HomePage() {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
 
     const handleSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'SLEEP_STATUS_CHANGED' && signedInId.current) void fetchRoster();
       if (event.data?.type === 'PUSH_DEVICE_CHANGED') {
         setIsPushEnabled(Boolean(event.data.active));
       }
@@ -755,7 +756,7 @@ export default function HomePage() {
     return () => {
       navigator.serviceWorker.removeEventListener('message', handleSwMessage);
     };
-  }, []);
+  }, [fetchRoster]);
 
   // Clock ticks and throttled foreground resume listeners
   useEffect(() => {

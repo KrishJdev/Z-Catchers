@@ -1,6 +1,6 @@
 import webpush from 'web-push';
 import type { DateTime } from 'luxon';
-import type { PushAction } from '@/lib/pushActions';
+import { sleepRoutes, WAKE_UP, type PushAction } from '@/lib/pushActions';
 import { supabaseAdmin } from '@/lib/db';
 
 export function pushTtlBefore(deadline: DateTime, now: DateTime, maxSeconds: number): number {
@@ -24,6 +24,14 @@ export interface PushPayload {
   badge?: string;
   tag?: string;
   actions?: PushAction[];
+  // Internal only. Strip before serializing even if issuance fails.
+  personal?: {
+    memberId: string;
+    version?: string;
+    cycle: string;
+    action: keyof typeof sleepRoutes;
+    start?: string | null;
+  };
 }
 
 export interface PushSubscriptionKeys {
@@ -36,6 +44,28 @@ export interface PushSubscriptionData {
   rotationDigest?: string | null;
   endpoint: string;
   keys: PushSubscriptionKeys;
+}
+
+async function wirePayload({ personal, ...payload }: PushPayload) {
+  if (!personal) return payload;
+  const { memberId, version, cycle, action, start } = personal;
+  const journal = payload.actions?.filter(item => item.action === 'open_journal') ?? [];
+  if (process.env.PERSONAL_PUSH_ACTIONS === 'true' && version &&
+      (action === 'wake_up' ? start : payload.actions?.some(item => item.action === action))) {
+    try {
+      const { data, error } = await supabaseAdmin.rpc('issue_personal_push', {
+        p_member: memberId, p_action: sleepRoutes[action], p_cycle: cycle,
+        p_version: version, p_start: start ?? null,
+      });
+      if (!error && typeof data === 'string') {
+        return { ...payload, sleepRef: 'v1.' + data,
+          actions: action === 'wake_up' ? [WAKE_UP, ...journal] : payload.actions };
+      }
+    } catch {
+      // A reference outage must not prevent delivery of the reminder.
+    }
+  }
+  return { ...payload, actions: journal };
 }
 
 /**
@@ -57,7 +87,7 @@ export async function sendPushNotification(
           auth: subscription.keys.auth,
         },
       },
-      JSON.stringify(payload),
+      JSON.stringify(await wirePayload(payload)),
       ttlSeconds === undefined ? undefined : { TTL: ttlSeconds }
     );
 

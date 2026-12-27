@@ -36,7 +36,7 @@ await new Promise(resolve => setImmediate(resolve));
 const early = settled;
 navigation.resolve();
 await work;
-assert.deepEqual(saved, { attempts: 1, inBed: true });
+assert.deepEqual(saved, { attempts: 0, inBed: false });
 assert.equal(early, false);
 assert.deepEqual(opened, []);
 
@@ -47,13 +47,13 @@ for (const failure of ['cold', 'reject', 'null', 'unsupported']) {
   if (failure === 'reject') client.navigate = async () => { throw Error('closed'); };
   if (failure === 'null') client.navigate = async () => null;
   await click(failure === 'cold' ? [] : [client], fallback, 'in_bed', { url: '' });
-  assert.deepEqual(fallback, [deepLink], failure);
+  assert.deepEqual(fallback, [origin], failure);
 }
 
 for (const url of [deepLink, '/?action=in-bed', '/']) {
   const urls = [];
   await click([], urls, 'in_bed', { url });
-  assert.deepEqual(urls, [deepLink]);
+  assert.deepEqual(urls, [origin]);
 }
 
 for (const visible of [true, false]) {
@@ -61,7 +61,7 @@ for (const visible of [true, false]) {
   const tab = (id, url, visibilityState) => ({
     url, visibilityState, focus: async () => events.push('old focus'),
     async navigate(target) {
-      assert.equal(target, deepLink);
+      assert.equal(target, origin);
       events.push(id);
       return { focus: async () => events.push('new focus') };
     },
@@ -79,7 +79,7 @@ for (const [action, data] of [
 ]) {
   const urls = [];
   await click([], urls, action, data);
-  assert.deepEqual(urls, []);
+  assert.deepEqual(urls, action === 'in_bed' ? [origin] : []);
 }
 for (const url of [journal, deepLink, '/?%61ction=in-bed', '']) {
   const urls = [];

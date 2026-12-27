@@ -26,8 +26,8 @@ import {
 } from '@/lib/sleepEngine';
 import { toValidLuxonZone } from '@/lib/timezone';
 import { getDiscordJournalUrl } from '@/lib/discordJournal';
-import { pushTtlBefore, sendPushNotification } from '@/lib/pushServer';
-import { pushActionsFor, type PushAction } from '@/lib/pushActions';
+import { pushTtlBefore, sendPushNotification, type PushPayload } from '@/lib/pushServer';
+import { pushActionsFor } from '@/lib/pushActions';
 import { sendBedtimeDiscordWebhook, sendStrikeDiscordWebhook } from '@/lib/discordWebhook';
 import { issueAutomaticBedtimeStrike, getNightlyStrikeLog, getStrikeAlertTotal } from '@/lib/strikes';
 import { pendingScheduleSnapshot } from '@/lib/pendingSchedule';
@@ -494,7 +494,7 @@ export async function executeNotificationDispatcher(options: {
   // Helper to send to a subscription and track dead endpoints
   const deliverPush = async (
     sub: PushSubscriptionRecord,
-    payload: { title: string; body: string; url?: string; actions: PushAction[] },
+    payload: PushPayload,
     ttlSeconds: number
   ) => {
     if (options.dryRun) return true;
@@ -754,6 +754,7 @@ export async function executeNotificationDispatcher(options: {
             body: `${remainingMinutes} ${remainingMinutes === 1 ? 'minute' : 'minutes'} until your bedtime (${state.formattedSleeperTime}). Start wrapping up!`,
             url: journalUrl,
             actions: pushActionsFor('wind_down', journalUrl),
+            personal: { memberId: member.id, version: member.updated_at, cycle: localDate, action: 'in_bed' },
           }, ttl);
           if (sent) {
             deliveredSubs.add(sub.id);
@@ -797,6 +798,7 @@ export async function executeNotificationDispatcher(options: {
             body: `It's ${state.formattedSleeperTime}. Head to your Discord journal and check in for the night.`,
             url: journalUrl,
             actions: pushActionsFor('bedtime_hit', journalUrl),
+            personal: { memberId: member.id, version: member.updated_at, cycle: localDate, action: 'in_bed' },
           }, ttl);
           if (sent) {
             deliveredSubs.add(sub.id);

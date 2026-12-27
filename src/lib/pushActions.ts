@@ -9,7 +9,7 @@ import { parseJournalUrl } from '@/lib/discordLinks';
 export type PushKind = 'wind_down' | 'bedtime_hit' | 'community_nag' | 'wake_nag' | 'strike' | 'test';
 
 export interface PushAction {
-  action: 'in_bed' | 'open_journal';
+  action: 'in_bed' | 'wake_up' | 'open_journal';
   title: string;
 }
 
@@ -31,3 +31,6 @@ export function pushActionsFor(kind: PushKind, journalUrl: string | null | undef
       return hasValidJournal ? [OPEN_MY_JOURNAL] : [];
   }
 }
+
+export const sleepRoutes = { in_bed: 'in-bed', wake_up: 'wake-up' } as const;
+export const WAKE_UP: PushAction = { action: 'wake_up', title: "I'm Awake" };

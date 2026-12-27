@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { PGlite } from '@electric-sql/pglite';
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
+import { createRequire } from 'node:module';
+const { DateTime, Settings } = createRequire(import.meta.url)('luxon');
+import vm from 'node:vm';
+
+process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://quick-fixture.invalid';
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'quick-test-key';
+const { supabaseAdmin } = await import('../src/lib/db.ts');
+const { createDatabaseSession, sessionDigest } = await import('./fixtures/member-session.mjs');
+const { POST } = await import('../src/app/api/push/action/route.ts');
+const read = path => readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
+const schema = read('supabase/schema.sql');
+assert.ok(schema.includes(read('supabase/migrations/20261228_personal_push_actions.sql')));
+const db = new PGlite({ extensions: { pgcrypto } });
+try {
+  await db.exec(`
+    CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
+    CREATE SCHEMA auth; CREATE FUNCTION auth.role() RETURNS text LANGUAGE sql AS 'SELECT current_user::text';
+  `);
+  await db.exec(schema);
+  await db.exec(`INSERT INTO members (discord_username, discord_id, journal_url, bedtime_local, timezone,
+    weekend_bedtime_local, weekend_wake_time_local)
+    VALUES ('Fox','1003','https://discord.com/channels/1/2','23:00','America/New_York','00:30','08:00')`);
+  const one = async (sql, args) => (await db.query(sql, args)).rows[0];
+  const profile = async () => (await one("SELECT to_jsonb(m) AS m FROM members m WHERE discord_id = '1003'")).m;
+  const { id, discord_id } = await profile();
+  const token = await createDatabaseSession(db, id, discord_id);
+  const second = await createDatabaseSession(db, id, discord_id);
+
+  const { sendPushNotification, webpush } = await import('../src/lib/pushServer.ts');
+  supabaseAdmin.from = table => ({
+    select() { return this; }, eq(key, value) { this[key] = value; return this; },
+    async maybeSingle() {
+      return { data: table === 'members' ? await profile() :
+        await one('SELECT * FROM personal_push_actions WHERE id=$1 AND member_id=$2 AND action=$3',
+          [this.id, this.member_id, this.action]) };
+    },
+  });
+  supabaseAdmin.rpc = async (name, args) => {
+    const sql = {
+      read_member_session: 'SELECT read_member_session($1,$2,$3) AS data',
+      issue_personal_push: 'SELECT issue_personal_push($1,$2,$3,$4,$5) AS data',
+      consume_personal_push: 'SELECT consume_personal_push($1,$2,$3,$4) AS data',
+    }[name];
+    try { return await one(sql, Object.values(args)); }
+    catch (error) { if (!['PT409','PT403'].includes(error.code)) console.error(error); return { error }; }
+  };
+  let payload;
+  webpush.sendNotification = async (_, json) => { payload = JSON.parse(json); return { statusCode: 201 }; };
+  async function issue(action = 'in_bed', start = null, cycle = '2026-03-07') {
+    await sendPushNotification({ endpoint: 'fake', keys: {} }, {
+      title: 'Reminder', body: 'Test', actions: action === 'in_bed' ? [{ action }] : [],
+      personal: { memberId: id, version: (await profile()).updated_at, cycle, action, start },
+    });
+    assert.ok(!JSON.stringify(payload).includes(id));
+    return { ref: payload.sleepRef, action };
+  }
+  const origin = 'http://localhost:3000';
+  const post = (body, key = token) => POST(new Request(origin + '/api/push/action', {
+    method: 'POST', body: JSON.stringify(body), headers: { Origin: origin, Cookie: 'zcatchers_session=' + key },
+  }));
+  Settings.now = () => Date.parse('2026-03-08T04:50:00Z');
+  process.env.PERSONAL_PUSH_ACTIONS = 'false';
+  assert.equal((await issue()).ref, undefined);
+  assert.deepEqual(payload.actions, []);
+  process.env.PERSONAL_PUSH_ACTIONS = 'true';
+  assert.equal((await issue('wake_up')).ref, undefined);
+  const expired = await issue();
+  await db.exec("UPDATE personal_push_actions SET expires_at = now()");
+  assert.equal((await post(expired)).status, 409);
+  assert.equal((await post(await issue('in_bed', null, '2026-03-06'))).status, 409);
+  const first = await issue();
+  const other = await issue();
+  assert.notEqual(first.ref, other.ref);
+  assert.equal((await post(first, '')).status, 401);
+  assert.equal((await post({ ...first, action: 'wake_up' })).status, 409);
+  assert.equal((await post({ ...first, memberId: id })).status, 400);
+  const foreign = await one("INSERT INTO members(discord_username,discord_id,journal_url,bedtime_local,timezone) VALUES ('Other','234','','23:00','UTC') RETURNING id");
+  const foreignToken = await createDatabaseSession(db, foreign.id, '234');
+  assert.equal((await post(first, foreignToken)).status, 409);
+  await db.exec(`CREATE FUNCTION reject_consume() RETURNS trigger LANGUAGE plpgsql AS $test$
+    BEGIN RAISE SQLSTATE 'PT409' USING MESSAGE = 'Simulated consumption failure'; END; $test$;
+    CREATE TRIGGER reject_consume BEFORE UPDATE ON personal_push_actions
+    FOR EACH ROW EXECUTE FUNCTION reject_consume()`);
+  assert.equal((await post(first)).status, 409);
+  assert.equal(await one('SELECT * FROM sleep_logs'), undefined);
+  assert.equal(await one('SELECT * FROM notification_logs'), undefined);
+  await db.exec('DROP TRIGGER reject_consume ON personal_push_actions');
+  const attempts = await Promise.all([post(first), post(first, second), post(other)]);
+  const [initial, repeat, independent] = await Promise.all(attempts.map(async r => (await r.json()).changed));
+  assert.equal(initial, repeat);
+  assert.deepEqual([initial, independent].sort(), [false, true]);
+  const log = () => one('SELECT * FROM sleep_logs WHERE member_id=$1', [id]);
+  const start = (await log()).in_bed_at.toISOString();
+  process.env.PERSONAL_PUSH_ACTIONS = 'false';
+  assert.equal((await post(first)).status, 503);
+  process.env.PERSONAL_PUSH_ACTIONS = 'true';
+  const wake = await issue('wake_up', start);
+  assert.deepEqual(payload.actions.map(item => item.action), ['wake_up']);
+  Settings.now = () => Date.parse('2026-03-08T12:10:00Z');
+  assert.equal((await post(await issue('wake_up','2026-03-08T04:49:00Z'))).status, 409);
+  assert.equal((await post(wake)).status, 200);
+  const saved = await log();
+  assert.equal(saved.wake_source, 'button');
+  assert.equal((await (await post(wake)).json()).changed, true);
+  assert.equal((await post(first)).status, 200);
+  assert.deepEqual(await log(), saved);
+  await db.query('UPDATE member_sessions SET revoked_at = now() WHERE token_digest=$1', [sessionDigest(second)]);
+  await assert.rejects(db.query("SELECT consume_personal_push($1,$2,'wake-up',NULL)",
+    [sessionDigest(second), wake.ref.slice(3)]), { code: 'PT403' });
+  await db.exec('SET ROLE authenticated');
+  await assert.rejects(db.query('SELECT * FROM personal_push_actions'), { code: '42501' });
+} finally {
+  Settings.now = () => Date.now();
+  await db.close();
+}
+
+for (const scenario of ['closed', 'open', 'offline', 'lost-response', 'signed-out', 'display-error']) {
+  const listeners = {}, notices = [], messages = [], requests = [];
+  const origin = 'https://app.test';
+  const client = { url: origin, focus: assert.fail, navigate: assert.fail, postMessage: m => messages.push(m.type) };
+  const clients = { matchAll: async () => scenario === 'closed' ? [] : [client], openWindow: assert.fail };
+  const self = {
+    location: { origin }, clients, addEventListener: (name, fn) => listeners[name] = fn,
+    registration: { async showNotification(title, options) {
+      notices.push(options);
+      if (scenario === 'display-error' && notices.length === 2) throw Error('Display unavailable');
+    } },
+  };
+  const fetch = async (url, options) => {
+    requests.push({ url, options });
+    if (scenario === 'offline') throw Error('Offline');
+    if (scenario === 'signed-out') return { ok: false };
+    return { ok: true, async json() {
+      if (scenario === 'lost-response') throw Error('Response lost after commit');
+      return { success: true, changed: true };
+    } };
+  };
+  vm.runInNewContext(read('public/sw.js'), { self, clients, fetch, URL, console, AbortController, setTimeout, clearTimeout });
+  let work;
+  const waitUntil = p => { work = p; };
+  const ref = 'v1.12345678-abcd-4000-9000-123456789012';
+  listeners.push({ data: { json: () => ({ sleepRef: ref, actions: [{ action: 'wake_up' }] }) }, waitUntil });
+  await work;
+  listeners.notificationclick({ notification: { data: notices[0].data, close() {} }, action: 'wake_up', waitUntil });
+  await work;
+  assert.equal(requests.length, 1);
+  const [{ url, options }] = requests;
+  assert.equal(url, '/api/push/action');
+  assert.equal(options.method, 'POST');
+  assert.equal(options.credentials, 'same-origin');
+  assert.deepEqual(JSON.parse(options.body), { action: 'wake_up', ref });
+  assert.equal(notices.length, 2);
+  assert.match(notices[1].body, ['offline','lost-response','signed-out'].includes(scenario) ? /review/ : /Wake-up saved/);
+  assert.deepEqual(messages, scenario === 'closed' ? [] : ['SLEEP_STATUS_CHANGED']);
+}
