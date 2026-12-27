@@ -1,5 +1,20 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2026-12-27T09:58:25.620Z
+> **Active working branch:** `codex/pwa-phase-2` at `34d4304` before this handoff, stacked on Phase 1 `1e5ce97`.
+> **Verification:** npx tsc --noEmit and npm run build passed. npm run test:unit passed 68/68. The new suite also passed after renaming to test-app-icon-shortcuts.mjs. Local Edge passed 11 intercepted launch scenarios. PGlite tested overlapping requests from two sessions on one database connection, rollback, stale taps, revocation, midnight, weekend DST, streaks and Shield. No live migration or device testing.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| #69 / ZC-35 · PWA Phase 2 | DONE locally | Incorporate Phase 1 review changes and reconcile with dev before opening the Phase 2 PR. Apply the database migration before rolling out the shortcut client. |
+| Installed shortcuts | TODO | Check Android and desktop Chromium installations and iPhone Home Screen. Verify visible shortcuts, dashboard fallback, and competing taps on separate devices against an isolated database. |
+
+Added I’m Awake between In Bed and My Schedule in public/manifest.json. Updated src/lib/dashboardLaunch.ts and src/app/page.tsx for confirmation, guarded requests and roster refresh. New src/lib/quickSleep.ts and src/app/api/members/quick-sleep/route.ts restrict shortcuts to the signed-in profile. New supabase/migrations/20261227_quick_sleep.sql and updated supabase/schema.sql lock the member, recheck the session, preserve open and completed nights and reuse complete_active_check_in. Manual controls remain separate.
+
+Added scripts/test-app-icon-shortcuts.mjs. Updated scripts/run-tests.mjs, scripts/test-notification-click-routing.mjs, scripts/smoke-dashboard-launch.mjs and HANDOFF.md. No deletions.
+
+### Previous handoff
+
 > **Last Updated:** 2026-12-27T09:41:40+00:00
 > **Active working branch:** `codex/pwa-phase-1` at `1668abe` before this handoff, based on dev `1c67c8d`.
 > **Verification:** npx tsc --noEmit and npm run build passed. npm run test:unit passed all 67 suites. Local Edge passed seven scenarios with intercepted APIs and synthetic members. No live records changed.
