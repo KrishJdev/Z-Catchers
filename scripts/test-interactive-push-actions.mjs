@@ -144,7 +144,7 @@ try {
   assert.equal((await (await post(await assist('https://evil.test'), foreignToken)).json()).changed, false);
   assert.equal((await one("SELECT count(*)::int AS n FROM notification_logs WHERE notification_type LIKE 'NAG_ASSIST:%'")).n, 1);
   const subscription = (await one("INSERT INTO push_subscriptions(member_id,endpoint,p256dh_key,auth_key) VALUES ($1,'test','test','test') RETURNING id", [id])).id;
-  async function snooze(minutes = 30, url = 'https://discord.com/channels/1/2') {
+  async function snooze(minutes = 30, url = null) {
     await sendPushNotification({ endpoint: 'fake', keys: {} }, {
       title: 'Personal', body: 'Test', actions: pushActionsFor('bedtime_hit', url),
       personal: { memberId: id, version: (await profile()).updated_at, cycle: '2026-03-07', action: 'in_bed',
@@ -154,17 +154,18 @@ try {
     return { ref: payload.reminder, action: 'snooze' };
   }
   process.env.SNOOZE_PUSH_ACTIONS = 'true';
-  assert.equal((await snooze()).ref, undefined);
+  assert.equal((await snooze(30, 'https://discord.com/channels/1/2')).ref, undefined);
+  assert.deepEqual(payload.actions.map(a => a.action), ['in_bed', 'open_journal']);
   const noJournal = await snooze(30, null);
   assert.ok(noJournal.ref);
   assert.deepEqual(payload.actions.map(a => a.action), ['in_bed', 'snooze']);
   process.env.SNOOZE_PUSH_ACTIONS = 'false';
   assert.equal((await post(noJournal)).status, 503);
-  process.env.SNOOZE_PUSH_ACTIONS = 'prefer-snooze';
+  process.env.SNOOZE_PUSH_ACTIONS = 'true';
   assert.equal((await snooze(12)).ref, undefined);
   const later = await snooze();
   assert.deepEqual(payload.actions.map(a => a.action), ['in_bed','snooze']);
-  const another = await snooze();
+  const another = await snooze(30, 'https://evil.test');
   await db.exec("UPDATE reminder_actions SET expires_at=now()+interval '20 minutes' WHERE subscription_id IS NOT NULL");
   await db.exec("UPDATE push_subscriptions SET notify_personal=false");
   assert.equal((await post(later)).status, 409);

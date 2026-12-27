@@ -33,7 +33,7 @@ export function pushActionsFor(kind: PushKind, journalUrl: string | null | undef
 }
 
 export function snoozeEnabled() {
-  return process.env.SNOOZE_PUSH_ACTIONS === 'true' || process.env.SNOOZE_PUSH_ACTIONS === 'prefer-snooze';
+  return process.env.SNOOZE_PUSH_ACTIONS === 'true';
 }
 
 export const sleepRoutes = { in_bed: 'in-bed', wake_up: 'wake-up' } as const;

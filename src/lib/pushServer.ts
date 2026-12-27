@@ -83,7 +83,7 @@ async function wirePayload({ personal, peer, ...payload }: PushPayload) {
       if (!error && typeof data === 'string') {
         const snooze = personal.snooze;
         if (snooze && action === 'in_bed' && snoozeEnabled() &&
-            (!journal.length || process.env.SNOOZE_PUSH_ACTIONS === 'prefer-snooze') &&
+            !journal.length &&
             snooze.deadline > DateTime.utc().plus({ minutes: 10 })) {
           const reminder = await reminderRef(memberId, memberId, cycle, snooze.bedtime, snooze.deadline, snooze.subscription);
           if (reminder) return { ...payload, sleepRef: 'v1.' + data, reminder,
