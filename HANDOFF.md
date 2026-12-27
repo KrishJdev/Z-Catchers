@@ -1,12 +1,13 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-12-27T10:15:44.508Z
-> **Active working branch:** `codex/pwa-phase-3` at `40abe7a` before this handoff. Implementation d9a121f builds on Phase 2 cd5c664 (PR #170).
-> **Verification:** npx tsc --noEmit, npm run build, git diff --check and npm run test:unit (69/69) passed. PGlite runs overlapping API calls on one database connection. Worker tests simulate open and closed apps. No hosted migration, deployment or installed-device checks.
+> **Last Updated:** 2026-12-27T12:31:11.8490720Z
+> **Active working branch:** `codex/pwa-phase-3` at `105ba93` before this handoff. Merged origin/dev at ff2a3b8 without conflicts. Implementation d9a121f builds on Phase 2 cd5c664 (PR #170).
+> **Verification:** npx tsc --noEmit, npm run build, git diff --check and npm run test:unit (69/69) passed. The sync preserved the tested tree. Reran test-interactive-push-actions.mjs and test-notification-click-routing.mjs successfully. Only HANDOFF.md changed to record the merge and PR. PGlite runs overlapping API calls on one database connection. Worker tests simulate open and closed apps. No hosted migration, deployment or installed-device checks.
 
 | Milestone | Status | Next step |
 | --- | --- | --- |
-| #68 / ZC-34 Phase 3 personal actions | DONE locally | After #170 merges, reconcile with dev and review the Phase 3 diff. Keep #68 open for Phase 4. |
+| #69 / ZC-35 Phase 2 | MERGED | [PR #170](https://github.com/KrishJdev/Z-Catchers/pull/170) merged into dev at `ff2a3b8`. CI, Dispatcher integration and Vercel passed. CodeRabbit was rate-limited and submitted no review. Verified the merge on origin/dev. Only HANDOFF.md changed locally for this task. |
+| #68 / ZC-34 Phase 3 personal actions | IN REVIEW | [PR #171](https://github.com/KrishJdev/Z-Catchers/pull/171) targets dev. Review CI and feedback. Keep #68 open for Phase 4. |
 | Installed app verification and rollout | TODO | Apply Phase 2 quick_sleep then supabase/migrations/20261228_personal_push_actions.sql. Deploy with PERSONAL_PUSH_ACTIONS=false so the worker updates first. Enable in staging and test Android and desktop Chromium and iPhone Home Screen with open and closed apps, account switches, repeated taps, lost responses and unsupported buttons. Confirm saved times, silent feedback and no unexpected windows. Disable issuance and execution with the same flag if results diverge. |
 | Phase 4 community actions and snooze | TODO | Follow ../PWA_ACTIONS_PLAN.md. Keep nag-assist separate from journal navigation. Confirm the snooze button trade-off first. |
 
