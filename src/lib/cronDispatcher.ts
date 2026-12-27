@@ -494,7 +494,7 @@ export async function executeNotificationDispatcher(options: {
   // Helper to send to a subscription and track dead endpoints
   const deliverPush = async (
     sub: PushSubscriptionRecord,
-    payload: { title: string; body: string; url?: string; actions?: PushAction[] },
+    payload: { title: string; body: string; url?: string; actions: PushAction[] },
     ttlSeconds: number
   ) => {
     if (options.dryRun) return true;
@@ -839,7 +839,7 @@ export async function executeNotificationDispatcher(options: {
             if (ttl < 1) break;
             const sent = await deliverPush(sub, {
               title: `🔔 Z Catchers Alert: ${member.discord_username}`,
-              body: `It's ${member.discord_username}'s bedtime! Tap to jump into their Discord journal and tell them to sleep.`,
+              body: `It's ${member.discord_username}'s bedtime! Remind them to sleep in their Discord journal.`,
               url: journalUrl,
               actions: pushActionsFor('community_nag', journalUrl),
             }, ttl);

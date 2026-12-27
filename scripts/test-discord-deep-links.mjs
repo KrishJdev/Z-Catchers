@@ -359,11 +359,7 @@ const appClient = (origin = 'https://app.test', { acknowledge = true } = {}) => 
   const result = await click({ action: 'in_bed', url: 'https://discord.com/channels/1/2', windowClients: [client] });
   assert.ok(client.focused, 'D13: in_bed focuses the window');
   assert.equal(client.navigatedUrl, 'https://app.test/?action=in-bed', 'D13: in_bed navigates to the deep link');
-  assert.deepEqual(plain(client.message), {
-    type: 'NOTIFICATION_ACTION',
-    url: 'https://app.test/?action=in-bed',
-    action: 'in-bed',
-  }, 'D13: in_bed postMessage shape unchanged');
+  assert.deepEqual(client.events, ['navigate', 'focus'], 'D13: delivery is navigation only');
   assert.equal(result.opened.length, 0, 'D13: in_bed does not open a new window');
   const coldResult = await click({ action: 'in_bed', url: 'https://discord.com/channels/1/2', windowClients: [] });
   assert.deepEqual(coldResult.opened, ['https://app.test/?action=in-bed'], 'D13: check-in also takes precedence on cold launch');
@@ -374,7 +370,7 @@ const appClient = (origin = 'https://app.test', { acknowledge = true } = {}) => 
   const result = await click({ action: undefined, url: 'https://app.test/somewhere', windowClients: [client] });
   assert.ok(client.focused, 'D14: internal url focuses the window');
   assert.equal(client.navigatedUrl, 'https://app.test/somewhere', 'D14: internal url navigates in place');
-  assert.equal(client.message.action, undefined, 'D14: internal url carries no in-bed action');
+  assert.equal(client.message, undefined, 'D14: internal url carries no in-bed action');
   assert.equal(result.opened.length, 0, 'D14: internal url does not open a window');
 }
 
@@ -397,8 +393,8 @@ const appClient = (origin = 'https://app.test', { acknowledge = true } = {}) => 
       },
     };
     const url = 'https://ptb.discord.com/channels/1/2/3';
-    const result = await click({ action: '', url: '  ' + url + '  ', windowClients: [client] });
-    assert.equal(result.opened.length, 0, 'D15: a warm body tap reuses the focused app');
+    const result = await click({ action: 'open_journal', url: '  ' + url + '  ', windowClients: [client] });
+    assert.equal(result.opened.length, 0, 'D15: a warm journal button reuses the focused app');
     assert.equal(client.message?.type, 'OPEN_DISCORD_JOURNAL');
     assert.equal(shown[0].appUrl, 'discord://-/channels/1/2/3');
     assert.equal(shown[0].canonical, url);

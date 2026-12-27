@@ -31,7 +31,7 @@ export function DiscordJournalHandoff() {
 
   useEffect(() => {
     const url = new URL(window.location.href);
-    if (url.searchParams.get('action') === 'open-journal') {
+    if (url.searchParams.getAll('action').length === 1 && url.searchParams.get('action') === 'open-journal') {
       const journalUrl = url.searchParams.get('journal_url');
       url.searchParams.delete('action');
       url.searchParams.delete('journal_url');

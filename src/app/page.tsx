@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
+import { takeDashboardLaunch, type DashboardAction } from '@/lib/dashboardLaunch';
 import { useRouter } from 'next/navigation';
 import { createRosterRequests, shouldPollRoster } from '@/lib/rosterRefresh';
 import { RosterSkeleton, RosterStatus } from '@/components/RosterFeedback';
@@ -33,6 +34,7 @@ import {
   registerServiceWorker,
   syncPushSubscriptionHealth,
   isPushSupported,
+  getStoredMemberId,
   setStoredMemberId,
   STORAGE_KEY_MEMBER_ID,
   clearAuthSession,
@@ -88,6 +90,14 @@ export default function HomePage() {
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const rosterContentRef = useRef<HTMLDivElement>(null);
   const rosterFooterRef = useRef<HTMLDivElement>(null);
+  const launch = useRef<DashboardAction | null>(null);
+  useLayoutEffect(() => {
+    // Strict Mode may rerun setup before the session request completes.
+    launch.current ??= takeDashboardLaunch(window.location.href, cleaned =>
+      window.history.replaceState(window.history.state, '', cleaned)
+    );
+  }, []);
+
   const signedInId = useRef<string | null>(null);
   const showRoster = Boolean(currentUser && isSessionChecked);
 
@@ -160,6 +170,7 @@ export default function HomePage() {
   };
 
   const clearPrivateView = useCallback(() => {
+    launch.current = null;
     signedInId.current = null;
     setIsTourOpen(false);
     setTourStepIndex(0);
@@ -185,7 +196,11 @@ export default function HomePage() {
 
   const acceptSession = useCallback((member: Member) => {
     if (signedInId.current !== member.id) {
+      // A stored id can veto a pending action, never authorize one.
+      const previous = signedInId.current ?? (launch.current ? getStoredMemberId() : null);
+      const initialLaunch = !previous || previous === member.id ? launch.current : null;
       clearPrivateView();
+      launch.current = initialLaunch;
       signedInId.current = member.id;
     }
     setStoredMemberId(member.id);
@@ -375,7 +390,10 @@ export default function HomePage() {
         }
       })
       .catch(() => {
-        if (isMounted && signedInId.current === viewer) setSessionCheckFailed(true);
+        if (isMounted && signedInId.current === viewer) {
+          launch.current = null;
+          setSessionCheckFailed(true);
+        }
       })
       .finally(() => window.clearTimeout(timeout));
     return () => {
@@ -393,7 +411,9 @@ export default function HomePage() {
     };
     const handleOffline = () => setIsOffline(true);
     const handleAccountChange = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY_MEMBER_ID || event.newValue === signedInId.current) return;
+      if (event.key !== STORAGE_KEY_MEMBER_ID) return;
+      launch.current = null;
+      if (event.newValue === signedInId.current) return;
       clearPrivateView();
       retrySessionCheck(attempt => attempt + 1);
     };
@@ -619,35 +639,21 @@ export default function HomePage() {
     setIsSleepShieldActive(Boolean(currentUser && hasRosterSleepShield(currentUser)));
   }, [currentUser, tick]);
 
-  // Deep-Link Action Handler: /?action=in-bed
-  const processDeepLinkAction = useCallback(
-    async (member: Member | null) => {
-      if (typeof window === 'undefined') return;
-      try {
-        const url = new URL(window.location.href);
-        const action = url.searchParams.get('action');
-
-        if (action === 'in-bed') {
-          // Clean query parameter from URL immediately to prevent repeated triggers
-          url.searchParams.delete('action');
-          const cleanedUrl = url.pathname + (url.search ? url.search : '') + url.hash;
-          window.history.replaceState({}, '', cleanedUrl);
-
-          if (member) {
-            await handleCheckIn(member.id);
-          }
-        } else if (action === 'schedule') {
-          url.searchParams.delete('action');
-          const cleanedUrl = url.pathname + (url.search ? url.search : '') + url.hash;
-          window.history.replaceState({}, '', cleanedUrl);
-          setActiveModal('schedule');
-        }
-      } catch (err) {
-        console.warn('Failed to parse or process deep link action:', err);
+  useEffect(() => {
+    if (!isSessionChecked || !currentUser || currentUser.id !== signedInId.current) return;
+    const action = launch.current;
+    launch.current = null;
+    if (action === 'schedule') {
+      setActiveModal('schedule');
+    } else if (action === 'in-bed') {
+      // A shortcut and an arbitrary external link can carry the same URL.
+      if (currentUser.is_in_bed || currentUser.is_woke_up) {
+        setToastMessage({ text: 'Sleep already recorded. Review your status before making changes.', type: 'info' });
+      } else if (window.confirm(`Check in for bed now as ${currentUser.discord_username}?`)) {
+        void handleCheckIn(currentUser.id);
       }
-    },
-    [handleCheckIn]
-  );
+    }
+  }, [isSessionChecked, currentUser, handleCheckIn]);
 
   // Throttled foreground resume handler (focus / visibilitychange)
   const handleForegroundResume = useCallback(async () => {
@@ -692,14 +698,7 @@ export default function HomePage() {
     return () => { active = false; };
   }, [signedInMemberId]);
 
-  // Process deep-link actions when user session is available
-  useEffect(() => {
-    if (currentUser) {
-      processDeepLinkAction(currentUser);
-    }
-  }, [currentUser, processDeepLinkAction]);
-
-  // Listen for Service Worker messages (e.g. notification clicks carrying in-bed action)
+  // Legacy workers also navigate. Ignore their redundant check-in messages.
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
 
@@ -707,21 +706,13 @@ export default function HomePage() {
       if (event.data?.type === 'PUSH_DEVICE_CHANGED') {
         setIsPushEnabled(Boolean(event.data.active));
       }
-      if (
-        event.data?.action === 'in-bed' ||
-        (event.data?.url && typeof event.data.url === 'string' && event.data.url.includes('action=in-bed'))
-      ) {
-        if (currentUser) {
-          handleCheckIn(currentUser.id);
-        }
-      }
     };
 
     navigator.serviceWorker.addEventListener('message', handleSwMessage);
     return () => {
       navigator.serviceWorker.removeEventListener('message', handleSwMessage);
     };
-  }, [currentUser, handleCheckIn]);
+  }, []);
 
   // Clock ticks and throttled foreground resume listeners
   useEffect(() => {

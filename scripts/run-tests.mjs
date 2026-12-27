@@ -79,6 +79,7 @@ const UNIT_TESTS = [
   'test-state-sync-audit.mjs',
   'test-discord-deep-links.mjs',
   'test-discord-journal-handoff.mjs',
+  'test-notification-click-routing.mjs',
   'test-guided-tour.mjs',
   'test-winter-theme.mjs',
   'test-roster-refresh.mjs',

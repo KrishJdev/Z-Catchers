@@ -1,5 +1,20 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2026-12-27T09:41:40+00:00
+> **Active working branch:** `codex/pwa-phase-1` at `1668abe` before this handoff, based on dev `1c67c8d`.
+> **Verification:** npx tsc --noEmit and npm run build passed. npm run test:unit passed all 67 suites. Local Edge passed seven scenarios with intercepted APIs and synthetic members. No live records changed.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| #38 / ZC-24 · PWA Phase 1 | DONE locally | Review into dev. Check installed Android and desktop Chromium and iPhone Home Screen with real push delivery. Record which buttons appear and test body taps with and without buttons. |
+| #69 / ZC-35 · PWA Phase 2 | TODO | Add an atomic session-bound check-in guard for the active cycle before broad rollout. Test competing taps and completed nights. Use expectedInBedAt for wake-up. |
+
+The deferred-navigation test reproduced two attempts before the fix. public/sw.js now delivers check-ins by navigation alone. Body taps on sleep prompts open the dashboard. Explicit journal actions retain the acknowledgement timeout. src/app/page.tsx and new src/lib/dashboardLaunch.ts consume a single action before session lookup, require confirmation with the account name, and discard pending actions on sign-out, failed verification or account changes. src/components/DiscordJournalHandoff.tsx rejects duplicate action fields. src/lib/cronDispatcher.ts updates community copy and requires explicit actions. Reconciled PR #141's recipient assertions with the current dispatcher in scripts/test-dispatch-recovery.mjs.
+
+Registered new scripts/test-notification-click-routing.mjs in scripts/run-tests.mjs. Updated scripts/test-discord-deep-links.mjs and scripts/test-discord-journal-handoff.mjs. New scripts/smoke-dashboard-launch.mjs uses optional playwright-core with the local dev server to cover late authentication, legacy messages, refresh, cancellation, account change, sign-out, open and completed nights, and My Schedule. Updated HANDOFF.md. No schema changes or deletions. Keep LF line endings for migration comparison tests on Windows.
+
+### Previous handoff
+
 > **Last Updated:** 2026-12-26T10:19:35+00:00
 > **Active working branch:** `codex/roster-polish` at `510bf31` before this handoff, based on dev ba70fc6.
 > **Verification:** npx tsc --noEmit, npm run build and npm run test:unit passed (66/66). Local Edge with eight synthetic members across four zones passed 320, 390 and 1366 px checks for loading, failure, retry, retained data/time, mascot, width, hidden polling and idle storage reads. Cross-tab cooldown and expiry passed at 390 px.
