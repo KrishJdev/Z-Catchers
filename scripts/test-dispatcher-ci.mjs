@@ -1560,6 +1560,31 @@ try {
   await post('/api/mod', recoveredCookie, revokeAfterRecovery, 200, origin);
   console.log('Verified the operator recovery preserves the sole Owner profile, invalidates the old session and accepts the recovered identity.');
 
+  // Exercise the upgrade and SKIP LOCKED with independent PostgreSQL connections.
+  for (const migration of ['20261227_quick_sleep', '20261228_personal_push_actions',
+    '20261229_community_push', '20261230_push_snooze']) {
+    sql(readFileSync(`supabase/migrations/${migration}.sql`, 'utf8'));
+  }
+  const dueId = sql(`
+    INSERT INTO public.reminder_actions(member_id,target_id,subscription_id,cycle_date,bedtime,due_at,expires_at)
+    SELECT member_id,member_id,id,current_date,now(),now(),now()+interval '20 minutes'
+    FROM public.push_subscriptions WHERE notify_personal LIMIT 1 RETURNING id
+  `);
+  assert.ok(dueId, 'Expected a personal push subscription');
+  const claimant = sqlSession('zc_snooze');
+  try {
+    claimant.child.stdin.write("SELECT id FROM public.claim_snoozes(NULL); SET LOCAL application_name = 'zc_snooze_ready';\n");
+    await waitFor(() => sql(`SELECT 1 FROM pg_stat_activity WHERE application_name = 'zc_snooze_ready'
+      AND state = 'idle in transaction'`), 10_000, () => 'Snooze transaction did not claim the reminder');
+    assert.equal(sql("SET statement_timeout='3s'; SELECT count(*) FROM public.claim_snoozes(NULL)"), '0');
+    claimant.child.stdin.end('COMMIT;\n');
+    const claimed = await claimant.done;
+    assert.equal(claimed.code, 0, claimed.errors);
+    assert.equal(claimed.output, dueId);
+    assert.equal(sql('SELECT count(*) FROM public.claim_snoozes(NULL)'), '0');
+  } finally {
+    if (claimant.child.exitCode === null) claimant.child.kill();
+  }
 } finally {
   app?.kill();
   await new Promise(resolve => relay.close(resolve));

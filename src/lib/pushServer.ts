@@ -1,6 +1,6 @@
 import webpush from 'web-push';
-import type { DateTime } from 'luxon';
-import { sleepRoutes, WAKE_UP, type PushAction } from '@/lib/pushActions';
+import { DateTime } from 'luxon';
+import { sleepRoutes, snoozeEnabled, WAKE_UP, type PushAction } from '@/lib/pushActions';
 import { supabaseAdmin } from '@/lib/db';
 
 export function pushTtlBefore(deadline: DateTime, now: DateTime, maxSeconds: number): number {
@@ -32,6 +32,7 @@ export interface PushPayload {
     cycle: string;
     action: keyof typeof sleepRoutes;
     start?: string | null;
+    snooze?: { subscription: string; bedtime: DateTime; deadline: DateTime };
   };
 }
 
@@ -47,11 +48,11 @@ export interface PushSubscriptionData {
   keys: PushSubscriptionKeys;
 }
 
-async function reminderRef(recipient: string, target: string, cycle: string, bedtime: DateTime, deadline: DateTime) {
+async function reminderRef(recipient: string, target: string, cycle: string, bedtime: DateTime, deadline: DateTime, subscription?: string) {
   try {
     const { data, error } = await supabaseAdmin.from('reminder_actions').insert({
       member_id: recipient, target_id: target, cycle_date: cycle,
-      bedtime: bedtime.toISO(), expires_at: deadline.toISO(),
+      bedtime: bedtime.toISO(), expires_at: deadline.toISO(), subscription_id: subscription,
     }).select('id').single();
     if (!error && data?.id) return 'v1.' + data.id;
   } catch {
@@ -80,6 +81,14 @@ async function wirePayload({ personal, peer, ...payload }: PushPayload) {
         p_version: version, p_start: start ?? null,
       });
       if (!error && typeof data === 'string') {
+        const snooze = personal.snooze;
+        if (snooze && action === 'in_bed' && snoozeEnabled() &&
+            (!journal.length || process.env.SNOOZE_PUSH_ACTIONS === 'prefer-snooze') &&
+            snooze.deadline > DateTime.utc().plus({ minutes: 10 })) {
+          const reminder = await reminderRef(memberId, memberId, cycle, snooze.bedtime, snooze.deadline, snooze.subscription);
+          if (reminder) return { ...payload, sleepRef: 'v1.' + data, reminder,
+            actions: [...(payload.actions ?? []).filter(a => a.action === 'in_bed'), { action: 'snooze', title: 'Snooze 10m' }] };
+        }
         return { ...payload, sleepRef: 'v1.' + data,
           actions: action === 'wake_up' ? [WAKE_UP, ...journal] : payload.actions };
       }

@@ -27,7 +27,7 @@ import {
 import { toValidLuxonZone } from '@/lib/timezone';
 import { getDiscordJournalUrl } from '@/lib/discordJournal';
 import { pushTtlBefore, sendPushNotification, type PushPayload } from '@/lib/pushServer';
-import { pushActionsFor } from '@/lib/pushActions';
+import { pushActionsFor, snoozeEnabled } from '@/lib/pushActions';
 import { sendBedtimeDiscordWebhook, sendStrikeDiscordWebhook } from '@/lib/discordWebhook';
 import { issueAutomaticBedtimeStrike, getNightlyStrikeLog, getStrikeAlertTotal } from '@/lib/strikes';
 import { pendingScheduleSnapshot } from '@/lib/pendingSchedule';
@@ -693,7 +693,8 @@ export async function executeNotificationDispatcher(options: {
 
   const pendingStrikeCycles = new Map<string, Set<string>>();
   if (!options.dryRun) {
-    if (isSupabaseConfigured && !options.forcedMemberId && process.env.COMMUNITY_PUSH_ACTIONS === 'true') {
+    if (isSupabaseConfigured && !options.forcedMemberId &&
+        (process.env.COMMUNITY_PUSH_ACTIONS === 'true' || snoozeEnabled())) {
       const { error } = await supabaseAdmin.rpc('prune_reminder_actions');
       if (error) results.details.errors.push('Could not prune expired reminders.');
     }
@@ -758,7 +759,8 @@ export async function executeNotificationDispatcher(options: {
             body: `${remainingMinutes} ${remainingMinutes === 1 ? 'minute' : 'minutes'} until your bedtime (${state.formattedSleeperTime}). Start wrapping up!`,
             url: journalUrl,
             actions: pushActionsFor('wind_down', journalUrl),
-            personal: { memberId: member.id, version: member.updated_at, cycle: localDate, action: 'in_bed' },
+            personal: { memberId: member.id, version: member.updated_at, cycle: localDate, action: 'in_bed',
+              snooze: { subscription: sub.id, bedtime, deadline: bedtime } },
           }, ttl);
           if (sent) {
             deliveredSubs.add(sub.id);
@@ -802,7 +804,8 @@ export async function executeNotificationDispatcher(options: {
             body: `It's ${state.formattedSleeperTime}. Head to your Discord journal and check in for the night.`,
             url: journalUrl,
             actions: pushActionsFor('bedtime_hit', journalUrl),
-            personal: { memberId: member.id, version: member.updated_at, cycle: localDate, action: 'in_bed' },
+            personal: { memberId: member.id, version: member.updated_at, cycle: localDate, action: 'in_bed',
+              snooze: { subscription: sub.id, bedtime, deadline: bedtimeAlertDeadline } },
           }, ttl);
           if (sent) {
             deliveredSubs.add(sub.id);
@@ -1042,6 +1045,40 @@ export async function executeNotificationDispatcher(options: {
     // During a rolling upgrade the earlier schema has no checking requests.
     if (error && error.code !== 'PGRST202') {
       results.details.errors.push('Could not settle approved Metastrikes. The next dispatch will retry.');
+    }
+  }
+
+  if (!options.dryRun && isSupabaseConfigured && snoozeEnabled() && process.env.PERSONAL_PUSH_ACTIONS === 'true') {
+    const { data, error } = await supabaseAdmin.rpc('claim_snoozes', { p_member: options.forcedMemberId ?? null });
+    if (error) results.details.errors.push('Could not claim snoozed reminders.');
+    for (const job of data ?? []) {
+      try {
+        const { member_id: id, cycle_date: cycle } = job;
+        const [fresh, device, strike] = await Promise.all([
+          reloadSleepEvidence(id),
+          supabaseAdmin.from('push_subscriptions').select('*').eq('id', job.subscription_id)
+            .eq('member_id', id).eq('notify_personal', true).maybeSingle(),
+          getNightlyStrikeLog(id, cycle, { requireFresh: true }),
+        ]);
+        if (device.error) throw device.error;
+        if (!device.data || !fresh || strike?.record_type === 'metastrike') continue;
+        const at = currentTime();
+        const latest = resolveMemberState(fresh.member, at, fresh.hasEvidence);
+        const window = resolveActiveSleepCycleWindow(fresh.member, at, latest.alreadyInBed);
+        const ttl = pushTtlBefore(DateTime.fromISO(job.expires_at), at, PUSH_TTL_SECONDS);
+        if (!ttl || latest.localDate !== cycle || window.bedtimeTimestamp.toMillis() !== DateTime.fromISO(job.bedtime).toMillis()
+            || latest.restedDuringQuietHours || latest.alreadyInBed || latest.hasWokeUpForLocalDate
+            || latest.state.isSleepShieldActive || latest.state.bucket === 'SLEEPING'
+            || fresh.hasEvidence('IN_BED_EARLY', cycle) || fresh.hasEvidence('WOKE_UP', cycle)) continue;
+        const url = getDiscordJournalUrl(fresh.member.journal_url);
+        await deliverPush(device.data, {
+          title: 'Z Catchers', body: 'Your snoozed bedtime reminder', url,
+          actions: pushActionsFor('bedtime_hit', url),
+          personal: { memberId: id, version: fresh.member.updated_at, cycle, action: 'in_bed' },
+        }, ttl);
+      } catch {
+        results.details.errors.push('Could not verify a snoozed reminder.');
+      }
     }
   }
 

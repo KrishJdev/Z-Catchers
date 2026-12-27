@@ -45,7 +45,9 @@ let promoteSchedule;
 let readProjection = id => refreshProjection(id);
 let refreshProjection = id => ({ data: null, error: { message: 'Unexpected refresh for ' + id } });
 const issuedActions = [];
+const snoozes = [];
 supabaseAdmin.rpc = async (name, params) => {
+  if (name === 'claim_snoozes') return { data: snoozes.splice(0), error: null };
   if (name === 'issue_personal_push') {
     issuedActions.push(params);
     return { data: crypto.randomUUID(), error: null };
@@ -209,7 +211,22 @@ assert.ok(issuedActions.every(a => a.p_member === sleeper.id && a.p_cycle === '2
 process.env.PERSONAL_PUSH_ACTIONS = 'false';
 for (const id of ['sleeping', 'rested', 'winding-down', 'live-check-in']) assert.ok(!attempts.includes(id));
 tables.sleep_logs.push({ member_id: sleeper.id, cycle_date: '2026-11-19', in_bed_at: '2026-11-19T22:55Z' });
+process.env.SNOOZE_PUSH_ACTIONS = 'true';
+process.env.PERSONAL_PUSH_ACTIONS = 'true';
+const followUp = { member_id: sleeper.id, subscription_id: 'device-b', cycle_date: '2026-11-19',
+  bedtime: '2026-11-19T23:00Z', expires_at: '2026-11-19T23:30Z' };
+snoozes.push(followUp);
+const beforeSnooze = attempts.length;
 assert.equal((await run('2026-11-19T23:10Z')).autoStrikesDispatched, 0);
+assert.equal(attempts.length, beforeSnooze);
+tables.sleep_logs.pop();
+snoozes.push(followUp, { ...followUp, cycle_date: '2026-11-18' },
+  { ...followUp, expires_at: '2026-11-19T23:01Z' }, { ...followUp, subscription_id: 'peer' });
+await run('2026-11-19T23:09Z');
+assert.deepEqual(attempts.slice(beforeSnooze), ['device-b']);
+assert.equal(lastPushByEndpoint.get('device-b').reminder, undefined);
+process.env.SNOOZE_PUSH_ACTIONS = 'false';
+process.env.PERSONAL_PUSH_ACTIONS = 'false';
 
 // The prior wake flag belongs to a different night. A failed catch-up write
 // must leave the cycle eligible once the worker lease expires.

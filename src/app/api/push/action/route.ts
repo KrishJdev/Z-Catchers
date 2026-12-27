@@ -1,10 +1,10 @@
 import { getRequestSession, isSameOriginMutation } from '@/lib/auth';
 import { supabaseAdmin, setInMemorySleepLog } from '@/lib/db';
-import { sleepRoutes } from '@/lib/pushActions';
+import { sleepRoutes, snoozeEnabled } from '@/lib/pushActions';
 import { quickSleepEntry } from '@/lib/quickSleep';
 import { resolveActiveSleepCycleWindow } from '@/lib/sleepEngine';
 
-async function consumeReminder(id: string, memberId: string, digest: string) {
+async function consumeReminder(snooze: boolean, id: string, memberId: string, digest: string) {
   const { data: ticket, error } = await supabaseAdmin.from('reminder_actions')
     .select('target_id').eq('id', id).eq('member_id', memberId).maybeSingle();
   if (error) return outcome(503);
@@ -14,7 +14,7 @@ async function consumeReminder(id: string, memberId: string, digest: string) {
   if (lookup) return outcome(503);
   if (!target) return outcome(409);
   const window = resolveActiveSleepCycleWindow(target);
-  const result = await supabaseAdmin.rpc('consume_assist', {
+  const result = await supabaseAdmin.rpc(snooze ? 'consume_snooze' : 'consume_assist', {
     p_digest: digest, p_ref: id, p_cycle: window.cycleAnchorDate,
     p_bedtime: window.bedtimeTimestamp.toISO(), p_version: target.updated_at,
   });
@@ -35,15 +35,17 @@ export async function POST(request: Request) {
   try {
     const body = await request.json().catch(() => null);
     if (!body || Object.keys(body).length !== 2 ||
-        (body.action !== 'nagged' && body.action !== 'in_bed' && body.action !== 'wake_up') ||
+        (body.action !== 'snooze' && body.action !== 'nagged' && body.action !== 'in_bed' && body.action !== 'wake_up') ||
         typeof body.ref !== 'string' ||
         !/^v1\.[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(body.ref)) return outcome(400);
     const enabled = body.action === 'nagged' ? process.env.COMMUNITY_PUSH_ACTIONS : process.env.PERSONAL_PUSH_ACTIONS;
-    if (enabled !== 'true') return outcome(503);
+    if (enabled !== 'true' || (body.action === 'snooze' && !snoozeEnabled())) return outcome(503);
     const session = await getRequestSession(request);
     if (!session) return outcome(401);
     const id = body.ref.slice(3);
-    if (body.action === 'nagged') return await consumeReminder(id, session.memberId, session.digest);
+    if (body.action === 'nagged' || body.action === 'snooze') {
+      return await consumeReminder(body.action === 'snooze', id, session.memberId, session.digest);
+    }
     const action = sleepRoutes[body.action as keyof typeof sleepRoutes];
     const { data: ticket, error: lookup } = await supabaseAdmin.from('personal_push_actions')
       .select('member_version,expected_in_bed_at').eq('id', id)

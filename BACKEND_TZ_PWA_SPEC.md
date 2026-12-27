@@ -577,3 +577,11 @@ Apply `20261211_privilege_privacy_and_admission.sql` after the Phase 2 session m
 Admission exceptions and blocks use the Discord ID as their key. An auditable Owner command can approve or revoke an exception, block an ID, or lift a block. A block deactivates the linked profile and revokes its sessions. Lifting a block leaves account status to the separate activation command. Promotion verifies the reviewed Discord ID and access version inside the write transaction.
 
 Personalized reads send `Cache-Control: private, no-store`. The service worker keeps the offline shell. The app deletes older browser roster snapshots and clears the current view on logout, access loss, or an account switch. Nag assists require an active linked session. They use the target's sleep-cycle date, keep historical counters and deduplicate by verified sender, recipient and cycle.
+
+## Phase 4 community actions and snooze
+
+After quick sleep and personal push actions, apply [community push](supabase/migrations/20261229_community_push.sql) and [snooze](supabase/migrations/20261230_push_snooze.sql) in order. Deploy the worker and API with new flags off. Verify personal actions first, then enable `COMMUNITY_PUSH_ACTIONS=true`. Only **Nagged!** submits an assist. Discord navigation stays independent. A peer reference expires 30 minutes after the sleeper's scheduled bedtime.
+
+Snooze requires `PERSONAL_PUSH_ACTIONS=true`. Set `SNOOZE_PUSH_ACTIONS=true` to fill an empty secondary slot or `prefer-snooze` to give Snooze priority over a valid journal. The primary check-in stays first. Wake nags, strikes, test pushes and follow-ups never offer Snooze. Set either feature flag to false to stop its issuance and execution.
+
+The server schedules one follow-up per member and cycle on the requesting subscription. Ten minutes must fit before the original alert deadline. The first eligible cron run claims the reminder before delivery and checks current device preferences, schedule and sleep evidence. A crash or uncertain delivery after claiming can lose a reminder. The dispatcher never retries that claim. Snoozing leaves the regular alert and strike schedule intact.
