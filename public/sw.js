@@ -289,54 +289,59 @@ self.addEventListener('notificationclick', function (event) {
   event.notification.close();
   const receivedUrl = event.notification.data?.url;
   const rawUrl = typeof receivedUrl === 'string' ? receivedUrl.trim() : '';
-  const journalUrl = event.action !== 'in_bed' && DISCORD_JOURNAL_PATTERN.test(rawUrl) ? rawUrl : '';
-  const targetActionUrl = event.action === 'in_bed' ? '/?action=in-bed' : rawUrl;
-  const targetUrl = event.action === 'open_journal' ? '' : sameOriginNotificationUrl(targetActionUrl);
+  const validJournal = DISCORD_JOURNAL_PATTERN.test(rawUrl);
+  const journalUrl = event.action === 'open_journal' && validJournal ? rawUrl : '';
+  // A legacy personal alert can have no journal. Never take a write URL from a payload.
+  const internal = sameOriginNotificationUrl(rawUrl);
+  const checkInUrl = new URL('/?action=in-bed', self.location.origin).href;
+  const canCheckIn = event.action === 'in_bed' && typeof receivedUrl === 'string'
+    && (receivedUrl === '' || validJournal || internal === checkInUrl || internal === self.location.origin + '/');
+  let targetUrl = '';
+  if (canCheckIn) {
+    targetUrl = checkInUrl;
+  } else if (!event.action) {
+    if (internal && !new URL(internal).searchParams.has('action')) {
+      targetUrl = internal;
+    } else if (!rawUrl || validJournal || internal) {
+      targetUrl = self.location.origin;
+    }
+  }
 
   event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (windowClients) => {
-      const client = windowClients.find(windowClient =>
-        'focus' in windowClient && new URL(windowClient.url).origin === self.location.origin
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).catch(() => []).then(async (windows) => {
+      // matchAll is already ordered by most recent focus.
+      const appWindows = windows.filter(client =>
+        'focus' in client && sameOriginNotificationUrl(client.url)
       );
+      const client = appWindows.find(client => client.visibilityState === 'visible') || appWindows[0];
 
-      if (journalUrl) {
-        const launchUrl = journalLaunchUrl(journalUrl);
-        if (client) {
-          try {
-            await client.focus();
-            if (await notifyJournalClient(client, journalUrl)) return;
-
-            const navigatedClient = await client.navigate?.(launchUrl);
-            if (navigatedClient) {
-              await navigatedClient.focus();
-              return;
-            }
-          } catch {
-            // The client could have closed during delivery. Reopen the entry point.
-          }
-        }
-        return clients.openWindow?.(launchUrl);
-      }
-
-      if (client) {
-        try {
-          await client.focus();
-        } catch {
-          if (targetUrl) return clients.openWindow?.(targetUrl);
-          return;
-        }
-        if (!targetUrl) return;
-        client.navigate?.(targetUrl);
-        client.postMessage?.({
-          type: 'NOTIFICATION_ACTION',
-          url: targetUrl,
-          action: targetActionUrl.includes('action=in-bed') ? 'in-bed' : undefined,
-        });
+      if (!targetUrl && !journalUrl) {
+        if (client) await client.focus().catch(() => {});
         return;
       }
+      const destination = journalUrl ? journalLaunchUrl(journalUrl) : targetUrl;
+      if (client && journalUrl) {
+        try {
+          await client.focus();
+          if (await notifyJournalClient(client, journalUrl)) return;
+        } catch {
+          return clients.openWindow?.(destination);
+        }
+      }
 
-      if (targetUrl) return clients.openWindow?.(targetUrl);
-      if (!event.action && !rawUrl) return clients.openWindow?.(self.location.origin);
+      let navigated;
+      try {
+        navigated = await client?.navigate?.(destination);
+      } catch {
+        // The selected window may have closed.
+      }
+      if (!navigated) return clients.openWindow?.(destination);
+      // Navigation delivered the action. A denied focus must never redeliver it.
+      try {
+        await navigated.focus();
+      } catch {
+        // The browser may leave the destination in the background.
+      }
     })
   );
 });
