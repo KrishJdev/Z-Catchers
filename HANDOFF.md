@@ -1,5 +1,19 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2026-12-27T17:21:27.863809Z
+> **Active working branch:** `codex/pwa-phase-4` from origin/dev `1355078`. Latest commit before this handoff is `c838dd4`. Community actions landed in `3571236` and snooze in `e4d9f21`.
+> **Verification:** npx tsc --noEmit, npm run build, git diff --check and npm run test:unit (69/69) passed. The first run caught a four-payload assertion. Updated it to verify the fifth payload's journal and prevent chained snoozes. The journal preference was finalized during the rerun. Both affected push suites, type checking and the build also passed separately after that change. PGlite uses a single connection. The new two-session dispatcher CI check passed syntax validation only. No hosted changes or installed-device tests.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| #68 / ZC-34 Phase 4 implementation | DONE | Review with dev. Nagged! records a session-bound assist after fresh cycle and sleep checks. Discord only opens the validated journal. Snooze schedules one device-specific follow-up per cycle. A claimed delivery is never retried. |
+| Phase 4 rollout | TODO | Run dispatcher CI and follow [the rollout instructions](BACKEND_TZ_PWA_SPEC.md#phase-4-community-actions-and-snooze). Apply migrations 20261229 and 20261230 after personal actions. Flags default off. SNOOZE_PUSH_ACTIONS=true only fills an empty secondary slot. Open My Journal always takes priority as requested. |
+| Device verification | TODO | Check installed Android and desktop Chromium and iPhone Home Screen. Verify old workers, account switches, duplicate taps, missing buttons, check-in cancellation and expiry. Check the saved assist count and unchanged strike timing. |
+
+Changed files include `.env.example`, `BACKEND_TZ_PWA_SPEC.md`, `public/sw.js`, `scripts/test-discord-journal-handoff.mjs`, `scripts/test-dispatch-recovery.mjs`, `scripts/test-dispatcher-ci.mjs`, `scripts/test-interactive-push-actions.mjs`, `src/app/api/members/nag-notif/route.ts`, `src/app/api/push/action/route.ts`, `src/lib/cronDispatcher.ts`, `src/lib/pushActions.ts`, `src/lib/pushServer.ts`, `supabase/migrations/20261229_community_push.sql`, `supabase/migrations/20261230_push_snooze.sql`, `supabase/schema.sql`, `HANDOFF.md`.
+
+## Previous handoff for Phase 3
+
 > **Last Updated:** 2026-12-27T12:31:11.8490720Z
 > **Active working branch:** `codex/pwa-phase-3` at `105ba93` before this handoff. Merged origin/dev at ff2a3b8 without conflicts. Implementation d9a121f builds on Phase 2 cd5c664 (PR #170).
 > **Verification:** npx tsc --noEmit, npm run build, git diff --check and npm run test:unit (69/69) passed. The sync preserved the tested tree. Reran test-interactive-push-actions.mjs and test-notification-click-routing.mjs successfully. Only HANDOFF.md changed to record the merge and PR. PGlite runs overlapping API calls on one database connection. Worker tests simulate open and closed apps. No hosted migration, deployment or installed-device checks.
