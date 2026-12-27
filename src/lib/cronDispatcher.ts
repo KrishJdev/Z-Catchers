@@ -1052,6 +1052,7 @@ export async function executeNotificationDispatcher(options: {
     const { data, error } = await supabaseAdmin.rpc('claim_snoozes', { p_member: options.forcedMemberId ?? null });
     if (error) results.details.errors.push('Could not claim snoozed reminders.');
     for (const job of data ?? []) {
+      let verifying = true;
       try {
         const { member_id: id, cycle_date: cycle } = job;
         const [fresh, device, strike] = await Promise.all([
@@ -1061,6 +1062,7 @@ export async function executeNotificationDispatcher(options: {
           getNightlyStrikeLog(id, cycle, { requireFresh: true }),
         ]);
         if (device.error) throw device.error;
+        verifying = false;
         if (!device.data || !fresh || strike?.record_type === 'metastrike') continue;
         const at = currentTime();
         const latest = resolveMemberState(fresh.member, at, fresh.hasEvidence);
@@ -1077,7 +1079,19 @@ export async function executeNotificationDispatcher(options: {
           personal: { memberId: id, version: fresh.member.updated_at, cycle, action: 'in_bed' },
         }, ttl);
       } catch {
+        if (!verifying) {
+          results.details.errors.push('Could not process a snoozed reminder.');
+          continue;
+        }
         results.details.errors.push('Could not verify a snoozed reminder.');
+        try {
+          const { error: releaseError } = await supabaseAdmin.rpc('release_snooze_claim', {
+            p_ref: job.id, p_claimed_at: job.claimed_at,
+          });
+          if (releaseError) throw releaseError;
+        } catch {
+          results.details.errors.push('Could not release a snooze claim.');
+        }
       }
     }
   }

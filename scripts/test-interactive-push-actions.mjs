@@ -144,11 +144,11 @@ try {
   assert.equal((await (await post(await assist('https://evil.test'), foreignToken)).json()).changed, false);
   assert.equal((await one("SELECT count(*)::int AS n FROM notification_logs WHERE notification_type LIKE 'NAG_ASSIST:%'")).n, 1);
   const subscription = (await one("INSERT INTO push_subscriptions(member_id,endpoint,p256dh_key,auth_key) VALUES ($1,'test','test','test') RETURNING id", [id])).id;
-  async function snooze(minutes = 30, url = null) {
+  async function snooze(minutes = 30, url = null, device = subscription) {
     await sendPushNotification({ endpoint: 'fake', keys: {} }, {
       title: 'Personal', body: 'Test', actions: pushActionsFor('bedtime_hit', url),
       personal: { memberId: id, version: (await profile()).updated_at, cycle: '2026-03-07', action: 'in_bed',
-        snooze: { subscription, bedtime, deadline: bedtime.plus({ minutes }) } },
+        snooze: { subscription: device, bedtime, deadline: bedtime.plus({ minutes }) } },
     });
     assert.equal(payload.personal, undefined);
     return { ref: payload.reminder, action: 'snooze' };
@@ -181,11 +181,28 @@ try {
   const claim = () => db.query('SELECT * FROM claim_snoozes(NULL)');
   assert.equal((await claim()).rows.length, 0);
   await db.exec("UPDATE reminder_actions SET due_at=now() WHERE due_at IS NOT NULL");
-  assert.equal((await Promise.all([claim(), claim()])).flatMap(r => r.rows).length, 1);
+  const claims = (await Promise.all([claim(), claim()])).flatMap(r => r.rows);
+  assert.equal(claims.length, 1);
+  const release = 'SELECT release_snooze_claim($1,$2)';
+  // Preserve PostgreSQL microseconds, as the dispatcher does with PostgREST strings.
+  const { stamp } = await one('SELECT claimed_at::text AS stamp FROM reminder_actions WHERE id=$1', [claims[0].id]);
+  await db.query(release, [claims[0].id, stamp]);
+  assert.equal((await claim()).rows.length, 1);
+  await db.query(release, [claims[0].id, stamp]);
+  assert.equal((await claim()).rows.length, 0, 'Stale release cannot undo a newer claim');
+
+  const deviceB = await one("INSERT INTO push_subscriptions(member_id,endpoint,p256dh_key,auth_key) VALUES ($1,'second','test','test') RETURNING id", [id]);
+  const untouched = await snooze(30, null, deviceB.id);
+  await db.query("UPDATE reminder_actions SET expires_at=now()+interval '20 minutes' WHERE id=$1", [untouched.ref.slice(3)]);
+  await db.query('DELETE FROM push_subscriptions WHERE id=$1', [subscription]);
+  assert.equal((await (await post(untouched)).json()).changed, false, 'Unlinking cannot grant a second snooze');
+  await db.exec("UPDATE reminder_actions SET claimed_at=NULL, due_at=now() WHERE due_at IS NOT NULL");
+  assert.equal((await claim()).rows.length, 0, 'Unlinked subscriptions cannot receive pending snoozes');
   await db.exec("UPDATE members SET last_notified_stage='IN_BED_EARLY', last_notified_cycle_date='2026-03-07'");
   assert.equal((await post(await assist(null), foreignToken)).status, 409);
   await db.exec('SET ROLE authenticated');
   await assert.rejects(db.query('SELECT * FROM reminder_actions'), { code: '42501' });
+  await assert.rejects(db.query(release, [claims[0].id, stamp]), { code: '42501' });
   await assert.rejects(db.query('SELECT * FROM claim_snoozes(NULL)'), { code: '42501' });
   await assert.rejects(db.query('SELECT * FROM personal_push_actions'), { code: '42501' });
 } finally {

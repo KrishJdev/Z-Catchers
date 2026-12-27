@@ -7554,11 +7554,12 @@ COMMIT;
 BEGIN;
 ALTER TABLE public.reminder_actions
   DROP CONSTRAINT reminder_peer,
-  ADD COLUMN subscription_id uuid REFERENCES public.push_subscriptions ON DELETE CASCADE,
+  -- Unlink cancels delivery but retains the member's unique cycle reservation.
+  ADD COLUMN subscription_id uuid REFERENCES public.push_subscriptions ON DELETE SET NULL,
   ADD COLUMN issued_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   ADD COLUMN due_at timestamptz,
   ADD COLUMN claimed_at timestamptz,
-  ADD CHECK ((member_id = target_id) = (subscription_id IS NOT NULL));
+  ADD CHECK (member_id = target_id OR (subscription_id IS NULL AND due_at IS NULL));
 CREATE UNIQUE INDEX one_snooze_per_cycle ON public.reminder_actions(member_id, cycle_date)
   WHERE due_at IS NOT NULL;
 CREATE INDEX pending_snoozes ON public.reminder_actions(due_at) WHERE claimed_at IS NULL AND due_at IS NOT NULL;
@@ -7594,13 +7595,21 @@ RETURNS SETOF public.reminder_actions LANGUAGE sql SECURITY DEFINER SET search_p
   UPDATE public.reminder_actions SET claimed_at = statement_timestamp()
   WHERE id IN (
     SELECT id FROM public.reminder_actions
-    WHERE claimed_at IS NULL AND due_at <= statement_timestamp() AND expires_at > statement_timestamp()
+    WHERE subscription_id IS NOT NULL AND claimed_at IS NULL
+      AND due_at <= statement_timestamp() AND expires_at > statement_timestamp()
       AND (p_member IS NULL OR member_id = p_member)
     ORDER BY due_at LIMIT 100 FOR UPDATE SKIP LOCKED
   ) RETURNING *;
 $$;
+-- Only the worker that failed verification can release this attempt.
+CREATE FUNCTION public.release_snooze_claim(p_ref uuid, p_claimed_at timestamptz)
+RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = '' AS $$
+  UPDATE public.reminder_actions SET claimed_at = NULL
+  WHERE id = p_ref AND claimed_at = p_claimed_at AND subscription_id IS NOT NULL
+    AND expires_at > statement_timestamp();
+$$;
 REVOKE ALL ON FUNCTION public.consume_snooze(text,uuid,date,timestamptz,timestamptz),
-  public.claim_snoozes(uuid) FROM PUBLIC, anon, authenticated;
+  public.release_snooze_claim(uuid,timestamptz), public.claim_snoozes(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.consume_snooze(text,uuid,date,timestamptz,timestamptz),
-  public.claim_snoozes(uuid) TO service_role;
+  public.release_snooze_claim(uuid,timestamptz), public.claim_snoozes(uuid) TO service_role;
 COMMIT;
