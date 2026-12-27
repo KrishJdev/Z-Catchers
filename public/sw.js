@@ -207,6 +207,8 @@ self.addEventListener('fetch', (event) => {
 });
 
 // 4. Push Notification Delivery
+const SUPPORTED_ACTIONS = new Set(['in_bed', 'wake_up', 'open_journal', 'nagged']);
+
 self.addEventListener('push', function (event) {
   if (!event.data) return;
 
@@ -219,9 +221,9 @@ self.addEventListener('push', function (event) {
       vibrate: [200, 100, 200],
       tag: data.tag || 'zcatchers-alert',
       renotify: true,
-      // Actions come from the payload (src/lib/pushActions.ts). Never invent a
-      // default set here: the nag-journal button only belongs on community nags.
-      actions: Array.isArray(data.actions) ? data.actions : [],
+      // Queued pushes can still carry buttons from an older sender.
+      actions: Array.isArray(data.actions)
+        ? data.actions.filter(item => SUPPORTED_ACTIONS.has(item?.action)) : [],
       data: {
         url: data.url || '',
         sleepRef: data.sleepRef,
@@ -299,8 +301,7 @@ async function submitSleepAction(action, ref) {
     });
     const result = response.ok && await response.json();
     if (result.success === true && typeof result.changed === 'boolean') {
-      body = action === 'snooze' ? (result.changed ? 'Snoozed for 10 minutes if still eligible.' : 'Already snoozed this cycle.')
-        : action === 'nagged' ? (result.changed ? 'Assist recorded.' : 'Assist already recorded.')
+      body = action === 'nagged' ? (result.changed ? 'Assist recorded.' : 'Assist already recorded.')
         : !result.changed ? 'Already checked in.'
         : action === 'in_bed' ? 'Bedtime check-in saved.' : 'Wake-up saved.';
     }
@@ -327,7 +328,7 @@ self.addEventListener('notificationclick', function (event) {
   const rawUrl = typeof receivedUrl === 'string' ? receivedUrl.trim() : '';
   const validJournal = DISCORD_JOURNAL_PATTERN.test(rawUrl);
   const journalUrl = event.action === 'open_journal' && validJournal ? rawUrl : '';
-  const reminder = event.action === 'nagged' || event.action === 'snooze';
+  const reminder = event.action === 'nagged';
   const personal = reminder || event.action === 'in_bed' || event.action === 'wake_up';
   const ref = reminder ? event.notification.data?.reminder : event.notification.data?.sleepRef;
   if (personal && typeof ref === 'string' && ref.startsWith('v1.')) {
