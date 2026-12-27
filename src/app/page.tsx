@@ -645,15 +645,58 @@ export default function HomePage() {
     launch.current = null;
     if (action === 'schedule') {
       setActiveModal('schedule');
-    } else if (action === 'in-bed') {
-      // A shortcut and an arbitrary external link can carry the same URL.
-      if (currentUser.is_in_bed || currentUser.is_woke_up) {
+    } else if (action === 'in-bed' || action === 'wake-up') {
+      // /api/auth/me resolved this launch. Keep that exact check-in across confirmation.
+      const { id, discord_username, in_bed_at, updated_at } = currentUser;
+      const wake = action === 'wake-up';
+      if (!wake && (currentUser.is_in_bed || currentUser.is_woke_up)) {
         setToastMessage({ text: 'Sleep already recorded. Review your status before making changes.', type: 'info' });
-      } else if (window.confirm(`Check in for bed now as ${currentUser.discord_username}?`)) {
-        void handleCheckIn(currentUser.id);
+        return;
       }
+      if (!updated_at || (wake && (!currentUser.is_in_bed || !in_bed_at || currentUser.is_woke_up))) {
+        setToastMessage({ text: 'No clear check-in to update. Review your sleep controls below.', type: 'info' });
+        return;
+      }
+      const prompt = wake ? 'Log wake-up' : 'Check in for bed';
+      if (!window.confirm(`${prompt} now as ${discord_username}?`)) return;
+
+      void (async () => {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 10000);
+        try {
+          const response = await fetch('/api/members/quick-sleep', {
+            method: 'POST', signal: controller.signal,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action, expectedMemberId: id, expectedUpdatedAt: updated_at,
+              ...(wake && { mode: 'button', expectedInBedAt: in_bed_at }),
+            }),
+          });
+          const result = await response.json();
+          if (signedInId.current !== id) return;
+          if (response.status === 401 || response.status === 403) {
+            clearPrivateView();
+            retrySessionCheck(attempt => attempt + 1);
+          } else if (response.status === 409) {
+            setToastMessage({ text: result.error || 'Check-in changed. Review your status.', type: 'info' });
+          } else if (response.ok && result.success && typeof result.changed === 'boolean') {
+            setToastMessage(result.changed
+              ? { text: wake ? 'Good morning! Wake-up recorded.' : 'Sweet dreams! Sleep Shield is active.', type: 'success' }
+              : { text: 'Already checked in. Your original time was kept.', type: 'info' });
+          } else {
+            throw new Error('Unconfirmed sleep action');
+          }
+        } catch {
+          if (signedInId.current === id) {
+            setToastMessage({ text: 'Could not confirm the change. Check your latest sleep status.', type: 'info' });
+          }
+        } finally {
+          window.clearTimeout(timeout);
+          if (signedInId.current === id) void fetchRoster();
+        }
+      })();
     }
-  }, [isSessionChecked, currentUser, handleCheckIn]);
+  }, [isSessionChecked, currentUser, fetchRoster, clearPrivateView]);
 
   // Throttled foreground resume handler (focus / visibilitychange)
   const handleForegroundResume = useCallback(async () => {

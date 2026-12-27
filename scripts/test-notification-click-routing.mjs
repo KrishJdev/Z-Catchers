@@ -92,11 +92,12 @@ const replace = path => { href = new URL(path, origin).href; };
 assert.equal(takeDashboardLaunch(href, replace), 'in-bed');
 assert.equal(href, origin + '/?x=1&x=2#sleep');
 assert.equal(takeDashboardLaunch(href, replace), null, 'refresh cannot replay');
-for (const value of ['in-bed&action=in-bed', 'schedule&action=in-bed', 'wake-up', 'in-bed-extra']) {
+for (const value of ['in-bed&action=in-bed', 'schedule&action=in-bed', 'wake-up&action=in-bed', 'in-bed-extra']) {
   assert.equal(takeDashboardLaunch(origin + '/?action=' + value, replace), null);
   assert.equal(href, origin + '/');
 }
 assert.equal(takeDashboardLaunch(deepLink, () => { throw Error('history blocked'); }), null);
+assert.equal(takeDashboardLaunch(origin + '/?action=wake-up', replace), 'wake-up');
 assert.equal(takeDashboardLaunch(origin + '/?action=schedule', replace), 'schedule');
 assert.equal(takeDashboardLaunch(origin + '/?action=open-journal', assert.fail), null);
 console.log('Notification navigation and single-use dashboard URL checks passed.');

@@ -1,4 +1,4 @@
-export type DashboardAction = 'in-bed' | 'schedule';
+export type DashboardAction = 'in-bed' | 'wake-up' | 'schedule';
 
 export function takeDashboardLaunch(href: string, replace: (cleaned: string) => void): DashboardAction | null {
   const url = new URL(href);
@@ -13,5 +13,5 @@ export function takeDashboardLaunch(href: string, replace: (cleaned: string) => 
     return null;
   }
   const [action] = actions;
-  return actions.length === 1 && (action === 'in-bed' || action === 'schedule') ? action : null;
+  return actions.length === 1 && (action === 'in-bed' || action === 'wake-up' || action === 'schedule') ? action : null;
 }
