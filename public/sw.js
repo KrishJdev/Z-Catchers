@@ -225,6 +225,7 @@ self.addEventListener('push', function (event) {
       data: {
         url: data.url || '',
         sleepRef: data.sleepRef,
+        reminder: data.reminder,
         timestamp: Date.now(),
       },
     };
@@ -298,7 +299,9 @@ async function submitSleepAction(action, ref) {
     });
     const result = response.ok && await response.json();
     if (result.success === true && typeof result.changed === 'boolean') {
-      body = !result.changed ? 'Already checked in.'
+      body = action === 'snooze' ? (result.changed ? 'Snoozed for 10 minutes if still eligible.' : 'Already snoozed this cycle.')
+        : action === 'nagged' ? (result.changed ? 'Assist recorded.' : 'Assist already recorded.')
+        : !result.changed ? 'Already checked in.'
         : action === 'in_bed' ? 'Bedtime check-in saved.' : 'Wake-up saved.';
     }
   } catch {
@@ -324,8 +327,9 @@ self.addEventListener('notificationclick', function (event) {
   const rawUrl = typeof receivedUrl === 'string' ? receivedUrl.trim() : '';
   const validJournal = DISCORD_JOURNAL_PATTERN.test(rawUrl);
   const journalUrl = event.action === 'open_journal' && validJournal ? rawUrl : '';
-  const personal = event.action === 'in_bed' || event.action === 'wake_up';
-  const ref = event.notification.data?.sleepRef;
+  const reminder = event.action === 'nagged' || event.action === 'snooze';
+  const personal = reminder || event.action === 'in_bed' || event.action === 'wake_up';
+  const ref = reminder ? event.notification.data?.reminder : event.notification.data?.sleepRef;
   if (personal && typeof ref === 'string' && ref.startsWith('v1.')) {
     event.waitUntil(submitSleepAction(event.action, ref));
     return;

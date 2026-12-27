@@ -340,6 +340,8 @@ export async function POST(request: Request) {
           personal: {
             memberId: targetMember.id, version: targetMember.updated_at, cycle: cycleDate,
             action: isWakeUpNag ? 'wake_up' : 'in_bed',
+            snooze: !isWakeUpNag && pushDeadline && sub.notify_personal
+              ? { subscription: sub.id, bedtime: activeCycle.bedtimeTimestamp, deadline: pushDeadline } : undefined,
             start: isWakeUpNag && isInBed ? evidence.inBedAt : null,
           },
           // Recipient is the sleeper being nudged, so this is their own journal.
