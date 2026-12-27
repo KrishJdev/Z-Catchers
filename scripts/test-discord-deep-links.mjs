@@ -358,11 +358,11 @@ const appClient = (origin = 'https://app.test', { acknowledge = true } = {}) => 
   const client = appClient();
   const result = await click({ action: 'in_bed', url: 'https://discord.com/channels/1/2', windowClients: [client] });
   assert.ok(client.focused, 'D13: in_bed focuses the window');
-  assert.equal(client.navigatedUrl, 'https://app.test/?action=in-bed', 'D13: in_bed navigates to the deep link');
+  assert.equal(client.navigatedUrl, 'https://app.test', 'D13: legacy in_bed opens review');
   assert.deepEqual(client.events, ['navigate', 'focus'], 'D13: delivery is navigation only');
   assert.equal(result.opened.length, 0, 'D13: in_bed does not open a new window');
   const coldResult = await click({ action: 'in_bed', url: 'https://discord.com/channels/1/2', windowClients: [] });
-  assert.deepEqual(coldResult.opened, ['https://app.test/?action=in-bed'], 'D13: check-in also takes precedence on cold launch');
+  assert.deepEqual(coldResult.opened, ['https://app.test'], 'D13: cold launch opens review');
 }
 
 {

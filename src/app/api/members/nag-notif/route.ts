@@ -337,6 +337,11 @@ export async function POST(request: Request) {
           body: pushBody,
           url: journalUrl || '',
           tag: pushTag,
+          personal: {
+            memberId: targetMember.id, version: targetMember.updated_at, cycle: cycleDate,
+            action: isWakeUpNag ? 'wake_up' : 'in_bed',
+            start: isWakeUpNag && isInBed ? evidence.inBedAt : null,
+          },
           // Recipient is the sleeper being nudged, so this is their own journal.
           actions: pushActionsFor(isWakeUpNag ? 'wake_nag' : 'bedtime_hit', journalUrl),
         },

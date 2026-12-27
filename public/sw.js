@@ -224,6 +224,7 @@ self.addEventListener('push', function (event) {
       actions: Array.isArray(data.actions) ? data.actions : [],
       data: {
         url: data.url || '',
+        sleepRef: data.sleepRef,
         timestamp: Date.now(),
       },
     };
@@ -236,7 +237,7 @@ self.addEventListener('push', function (event) {
   }
 });
 
-// 5. Notification Click Handler & Deep-Linking (e.g., /?action=in-bed or Discord Journal)
+// 5. Notification clicks and journal deep links
 // Mirrors src/lib/discordJournal.ts — the service worker cannot import TS modules.
 const DISCORD_JOURNAL_PATTERN = /^https:\/\/(ptb\.|canary\.)?discord\.com\/channels\/\d+\/\d+(\/\d+)?$/;
 
@@ -285,20 +286,55 @@ function notifyJournalClient(client, canonical) {
   });
 }
 
+async function submitSleepAction(action, ref) {
+  let body = 'Open Z Catchers to review your sleep status.';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch('/api/push/action', {
+      method: 'POST', credentials: 'same-origin', mode: 'same-origin', redirect: 'error',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ref }),
+      signal: controller.signal,
+    });
+    const result = response.ok && await response.json();
+    if (result.success === true && typeof result.changed === 'boolean') {
+      body = !result.changed ? 'Already checked in.'
+        : action === 'in_bed' ? 'Bedtime check-in saved.' : 'Wake-up saved.';
+    }
+  } catch {
+    // The write may have committed. Never queue or retry it.
+  } finally {
+    clearTimeout(timeout);
+  }
+  await Promise.allSettled([
+    self.registration.showNotification('Z Catchers', {
+      body, silent: true, tag: 'sleep-status', icon: '/icons/icon-192x192.png', data: { url: '/' },
+    }),
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(windows => {
+      for (const client of windows) {
+        if (sameOriginNotificationUrl(client.url)) client.postMessage({ type: 'SLEEP_STATUS_CHANGED' });
+      }
+    }),
+  ]);
+}
+
 self.addEventListener('notificationclick', function (event) {
   event.notification.close();
   const receivedUrl = event.notification.data?.url;
   const rawUrl = typeof receivedUrl === 'string' ? receivedUrl.trim() : '';
   const validJournal = DISCORD_JOURNAL_PATTERN.test(rawUrl);
   const journalUrl = event.action === 'open_journal' && validJournal ? rawUrl : '';
-  // A legacy personal alert can have no journal. Never take a write URL from a payload.
+  const personal = event.action === 'in_bed' || event.action === 'wake_up';
+  const ref = event.notification.data?.sleepRef;
+  if (personal && typeof ref === 'string' && ref.startsWith('v1.')) {
+    event.waitUntil(submitSleepAction(event.action, ref));
+    return;
+  }
   const internal = sameOriginNotificationUrl(rawUrl);
-  const checkInUrl = new URL('/?action=in-bed', self.location.origin).href;
-  const canCheckIn = event.action === 'in_bed' && typeof receivedUrl === 'string'
-    && (receivedUrl === '' || validJournal || internal === checkInUrl || internal === self.location.origin + '/');
   let targetUrl = '';
-  if (canCheckIn) {
-    targetUrl = checkInUrl;
+  if (personal) {
+    // Legacy or unsupported references can only open the dashboard for review.
+    targetUrl = self.location.origin;
   } else if (!event.action) {
     if (internal && !new URL(internal).searchParams.has('action')) {
       targetUrl = internal;
