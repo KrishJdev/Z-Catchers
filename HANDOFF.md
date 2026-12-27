@@ -1,5 +1,21 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2026-12-27T10:15:44.508Z
+> **Active working branch:** `codex/pwa-phase-3` at `40abe7a` before this handoff. Implementation d9a121f builds on Phase 2 cd5c664 (PR #170).
+> **Verification:** npx tsc --noEmit, npm run build, git diff --check and npm run test:unit (69/69) passed. PGlite runs overlapping API calls on one database connection. Worker tests simulate open and closed apps. No hosted migration, deployment or installed-device checks.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| #68 / ZC-34 Phase 3 personal actions | DONE locally | After #170 merges, reconcile with dev and review the Phase 3 diff. Keep #68 open for Phase 4. |
+| Installed app verification and rollout | TODO | Apply Phase 2 quick_sleep then supabase/migrations/20261228_personal_push_actions.sql. Deploy with PERSONAL_PUSH_ACTIONS=false so the worker updates first. Enable in staging and test Android and desktop Chromium and iPhone Home Screen with open and closed apps, account switches, repeated taps, lost responses and unsupported buttons. Confirm saved times, silent feedback and no unexpected windows. Disable issuance and execution with the same flag if results diverge. |
+| Phase 4 community actions and snooze | TODO | Follow ../PWA_ACTIONS_PLAN.md. Keep nag-assist separate from journal navigation. Confirm the snooze button trade-off first. |
+
+- Updated .env.example, src/lib/pushActions.ts, src/lib/pushServer.ts, src/lib/cronDispatcher.ts and src/app/api/members/nag-notif/route.ts. Personal alerts use per-device opaque references valid for 30 minutes. Only manual wake nags with check-in evidence offer wake-up.
+- Added src/app/api/push/action/route.ts and supabase/migrations/20261228_personal_push_actions.sql, mirrored in supabase/schema.sql. Session and cycle checks, guarded quick_sleep and receipt storage run together. Updated public/sw.js and src/app/page.tsx for one POST, neutral review on uncertainty and read-only roster refresh.
+- Added scripts/test-interactive-push-actions.mjs. Updated scripts/run-tests.mjs, scripts/test-discord-deep-links.mjs, scripts/test-discord-journal-handoff.mjs, scripts/test-dispatch-recovery.mjs, scripts/test-notification-click-routing.mjs and scripts/test-phase1-pwa-push.mjs. Updated HANDOFF.md.
+
+## Previous handoff for Phase 2
+
 > **Last Updated:** 2026-12-27T10:07:04.817Z
 > **Active working branch:** `codex/pwa-phase-2` at `dfc202d` before this handoff. Phase 1 merged into dev at `c57ca4d`.
 > **Verification:** npx tsc --noEmit and npm run build passed. npm run test:unit passed 68/68. The new suite also passed after renaming to test-app-icon-shortcuts.mjs. Local Edge passed 11 intercepted launch scenarios. PGlite tested overlapping requests from two sessions on one database connection, rollback, stale taps, revocation, midnight, weekend DST, streaks and Shield. No live migration or device testing.
