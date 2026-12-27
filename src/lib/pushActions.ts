@@ -9,7 +9,7 @@ import { parseJournalUrl } from '@/lib/discordLinks';
 export type PushKind = 'wind_down' | 'bedtime_hit' | 'community_nag' | 'wake_nag' | 'strike' | 'test';
 
 export interface PushAction {
-  action: 'in_bed' | 'wake_up' | 'open_journal';
+  action: 'in_bed' | 'wake_up' | 'open_journal' | 'nagged';
   title: string;
 }
 

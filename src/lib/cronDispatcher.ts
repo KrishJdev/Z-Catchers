@@ -693,6 +693,10 @@ export async function executeNotificationDispatcher(options: {
 
   const pendingStrikeCycles = new Map<string, Set<string>>();
   if (!options.dryRun) {
+    if (isSupabaseConfigured && !options.forcedMemberId && process.env.COMMUNITY_PUSH_ACTIONS === 'true') {
+      const { error } = await supabaseAdmin.rpc('prune_reminder_actions');
+      if (error) results.details.errors.push('Could not prune expired reminders.');
+    }
     const pending = isSupabaseConfigured
       ? await fetchAllRows<{ metadata: Record<string, unknown> }>('cron_locks', 'metadata', q =>
         q.eq('metadata->>stage', 'AUTO_BEDTIME_STRIKE').eq('metadata->>state', 'processing'))
@@ -844,6 +848,7 @@ export async function executeNotificationDispatcher(options: {
               body: `It's ${member.discord_username}'s bedtime! Remind them to sleep in their Discord journal.`,
               url: journalUrl,
               actions: pushActionsFor('community_nag', journalUrl),
+              peer: { recipient: peer.id, target: member.id, cycle: localDate, bedtime },
             }, ttl);
             if (sent) {
               deliveredSubs.add(sub.id);
