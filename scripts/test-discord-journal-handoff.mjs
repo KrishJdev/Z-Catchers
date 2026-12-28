@@ -371,7 +371,7 @@ assert.match(nagNotifSource, /\.eq\('member_id', targetMember\.id\)/, 'J5: the p
 
 const cronSource = read('src/lib/cronDispatcher.ts');
 assert.match(cronSource, /const journalUrl = getDiscordJournalUrl\(member\.journal_url\);/);
-assert.equal((cronSource.match(/url: journalUrl,/g) || []).length, 4, 'J6: all four regular cron payloads use the validated target');
+assert.equal((cronSource.match(/url: journalUrl,/g) || []).length, 4, 'J6: all four cron payloads use the validated target');
 const cronKinds = {
   wind_down: /actions: pushActionsFor\('wind_down', journalUrl\)/,
   bedtime_hit: /actions: pushActionsFor\('bedtime_hit', journalUrl\)/,
@@ -381,16 +381,12 @@ const cronKinds = {
 for (const [kind, pattern] of Object.entries(cronKinds)) {
   assert.match(cronSource, pattern, `J6: cron dispatcher attaches ${kind} actions`);
 }
-assert.equal((cronSource.match(/actions: pushActionsFor\(/g) || []).length, 5, 'J6: regular alerts and snoozed reminders carry actions');
-const followUp = cronSource.slice(cronSource.indexOf("rpc('claim_snoozes'"));
-assert.match(followUp, /const url = getDiscordJournalUrl\(fresh\.member\.journal_url\);/);
-assert.match(followUp, /actions: pushActionsFor\('bedtime_hit', url\)/);
-assert.doesNotMatch(followUp, /snooze:/, 'J6: snoozed reminders cannot schedule another snooze');
+assert.equal((cronSource.match(/actions: pushActionsFor\(/g) || []).length, 4, 'J6: exactly four dispatches carry actions');
 assert.match(cronSource, /payload: PushPayload/, 'J6: cron uses the shared push payload');
 assert.match(read('src/lib/pushServer.ts'), /actions\?: PushAction\[\]/, 'J6: the shared payload accepts actions');
 
 const swSource = read('public/sw.js');
-assert.match(swSource, /actions: Array\.isArray\(data\.actions\) \? data\.actions : \[\],/, 'J7: the SW renders payload actions verbatim');
+assert.match(swSource, /actions: Array\.isArray\(data\.actions\)/, 'J7: the SW uses payload actions only');
 assert.match(swSource, /url: data\.url \|\| '',/, "J7: the SW stores '' rather than '/'");
 assert.ok(!swSource.includes('Nag in Discord'), 'J7: the SW hardcodes no default action label');
 

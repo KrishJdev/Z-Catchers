@@ -578,10 +578,10 @@ Admission exceptions and blocks use the Discord ID as their key. An auditable Ow
 
 Personalized reads send `Cache-Control: private, no-store`. The service worker keeps the offline shell. The app deletes older browser roster snapshots and clears the current view on logout, access loss, or an account switch. Nag assists require an active linked session. They use the target's sleep-cycle date, keep historical counters and deduplicate by verified sender, recipient and cycle.
 
-## Phase 4 community actions and snooze
+## Phase 4 community actions
 
-After quick sleep and personal push actions, apply [community push](supabase/migrations/20261229_community_push.sql) and [snooze](supabase/migrations/20261230_push_snooze.sql) in order. Deploy the worker and API with new flags off. Verify personal actions first, then enable `COMMUNITY_PUSH_ACTIONS=true`. Only **Nagged!** submits an assist. Discord navigation stays independent. A peer reference expires 30 minutes after the sleeper's scheduled bedtime.
+For upgrades, apply migrations in order through [20261231](supabase/migrations/20261231_remove_push_snooze.sql). Disable the old `SNOOZE_PUSH_ACTIONS` flag before upgrading any older senders. The cleanup removes pending snoozes and restores the peer-only constraint on community reminders. Fresh installs use `supabase/schema.sql`.
 
-Snooze requires `PERSONAL_PUSH_ACTIONS=true`. Set `SNOOZE_PUSH_ACTIONS=true` to fill an empty secondary slot. A valid journal always keeps **Open My Journal**. The primary check-in stays first. Wake nags, strikes, test pushes and follow-ups never offer Snooze. Set either feature flag to false to stop its issuance and execution.
+With `PERSONAL_PUSH_ACTIONS=true`, eligible personal bedtime and wind-down alerts offer **I'm in Bed**. Eligible wake nags offer **I'm Awake**. A valid journal adds **Open My Journal**. Otherwise the secondary slot stays empty.
 
-The server schedules one follow-up per member and cycle on the requesting subscription. Ten minutes must fit before the original alert deadline. The first eligible cron run claims the reminder before delivery and checks current device preferences, schedule and sleep evidence. Unlinking a device cancels delivery and preserves the cycle limit. If a lookup fails before sending, the dispatcher releases that exact claim for a later run before expiry. Once delivery starts, the dispatcher never retries an uncertain result. A crash after claiming can lose a reminder. Snoozing leaves the regular alert and strike schedule intact.
+Verify personal actions first, then enable `COMMUNITY_PUSH_ACTIONS=true`. Only **Nagged!** submits an assist. **Nag in Discord** opens the validated journal. A peer reference expires 30 minutes after the sleeper's scheduled bedtime.
