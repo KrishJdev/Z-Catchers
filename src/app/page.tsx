@@ -204,7 +204,16 @@ export default function HomePage() {
       signedInId.current = member.id;
     }
     setStoredMemberId(member.id);
-    setCurrentUser(member);
+    // Auth reads receipts only. Keep a verified open sleep row until the roster
+    // confirms a cancellation, even if the receipt is missing on resume.
+    setCurrentUser(previous => previous?.id === member.id && previous.is_in_bed &&
+      !member.is_in_bed && !member.is_woke_up ? {
+        ...member,
+        is_in_bed: true,
+        in_bed_at: previous.in_bed_at,
+        last_notified_stage: previous.last_notified_stage,
+        last_notified_cycle_date: previous.last_notified_cycle_date,
+      } : member);
     setSessionCheckFailed(false);
     setIsSessionChecked(true);
   }, [clearPrivateView]);

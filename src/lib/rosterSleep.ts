@@ -34,9 +34,9 @@ export async function loadRosterSleepEvidence(now: DateTime, memberId?: string) 
       return memberId ? logs.eq('member_id', memberId) : logs;
     }),
   ]);
-  // A write must not guess the cycle when current evidence could not be loaded.
+  // Never replace a verified roster with partial sleep evidence.
   const readError = checkins.error || wakes.error || durable.error;
-  if (memberId && readError) throw readError;
+  if (readError) throw readError;
 
   const byMember = new Map<string, SleepEvidence>();
   const evidenceFor = (id: string) => {

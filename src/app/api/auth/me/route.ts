@@ -46,12 +46,18 @@ export async function GET(request: Request) {
     const yesterdayDate = sleeperNow.minus({ days: 1 }).startOf('day').toISODate()!;
     const todayDate = sleeperNow.startOf('day').toISODate()!;
 
-    const { data: logs } = await supabaseAdmin
+    const { data: logs, error: receiptError } = await supabaseAdmin
       .from('notification_logs')
       .select('notification_type, local_date, dispatched_at')
       .eq('member_id', currentMember.id)
       .in('local_date', [yesterdayDate, todayDate])
       .in('notification_type', ['IN_BED_EARLY', 'WOKE_UP']);
+
+    if (receiptError) {
+      return NextResponse.json({ error: 'Sleep status unavailable. Try again.' }, {
+        status: 503, headers: { 'Cache-Control': 'private, no-store' },
+      });
+    }
 
     const yesterdayTypes = (logs || [])
       .filter((l: any) => l.local_date === yesterdayDate)

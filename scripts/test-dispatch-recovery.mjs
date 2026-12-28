@@ -44,9 +44,13 @@ let cycleTotal = null;
 let promoteSchedule;
 let readProjection = id => refreshProjection(id);
 let refreshProjection = id => ({ data: null, error: { message: 'Unexpected refresh for ' + id } });
+let pruneRuns = 0;
 const issuedActions = [];
 supabaseAdmin.rpc = async (name, params) => {
-  if (name === 'prune_reminder_actions') return { data: null, error: null };
+  if (name === 'prune_reminder_actions') {
+    pruneRuns++;
+    return { data: null, error: null };
+  }
   if (name === 'issue_personal_push') {
     issuedActions.push(params);
     return { data: crypto.randomUUID(), error: null };
@@ -189,7 +193,9 @@ tables.sleep_logs.push({ member_id: 'sleeping', cycle_date: '2026-11-19', in_bed
 sleeper.journal_url = 'https://discord.com/channels/123/456';
 process.env.PERSONAL_PUSH_ACTIONS = 'true';
 sleeper.updated_at = sleeper.created_at;
+const priorRuns = pruneRuns;
 const bedtime = await run('2026-11-19T23:00Z');
+assert.equal(pruneRuns, priorRuns, 'Targeted dispatch must not run global cleanup');
 assert.equal(bedtime.communityNagsDispatched, 2);
 assert.deepEqual(attempts.slice(-4), ['device-a', 'device-b', 'awake', 'peer']);
 assert.equal(bedtime.bedtimeHitDispatched, 2);
@@ -201,7 +207,8 @@ for (const endpoint of ['awake', 'peer']) {
 }
 for (const endpoint of ['device-a', 'device-b']) {
   const reminder = lastPushByEndpoint.get(endpoint);
-  assert.deepEqual(reminder.actions.map(action => action.action), ['in_bed', 'open_journal']);
+  assert.deepEqual(reminder.actions.map(action => action.action), ['open_journal']);
+  assert.deepEqual(reminder.actionsV2.map(action => action.action), ['in_bed', 'open_journal']);
   assert.match(reminder.sleepRef, /^v1\./);
   assert.equal(reminder.personal, undefined);
 }
@@ -348,7 +355,7 @@ webpush.sendNotification = async (_, json) => {
 };
 assert.equal((await (await wakeNag()).json()).deliveredCount, 2);
 assert.equal(wakePayloads.length, 2);
-assert.ok(wakePayloads.every(p => p.actions[0].action === 'wake_up' && p.sleepRef));
+assert.ok(wakePayloads.every(p => p.actionsV2[0].action === 'wake_up' && p.sleepRef));
 assert.notEqual(wakePayloads[0].sleepRef, wakePayloads[1].sleepRef);
 assert.equal(issuedActions.at(-1).p_start, '2026-11-20T23:12Z');
 assert.equal(issuedActions.at(-1).p_cycle, '2026-11-20');
@@ -543,7 +550,11 @@ webpush.sendNotification = async sub => {
   promotionSends.push(sub.endpoint);
   return { statusCode: 201 };
 };
+const beforePruning = pruneRuns;
+process.env.PERSONAL_PUSH_ACTIONS = 'true';
 const afterPromotion = await executeNotificationDispatcher({ testNowUtc: DateTime.fromISO('2026-11-20T23:00Z') });
+process.env.PERSONAL_PUSH_ACTIONS = 'false';
+assert.equal(pruneRuns, beforePruning + 1, 'Prune once per full run with personal actions enabled');
 assert.match(afterPromotion.details.errors[0], /failed/);
 assert.equal(afterPromotion.evaluatedMembersCount, 2);
 assert.deepEqual(promotionSends, ['concurrent', 'device-a']);

@@ -222,8 +222,9 @@ self.addEventListener('push', function (event) {
       tag: data.tag || 'zcatchers-alert',
       renotify: true,
       // Queued pushes can still carry buttons from an older sender.
-      actions: Array.isArray(data.actions)
-        ? data.actions.filter(item => SUPPORTED_ACTIONS.has(item?.action)) : [],
+      actions: (Array.isArray(data.actionsV2) ? data.actionsV2
+        : Array.isArray(data.actions) ? data.actions : [])
+        .filter(item => SUPPORTED_ACTIONS.has(item?.action)),
       data: {
         url: data.url || '',
         sleepRef: data.sleepRef,
