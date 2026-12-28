@@ -105,7 +105,7 @@ export function MemberCard({
   const sheetDialogRef = useRef<HTMLDivElement>(null);
   const detailsTriggerRef = useRef<HTMLButtonElement>(null);
 
-  // Optimistic UI state for "I'm In Bed" check-in & "Wake Up" undo
+  // Temporary overrides during explicit undo only
   const [optimisticInBed, setOptimisticInBed] = useState<boolean | null>(null);
   const [optimisticWokeUp, setOptimisticWokeUp] = useState<boolean | null>(null);
   const [showManualWakeInput, setShowManualWakeInput] = useState(false);
@@ -281,27 +281,11 @@ export function MemberCard({
     }
   };
 
-  // Optimistic "I'm in Bed" check-in action
   const handleCheckInClick = async () => {
     triggerHaptic(15);
     if (!onCheckIn) return;
-    setOptimisticInBed(true);
-    setOptimisticWokeUp(false);
     setCardError(null);
-    try {
-      const res = await onCheckIn(member.id);
-      if (res === false) {
-        setOptimisticInBed(false);
-        setOptimisticWokeUp(null);
-        setCardError('Check-in failed. Reverting status.');
-        setTimeout(() => setCardError(null), 3000);
-      }
-    } catch {
-      setOptimisticInBed(false);
-      setOptimisticWokeUp(null);
-      setCardError('Check-in failed. Reverting status.');
-      setTimeout(() => setCardError(null), 3000);
-    }
+    await onCheckIn(member.id);
   };
 
   // Optimistic Cancel "I'm in Bed" / Wake Up action
@@ -327,31 +311,9 @@ export function MemberCard({
     }
   };
 
-  // Optimistic "I Woke Up" action
   const handleWakeUpClick = async () => {
     triggerHaptic(20);
-    const prevWokeUp = optimisticWokeUp;
-    const prevInBed = optimisticInBed;
-    setOptimisticWokeUp(true);
-    setOptimisticInBed(false);
-    try {
-      if (onWakeUp) {
-        const res = await onWakeUp(member.id, 'button');
-        if (res === false) {
-          setOptimisticWokeUp(prevWokeUp);
-          setOptimisticInBed(prevInBed);
-        }
-      } else if (onCancelInBed) {
-        const res = await onCancelInBed(member.id);
-        if (res === false) {
-          setOptimisticWokeUp(prevWokeUp);
-          setOptimisticInBed(prevInBed);
-        }
-      }
-    } catch {
-      setOptimisticWokeUp(prevWokeUp);
-      setOptimisticInBed(prevInBed);
-    }
+    await onWakeUp?.(member.id, 'button');
   };
 
   // Safe fallback avatar with error resilience
@@ -945,7 +907,7 @@ export function MemberCard({
                   className="hidden md:flex h-11 min-h-[44px] min-w-[44px] w-full items-center justify-center gap-2 rounded-xl bg-status-amber px-3 font-bold text-night-bg shadow transition-transform hover:bg-status-amber/90 active:scale-[0.98] whitespace-nowrap"
                 >
                   <BedDouble className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{isNagNow ? "I'm in Bed Now (Mute Nags)" : "I'm in Bed (Goodnight)"}</span>
+                  <span className="truncate">{isCheckingIn ? "Saving..." : isNagNow ? "I'm in Bed Now (Mute Nags)" : "I'm in Bed (Goodnight)"}</span>
                 </button>
               )}
 
@@ -962,7 +924,7 @@ export function MemberCard({
                     className="hidden md:flex h-11 min-h-[44px] min-w-0 w-full items-center justify-center gap-2 rounded-xl border border-status-amber/40 bg-status-amber/15 text-xs font-semibold text-status-amber transition-colors hover:bg-status-amber/25"
                   >
                     <BedDouble className="h-4 w-4 shrink-0" />
-                    <span className="truncate">Early Bedtime Check-In</span>
+                    <span className="truncate">{isCheckingIn ? 'Saving...' : 'Early Bedtime Check-In'}</span>
                   </button>
                 )}
 
@@ -1153,22 +1115,8 @@ export function MemberCard({
                               e.preventDefault();
                               if (!manualWakeTimeInput) return;
                               triggerHaptic(20);
-                              const prevWokeUp = optimisticWokeUp;
-                              const prevInBed = optimisticInBed;
-                              setOptimisticWokeUp(true);
-                              setOptimisticInBed(false);
-                              setShowManualWakeInput(false);
-                              try {
-                                if (onWakeUp) {
-                                  const res = await onWakeUp(member.id, 'manual', manualWakeTimeInput);
-                                  if (res === false) {
-                                    setOptimisticWokeUp(prevWokeUp);
-                                    setOptimisticInBed(prevInBed);
-                                  }
-                                }
-                              } catch {
-                                setOptimisticWokeUp(prevWokeUp);
-                                setOptimisticInBed(prevInBed);
+                              if (onWakeUp && await onWakeUp(member.id, 'manual', manualWakeTimeInput) !== false) {
+                                setShowManualWakeInput(false);
                               }
                             }}
                             className="flex items-center gap-2 p-2 rounded-xl bg-night-elevated/70 border border-night-border/60 flex-wrap"
@@ -1254,21 +1202,8 @@ export function MemberCard({
                     {isViewer && state.needsWakeUpLog && (
                       <button
                         type="button"
-                        onClick={async () => {
-                          triggerHaptic(20);
-                          const prevWokeUp = optimisticWokeUp;
-                          setOptimisticWokeUp(true);
-                          try {
-                            if (onWakeUp) {
-                              const res = await onWakeUp(member.id, 'button');
-                              if (res === false) {
-                                setOptimisticWokeUp(prevWokeUp);
-                              }
-                            }
-                          } catch {
-                            setOptimisticWokeUp(prevWokeUp);
-                          }
-                        }}
+                        onClick={handleWakeUpClick}
+                        disabled={isCheckingIn}
                         className="w-full min-w-0 hidden md:inline-flex items-center justify-center gap-1.5 px-2.5 py-2.5 min-h-[44px] min-w-[44px] text-xs font-bold rounded-xl border border-status-amber bg-status-amber text-night-bg hover:bg-status-amber/90 active:scale-95 transition-all shadow-sm whitespace-nowrap"
                         title="Log when you woke up"
                       >
@@ -1285,7 +1220,7 @@ export function MemberCard({
                         title="Go to bed and turn on Sleep Shield"
                       >
                         <BedDouble className="h-3.5 w-3.5 text-status-amber shrink-0" />
-                        <span className="truncate">Go to Bed</span>
+                        <span className="truncate">{isCheckingIn ? 'Saving...' : 'Go to Bed'}</span>
                       </button>
                     )}
                   </div>

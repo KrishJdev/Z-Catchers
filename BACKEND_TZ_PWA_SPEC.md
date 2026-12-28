@@ -580,7 +580,7 @@ Personalized reads send `Cache-Control: private, no-store`. The service worker k
 
 ## Phase 4 community actions
 
-For upgrades, apply migrations in order through [20261231](supabase/migrations/20261231_remove_push_snooze.sql). Disable the old `SNOOZE_PUSH_ACTIONS` flag before upgrading any older senders. The cleanup removes pending snoozes and restores the peer-only constraint on community reminders. Fresh installs use `supabase/schema.sql`.
+For upgrades, apply migrations in order through [Snooze removal](supabase/migrations/20261231_remove_push_snooze.sql) and then [transactional sleep saves](supabase/migrations/20270101_save_own_bedtime.sql) before deploying the member API. Disable the old `SNOOZE_PUSH_ACTIONS` flag before upgrading any older senders. The cleanup removes pending snoozes and restores the peer-only constraint on community reminders. Fresh installs use `supabase/schema.sql`.
 
 With `PERSONAL_PUSH_ACTIONS=true`, eligible personal bedtime and wind-down alerts offer **I'm in Bed**. Eligible wake nags offer **I'm Awake**. A valid journal adds **Open My Journal**. Otherwise the secondary slot stays empty.
 

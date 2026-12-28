@@ -1,5 +1,21 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2026-12-28T20:43:07.761360+00:00
+> **Active working branch:** `codex/overnight-173` at `93d4f59` before the smoke test follow-up, based on `dev` at `f8f554c`.
+> **Verification:** npx tsc --noEmit, npm run build, git diff --check and npm run test:unit (70/70) passed. A clean local build excluded the development adapter. Edge with simulated API responses verified a pending save, retry after disconnection, foreground reconciliation and a month-boundary reload without duplicate submissions.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Snooze removal | DONE | PR #174 merged into dev. CI and dispatcher integration passed. Migration 20261231 supersedes the earlier Snooze rollout below. |
+| #173 overnight check-in | DONE | Review the fix against dev. PGlite verified the upgrade, new install, failed writes, receipt recovery, undo, back to bed and cold reload of one 22:24 to 04:32 night (368 minutes). The reported incident's cause remains unknown. |
+| Release | TODO | Apply migrations through 20270101_save_own_bedtime.sql in staging before switching the API. Verify POST /api/members/in-bed and /api/members/wake-up, GET /api/members/sleep-history and installed-device resume per PROJECT_SPEC.md §5.2. No main push or hosted database changes. |
+
+Changed src/app/api/members/{in-bed,wake-up,sleep-history}/route.ts, src/app/api/auth/me/route.ts, src/lib/{db,rosterSleep}.ts, src/app/page.tsx and src/components/{MemberCard,PinnedSelfActionBar,SleepCalendarModal}.tsx. Bedtime and wake saves use transactions. A retry preserves the open timestamp. History distinguishes failed reads from empty results. Added supabase/migrations/20270101_save_own_bedtime.sql and scripts/test-overnight-checkin.mjs. Updated supabase/schema.sql, scripts/run-tests.mjs, scripts/test-pinned-self-action-bar.mjs and HANDOFF.md.
+
+PR #175 passed CI. The initial dispatcher integration database lacked the bedtime function. Updated scripts/test-dispatcher-ci.mjs to install the migration before the first API call and check duplicate timestamps. Clarified the deployment order in BACKEND_TZ_PWA_SPEC.md. Verify the new dispatcher run before merging.
+
+## Earlier work
+
 > **Last Updated:** 2026-12-27T17:21:27.863809Z
 > **Active working branch:** `codex/pwa-phase-4` from origin/dev `1355078`. Latest commit before this handoff is `c838dd4`. Community actions landed in `3571236` and snooze in `e4d9f21`.
 > **Verification:** npx tsc --noEmit, npm run build, git diff --check and npm run test:unit (69/69) passed. The first run caught a four-payload assertion. Updated it to verify the fifth payload's journal and prevent chained snoozes. The journal preference was finalized during the rerun. Both affected push suites, type checking and the build also passed separately after that change. PGlite uses a single connection. The new two-session dispatcher CI check passed syntax validation only. No hosted changes or installed-device tests.

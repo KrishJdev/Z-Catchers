@@ -43,6 +43,7 @@ const UNIT_TESTS = [
   'test-schedule-cooldown.mjs',
   'test-signup-and-profiles.mjs',
   'test-sleep-history-and-wakeup.mjs',
+  'test-overnight-checkin.mjs',
   'test-strikes-system.mjs',
   'test-strike-leaderboard.mjs',
   'test-wake-up-and-overflow.mjs',

@@ -1,7 +1,8 @@
+import { POST as logWake } from '../wake-up/route';
 import { NextResponse } from 'next/server';
 import {
   supabaseAdmin,
-  Member,
+  getMemberSleepLogs,
   updateMemberSafe,
   removeInMemorySleepLog,
   setInMemorySleepLog,
@@ -15,8 +16,6 @@ import { authorizeProfileAction, cancelOwnSleepCheckIn, checkStaffSleepVersion, 
 import {
   calculateSleepStreak,
   checkCooldownPromotion,
-  getSleepCycleDate,
-  resolveActiveSleepCycle,
   resolveActiveSleepCycleWindow,
 } from '@/lib/sleepEngine';
 import { toValidLuxonZone } from '@/lib/timezone';
@@ -104,6 +103,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
+    if (body.action === 'check_in') console.info('[check-in] request received');
     const { memberId, action = 'check_in' } = body;
 
     if (!memberId) {
@@ -244,140 +244,14 @@ export async function POST(request: Request) {
     }
 
     if (action === 'wake_up') {
-      // Remove check-in for member's current local date
-      if (isSupabaseConfigured && !isTestMemberFixture(member.id)) {
-        const { error: delErr } = await supabaseAdmin
-          .from('notification_logs')
-          .delete()
-          .eq('member_id', member.id)
-          .eq('notification_type', 'IN_BED_EARLY')
-          .eq('local_date', localDate);
-
-        if (delErr) {
-          return NextResponse.json({ error: delErr.message }, { status: 500 });
-        }
-      }
-
-      let updateRes;
-      if (member.last_notified_stage === 'IN_BED_EARLY' && member.last_notified_cycle_date === localDate) {
-        updateRes = await updateMemberSafe(member.id, {
-          last_notified_stage: null,
-          last_woke_up_at: nowUtc.toISO(),
-          last_wake_cycle_date: localDate,
-          is_in_bed: false,
-          is_woke_up: true,
-        });
-      } else {
-        updateRes = await updateMemberSafe(member.id, {
-          last_woke_up_at: nowUtc.toISO(),
-          last_wake_cycle_date: localDate,
-          is_in_bed: false,
-          is_woke_up: true,
-        });
-      }
-
-      if (updateRes.error || !updateRes.data) {
-        return NextResponse.json(
-          { error: updateRes.error?.message || 'Failed to update member state.' },
-          { status: 500 }
-        );
-      }
-
-      // Record WOKE_UP log to transition member from sleeping state to AWAKE
-      if (isSupabaseConfigured && !isTestMemberFixture(member.id)) {
-        await supabaseAdmin
-          .from('notification_logs')
-          .upsert(
-            {
-              member_id: member.id,
-              notification_type: 'WOKE_UP',
-              local_date: localDate,
-              dispatched_at: nowUtc.toISO(),
-            },
-            { onConflict: 'member_id,notification_type,local_date' }
-          );
-      }
-
-      await upsertSleepLog({
-        member_id: member.id,
-        cycle_date: localDate,
-        timezone: member.timezone,
-        woke_up_at: nowUtc.toISO(),
-        woke_up_local_time: sleeperNow.toFormat('HH:mm'),
-        wake_source: 'button',
-      });
-
-      // Recompute streak after wake_up
-      let checkinDates: string[] = [];
-      if (isSupabaseConfigured && !isTestMemberFixture(member.id)) {
-        const { data: logs } = await supabaseAdmin
-          .from('notification_logs')
-          .select('local_date')
-          .eq('member_id', member.id)
-          .eq('notification_type', 'IN_BED_EARLY')
-          .order('local_date', { ascending: false })
-          .limit(60);
-
-        checkinDates = (logs || []).map((l: { local_date: string }) => l.local_date);
-      }
-      const streakDays = calculateSleepStreak(checkinDates, sleeperNow);
-
-      return NextResponse.json({
-        success: true,
-        action: 'wake_up',
-        is_in_bed: false,
-        is_woke_up: true,
-        streak_days: streakDays,
-        message: 'Status updated to Awake and notifications restored.',
-      });
+      // Keep older clients on the same transaction as the dashboard.
+      return logWake(new Request(request.url, {
+        method: 'POST', headers: request.headers, body: JSON.stringify({ memberId, mode: 'button' }),
+      }));
     }
+    if (action !== 'check_in') return NextResponse.json({ error: 'Unknown action.' }, { status: 400 });
 
-    // Default action: 'check_in' ("I'm in Bed" Safe Button)
-    // Clear any active WOKE_UP override for tonight's sleep cycle
-    if (isSupabaseConfigured && !isTestMemberFixture(member.id)) {
-      await supabaseAdmin
-        .from('notification_logs')
-        .delete()
-        .eq('member_id', member.id)
-        .eq('notification_type', 'WOKE_UP')
-        .eq('local_date', localDate);
-
-      const { error: insertErr } = await supabaseAdmin
-        .from('notification_logs')
-        .upsert(
-          {
-            member_id: member.id,
-            notification_type: 'IN_BED_EARLY',
-            local_date: localDate,
-            dispatched_at: nowUtc.toISO(),
-          },
-          { onConflict: 'member_id,notification_type,local_date' }
-        );
-
-      if (insertErr) {
-        return NextResponse.json({ error: insertErr.message }, { status: 500 });
-      }
-    }
-
-    const checkinUpdateRes = await updateMemberSafe(member.id, {
-      last_notified_stage: 'IN_BED_EARLY',
-      last_notified_cycle_date: localDate,
-      last_woke_up_at: null,
-      last_wake_cycle_date: null,
-      is_in_bed: true,
-      is_woke_up: false,
-      in_bed_at: nowUtc.toISO(),
-    });
-
-    if (checkinUpdateRes.error || !checkinUpdateRes.data) {
-      return NextResponse.json(
-        { error: checkinUpdateRes.error?.message || 'Failed to update member state.' },
-        { status: 500 }
-      );
-    }
-
-    // Record active schedule targets & status in sleep_logs
-    await upsertSleepLog({
+    const entry = {
       member_id: member.id,
       cycle_date: localDate,
       timezone: member.timezone,
@@ -389,8 +263,31 @@ export async function POST(request: Request) {
       woke_up_local_time: null,
       wake_source: null,
       duration_minutes: null,
-      status: activeCheckinWindow.diffMinutes > 5 ? 'late' : 'on_time',
-    });
+      status: activeCheckinWindow.diffMinutes > 5 ? 'late' as const : 'on_time' as const,
+    };
+    let inBedAt = entry.in_bed_at;
+    if (isTestMemberFixture(member.id)) {
+      const { data } = await getMemberSleepLogs(member.id, localDate, localDate);
+      if (data[0]?.in_bed_at && !data[0].woke_up_at) inBedAt = data[0].in_bed_at;
+      else await upsertSleepLog(entry);
+      await updateMemberSafe(member.id, {
+        last_notified_stage: 'IN_BED_EARLY', last_notified_cycle_date: localDate,
+        last_woke_up_at: null, last_wake_cycle_date: null,
+        is_in_bed: true, is_woke_up: false, in_bed_at: inBedAt,
+      });
+    } else {
+      const { data, error } = await supabaseAdmin.rpc('save_own_bedtime', {
+        p_discord_id: member.discord_id, p_version: rawMember.updated_at,
+        p_back_to_bed: body.backToBed === true, p_entry: entry,
+      });
+      if (error || !data?.in_bed_at) {
+        const conflict = error?.code === 'PT409';
+        return NextResponse.json({ error: conflict ? 'Sleep status changed. Refresh and try again.'
+          : 'Check-in could not be confirmed. Please try again.' }, { status: conflict ? 409 : 503 });
+      }
+      inBedAt = data.in_bed_at;
+      console.info('[check-in] database confirmed', data.changed ? 'created' : 'existing');
+    }
 
     // Compute updated streak
     const { data: logs } = await supabaseAdmin
@@ -407,6 +304,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       action: 'check_in',
+      in_bed_at: inBedAt,
       is_in_bed: true,
       is_woke_up: false,
       local_date: localDate,

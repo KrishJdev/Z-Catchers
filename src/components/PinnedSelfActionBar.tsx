@@ -77,7 +77,7 @@ export function PinnedSelfActionBar({ currentUser, onCheckIn, onWakeUp, onCancel
         ) : canCheckIn && (
           <button type="button" className={primary} disabled={isCheckingIn} onClick={() => void onCheckIn(currentUser.id)}>
             <BedDouble className="h-4 w-4" aria-hidden="true" />
-            {state.hasLoggedWakeUp && state.bucket === 'AWAKE' ? 'Back to bed' : 'I’m in bed'}
+            {isCheckingIn ? 'Saving...' : state.hasLoggedWakeUp && state.bucket === 'AWAKE' ? 'Back to bed' : 'I’m in bed'}
           </button>
         )}
       </div>
