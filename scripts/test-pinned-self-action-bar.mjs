@@ -41,6 +41,11 @@ try {
     assert.equal((html.match(/<button[^>]*>/g) ?? []).length, 1);
   }
 
+  const pending = render('2026-12-31T22:24:00+05:30', {}, true);
+  assert.match(pending, /Saving\.\.\./);
+  assert.match(pending, / disabled=""/);
+  assert.doesNotMatch(pending, /Checked in for the night|I woke up|Undo check-in/);
+
   const windDown = render('2026-11-21T22:30:00+05:30');
   assert.match(windDown, /Bedtime in 30m/);
   const overdue = render('2026-11-21T23:20:00+05:30');

@@ -546,7 +546,7 @@ export function SleepCalendarModal({
       });
 
       const json = await res.json();
-      if (!res.ok) {
+      if (!res.ok || !json.success || !json.isDurable) {
         throw new Error(json.error || 'Failed to update wake time');
       }
 

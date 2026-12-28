@@ -76,6 +76,10 @@ export async function POST(request: Request) {
     const sleeperZone = toValidLuxonZone(member.timezone);
     const sleeperNow = nowUtc.setZone(sleeperZone);
 
+    const unavailable = () => NextResponse.json(
+      { error: 'Wake logging is temporarily unavailable. Try again.' }, { status: 503 }
+    );
+
     // 1. Resolve canonical active cycle date and check for open sleep session
     const canonicalCycle = resolveActiveSleepCycleWindow(member, nowUtc, Boolean(member.is_in_bed));
     let activeCycleDate = canonicalCycle.cycleAnchorDate;
@@ -85,8 +89,9 @@ export async function POST(request: Request) {
     try {
       const twoDaysAgo = sleeperNow.minus({ days: 2 }).toISODate()!;
       const todayStr = sleeperNow.toISODate()!;
-      const { data: recentLogs } = await getMemberSleepLogs(member.id, twoDaysAgo, todayStr);
-      const openLogs = (recentLogs || []).filter((l) => !l.woke_up_at);
+      const { data: recentLogs, error: recentLogsError } = await getMemberSleepLogs(member.id, twoDaysAgo, todayStr);
+      if (recentLogsError) return unavailable();
+      const openLogs = (recentLogs || []).filter((l) => (l.in_bed_at || l.in_bed_local_time) && !l.woke_up_at && !l.woke_up_local_time);
       if (openLogs.length > 0) {
         // Sort by cycle_date descending to get the most recent open session
         openLogs.sort((a, b) => b.cycle_date.localeCompare(a.cycle_date));
@@ -99,7 +104,7 @@ export async function POST(request: Request) {
         }
       }
     } catch (err) {
-      console.warn('[wake-up] Error querying recent sleep logs for open session:', err);
+      return unavailable();
     }
 
     // Fallback: Check notification_logs if not matched via sleep_logs
@@ -108,26 +113,28 @@ export async function POST(request: Request) {
 
       if (isSupabaseConfigured && !isTestMemberFixture(member.id)) {
         try {
-          const { data: recentInBed } = await supabaseAdmin
+          const { data: recentInBed, error: recentInBedError } = await supabaseAdmin
             .from('notification_logs')
             .select('local_date')
             .eq('member_id', member.id)
             .eq('notification_type', 'IN_BED_EARLY')
             .order('dispatched_at', { ascending: false })
             .limit(1);
+          if (recentInBedError) return unavailable();
 
           if (recentInBed && recentInBed.length > 0 && recentInBed[0].local_date) {
             const candidateCycle = recentInBed[0].local_date;
             const candidateDt = DateTime.fromISO(candidateCycle, { zone: sleeperZone });
             const daysDiff = sleeperNow.startOf('day').diff(candidateDt.startOf('day'), 'days').days;
             if (daysDiff >= 0 && daysDiff <= 2) {
-              const { data: wokeCheck } = await supabaseAdmin
+              const { data: wokeCheck, error: wokeCheckError } = await supabaseAdmin
                 .from('notification_logs')
                 .select('id')
                 .eq('member_id', member.id)
                 .eq('notification_type', 'WOKE_UP')
                 .eq('local_date', candidateCycle)
                 .limit(1);
+              if (wokeCheckError) return unavailable();
 
               if (!wokeCheck || wokeCheck.length === 0) {
                 activeCycleDate = candidateCycle;
@@ -136,7 +143,7 @@ export async function POST(request: Request) {
             }
           }
         } catch (err) {
-          console.warn('[wake-up] Error querying recent check-in:', err);
+          return unavailable();
         }
       }
 
@@ -191,7 +198,8 @@ export async function POST(request: Request) {
     let existingLog =
       matchedOpenLog && matchedOpenLog.cycle_date === targetCycleDate ? matchedOpenLog : null;
     if (!existingLog) {
-      const { data: existingLogs } = await getMemberSleepLogs(member.id, targetCycleDate, targetCycleDate);
+      const { data: existingLogs, error: existingLogsError } = await getMemberSleepLogs(member.id, targetCycleDate, targetCycleDate);
+      if (existingLogsError) return unavailable();
       existingLog = existingLogs && existingLogs.length > 0 ? existingLogs[0] : null;
     }
 
@@ -201,7 +209,7 @@ export async function POST(request: Request) {
 
     if (!existingInBedAt && isSupabaseConfigured && !isTestMemberFixture(member.id)) {
       try {
-        const { data: inBedNotifs } = await supabaseAdmin
+        const { data: inBedNotifs, error: inBedNotifsError } = await supabaseAdmin
           .from('notification_logs')
           .select('dispatched_at')
           .eq('member_id', member.id)
@@ -209,6 +217,7 @@ export async function POST(request: Request) {
           .eq('local_date', targetCycleDate)
           .order('dispatched_at', { ascending: false })
           .limit(1);
+        if (inBedNotifsError) return unavailable();
 
         if (inBedNotifs && inBedNotifs.length > 0 && inBedNotifs[0].dispatched_at) {
           const inBedIso = inBedNotifs[0].dispatched_at;
@@ -217,7 +226,7 @@ export async function POST(request: Request) {
           existingInBedLocalTime = inBedDt.toFormat('HH:mm');
         }
       } catch (err) {
-        console.warn('[wake-up] Error querying in-bed notification log:', err);
+        return unavailable();
       }
     }
 
@@ -354,6 +363,8 @@ export async function POST(request: Request) {
       ? `${Math.floor(durationMinutes / 60)}h ${durationMinutes % 60}m`
       : null;
 
+    // Only a dated manual correction may edit an already completed night.
+    const manualCorrection = mode === 'manual' && cycleDate && (existingLog?.woke_up_at || !existingInBedAt);
     let updatedSleepLog;
     let updatedMember: Member | null;
     let isDurable;
@@ -372,12 +383,17 @@ export async function POST(request: Request) {
       updatedMember = data.member;
       isDurable = true;
       setInMemorySleepLog(updatedSleepLog);
-    } else if (guardedWake && isSupabaseConfigured && !isTestMemberFixture(member.id)) {
-      const { data, error } = await supabaseAdmin.rpc('complete_active_check_in', {
-        p_discord_id: member.discord_id ?? null,
-        p_expected_in_bed_at: expectedCheckIn?.toISO() ?? null,
-        p_entry: sleepEntry,
-      });
+    } else if (isSupabaseConfigured && !isTestMemberFixture(member.id)) {
+      const { data, error } = manualCorrection
+        ? await supabaseAdmin.rpc('correct_own_wake', {
+            p_discord_id: member.discord_id, p_version: rawMember.updated_at,
+            p_sleep_version: existingLog?.updated_at ?? null, p_entry: sleepEntry,
+          })
+        : await supabaseAdmin.rpc('complete_active_check_in', {
+            p_discord_id: member.discord_id ?? null,
+            p_expected_in_bed_at: guardedWake ? expectedCheckIn?.toISO() ?? null : existingInBedAt,
+            p_entry: sleepEntry,
+          });
       if (error?.code === 'PT409' || error?.code === 'PT403') {
         return NextResponse.json({ error: error.message }, { status: Number(error.code.slice(2)) });
       }
@@ -390,6 +406,7 @@ export async function POST(request: Request) {
       isDurable = true;
       setInMemorySleepLog(updatedSleepLog);
     } else {
+      if (!isTestMemberFixture(member.id)) return unavailable();
       const log = await upsertSleepLog(sleepEntry);
       ({ data: updatedSleepLog, isDurable } = log);
       if (!updatedSleepLog) {
@@ -422,21 +439,6 @@ export async function POST(request: Request) {
       }
 
       ({ data: updatedMember } = await updateMemberSafe(member.id, memberUpdates));
-
-      // Record WOKE_UP notification log for backwards compatibility with roster queries
-      if (isSupabaseConfigured && !isTestMemberFixture(member.id)) {
-        await supabaseAdmin
-          .from('notification_logs')
-          .upsert(
-            {
-              member_id: member.id,
-              notification_type: 'WOKE_UP',
-              local_date: targetCycleDate,
-              dispatched_at: nowUtc.toISO(),
-            },
-            { onConflict: 'member_id,notification_type,local_date' }
-          );
-      }
     }
 
     const responseMember = updatedMember ? sanitizeMember(updatedMember) : sanitizeMember(member);

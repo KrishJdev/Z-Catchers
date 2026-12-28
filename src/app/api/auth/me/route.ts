@@ -1,6 +1,6 @@
 import { syncDiscordAvatar } from '@/lib/discordAvatar';
 import { NextResponse } from 'next/server';
-import { supabaseAdmin, Member, getInMemorySleepLogs } from '@/lib/db';
+import { supabaseAdmin, Member, isTestMemberFixture, isSupabaseConfigured, getInMemorySleepLogs } from '@/lib/db';
 import {
   getRequestSession,
   renewForegroundCookie,
@@ -65,7 +65,7 @@ export async function GET(request: Request) {
       (l: any) => l.local_date === targetCycleCandidate && l.notification_type === 'IN_BED_EARLY'
     );
     let activeInBedAt: string | null = matchedLog?.dispatched_at || null;
-    if (!activeInBedAt) {
+    if (!activeInBedAt && (!isSupabaseConfigured || isTestMemberFixture(currentMember.id))) {
       const memLogs = getInMemorySleepLogs(currentMember.id, yesterdayDate, todayDate);
       const matchMem = memLogs.find((m) => m.cycle_date === targetCycleCandidate && m.in_bed_at);
       if (matchMem?.in_bed_at) {

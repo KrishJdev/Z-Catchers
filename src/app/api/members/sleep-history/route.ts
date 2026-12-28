@@ -1,6 +1,6 @@
 import { getRequestSession, ownsDiscordProfile } from '@/lib/auth';
 import { punishmentResponse } from '@/lib/punishments';
-import { supabaseAdmin, getMemberSleepLogs, SleepLog, getMemberByIdSafe } from '@/lib/db';
+import { isSupabaseConfigured, isTestMemberFixture, supabaseAdmin, getMemberSleepLogs, SleepLog, getMemberByIdSafe } from '@/lib/db';
 import { DateTime } from 'luxon';
 import { toValidLuxonZone } from '@/lib/timezone';
 import { isDemoSeedMember, generateDemoSleepLogs } from '@/lib/demoSeed';
@@ -83,7 +83,35 @@ export async function GET(request: Request) {
     const endCycleDate = monthStart.endOf('month').toFormat('yyyy-MM-dd');
 
     // Fetch sleep logs for target month
-    let { data: sleepLogs } = await getMemberSleepLogs(member.id, startCycleDate, endCycleDate);
+    let { data: sleepLogs, error: historyError } = await getMemberSleepLogs(member.id, startCycleDate, endCycleDate);
+
+    const unavailable = () => punishmentResponse({ error: 'Sleep history is unavailable. Please retry.' }, 503);
+    if (historyError) return unavailable();
+
+    // Older clients could commit a receipt without a sleep row. Never write on a history read.
+    if (isSupabaseConfigured && !isTestMemberFixture(member.id)) {
+      const { data: receipts, error } = await supabaseAdmin.from('notification_logs')
+        .select('local_date, notification_type, dispatched_at').eq('member_id', member.id)
+        .in('notification_type', ['IN_BED_EARLY', 'WOKE_UP'])
+        .gte('local_date', startCycleDate).lte('local_date', endCycleDate);
+      if (error || !receipts) return unavailable();
+      const wakes = new Set(receipts.filter(r => r.notification_type === 'WOKE_UP').map(r => r.local_date));
+      for (const receipt of receipts) {
+        const date = receipt.local_date;
+        if (receipt.notification_type !== 'IN_BED_EARLY' || wakes.has(date) ||
+            member.last_wake_cycle_date === date || sleepLogs.some(log => log.cycle_date === date)) continue;
+        const bedtime = DateTime.fromISO(receipt.dispatched_at, { zone: memberTz });
+        if (!bedtime.isValid) continue;
+        const day = getScheduleForDay(member, DateTime.fromISO(date, { zone: memberTz }));
+        sleepLogs.push({
+          member_id: member.id, cycle_date: date, timezone: member.timezone,
+          in_bed_at: receipt.dispatched_at, in_bed_local_time: bedtime.toFormat('HH:mm'),
+          target_bedtime: day.bedtime, target_wake_time: day.wake_time,
+          woke_up_at: null, woke_up_local_time: null, duration_minutes: null, wake_source: null,
+          status: resolveActiveSleepCycleWindow(member, bedtime.toUTC(), true).diffMinutes > 5 ? 'late' : 'on_time',
+        });
+      }
+    }
 
     // If no sleep logs exist and this is a demo seed member, auto-populate with realistic demo history
     if ((!sleepLogs || sleepLogs.length === 0) && isDemoSeedMember(member)) {
