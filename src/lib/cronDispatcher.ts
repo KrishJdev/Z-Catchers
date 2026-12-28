@@ -693,7 +693,8 @@ export async function executeNotificationDispatcher(options: {
 
   const pendingStrikeCycles = new Map<string, Set<string>>();
   if (!options.dryRun) {
-    if (isSupabaseConfigured && !options.forcedMemberId && process.env.COMMUNITY_PUSH_ACTIONS === 'true') {
+    if (isSupabaseConfigured && !options.forcedMemberId &&
+        (process.env.PERSONAL_PUSH_ACTIONS === 'true' || process.env.COMMUNITY_PUSH_ACTIONS === 'true')) {
       const { error } = await supabaseAdmin.rpc('prune_reminder_actions');
       if (error) results.details.errors.push('Could not prune expired reminders.');
     }

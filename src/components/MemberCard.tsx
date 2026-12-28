@@ -1,5 +1,6 @@
 'use client';
 
+import { createCardSleepAction } from '@/lib/cardSleepAction';
 import { readNagExpiry, watchCooldown } from '@/lib/rosterRefresh';
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
@@ -281,11 +282,13 @@ export function MemberCard({
     }
   };
 
+  const [saveSleep] = useState(createCardSleepAction);
+  const wakeFailure = 'Wake-up unconfirmed. Check your status and try again.';
   const handleCheckInClick = async () => {
     triggerHaptic(15);
-    if (!onCheckIn) return;
-    setCardError(null);
-    await onCheckIn(member.id);
+    if (!onCheckIn || isCheckingIn) return;
+    await saveSleep(() => onCheckIn(member.id), setCardError,
+      'Check-in unconfirmed. Check your status and try again.');
   };
 
   // Optimistic Cancel "I'm in Bed" / Wake Up action
@@ -313,7 +316,8 @@ export function MemberCard({
 
   const handleWakeUpClick = async () => {
     triggerHaptic(20);
-    await onWakeUp?.(member.id, 'button');
+    if (!onWakeUp || isCheckingIn) return;
+    await saveSleep(() => onWakeUp(member.id, 'button'), setCardError, wakeFailure);
   };
 
   // Safe fallback avatar with error resilience
@@ -585,6 +589,7 @@ export function MemberCard({
             ref={detailsTriggerRef}
             onClick={() => {
               triggerHaptic(10);
+              setCardError(null);
               setIsDetailsOpen(true);
             }}
             aria-expanded={isDetailsOpen}
@@ -648,6 +653,12 @@ export function MemberCard({
                 <X className="h-5 w-5" />
               </button>
             </div>
+
+            {cardError && (
+              <div role="alert" className="shrink-0 bg-status-coral/10 p-2.5 text-center text-xs text-status-coral break-words">
+                {cardError}
+              </div>
+            )}
 
             {/* Sheet Scrollable Body */}
             <div className="overflow-y-auto overscroll-contain p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] flex flex-col gap-4 md:p-5">
@@ -756,13 +767,6 @@ export function MemberCard({
                       <span>Undo</span>
                     </button>
                   )}
-                </div>
-              )}
-
-              {/* Error Toast for Rollbacks */}
-              {cardError && (
-                <div className="rounded-xl border border-status-coral/40 bg-status-coral/10 p-2.5 text-center text-xs text-status-coral animate-fade-in break-words text-balance leading-snug">
-                  {cardError}
                 </div>
               )}
 
@@ -1088,6 +1092,7 @@ export function MemberCard({
                               setShowManualWakeInput((prev) => !prev);
                             }}
                             className="h-11 min-h-[44px] px-3 flex items-center justify-center gap-1 rounded-xl border border-night-border bg-night-elevated text-xs font-semibold text-cream-secondary hover:text-cream-primary hover:border-night-border/80 active:scale-95 transition-all"
+                            disabled={isCheckingIn}
                             title="Enter exact wake-up time manually"
                           >
                             <Clock className="h-3.5 w-3.5 text-status-amber shrink-0" />
@@ -1113,9 +1118,10 @@ export function MemberCard({
                           <form
                             onSubmit={async (e) => {
                               e.preventDefault();
-                              if (!manualWakeTimeInput) return;
+                              if (!onWakeUp || !manualWakeTimeInput || isCheckingIn) return;
                               triggerHaptic(20);
-                              if (onWakeUp && await onWakeUp(member.id, 'manual', manualWakeTimeInput) !== false) {
+                              if (await saveSleep(() => onWakeUp(member.id, 'manual', manualWakeTimeInput),
+                                setCardError, wakeFailure)) {
                                 setShowManualWakeInput(false);
                               }
                             }}
@@ -1123,6 +1129,7 @@ export function MemberCard({
                           >
                             <input
                               type="time"
+                              disabled={isCheckingIn}
                               value={manualWakeTimeInput}
                               onChange={(e) => setManualWakeTimeInput(e.target.value)}
                               required
@@ -1130,12 +1137,14 @@ export function MemberCard({
                             />
                             <button
                               type="submit"
+                              disabled={isCheckingIn}
                               className="h-11 min-h-[44px] px-3.5 rounded-lg bg-status-amber text-xs font-bold text-night-bg hover:bg-status-amber/90 active:scale-95 transition-all whitespace-nowrap"
                             >
-                              Save Wake Time
+                              {isCheckingIn ? 'Saving...' : 'Save Wake Time'}
                             </button>
                             <button
                               type="button"
+                              disabled={isCheckingIn}
                               onClick={() => setShowManualWakeInput(false)}
                               className="h-11 min-h-[44px] px-3 rounded-lg border border-night-border text-xs font-medium text-cream-secondary hover:text-cream-primary"
                             >

@@ -1,5 +1,19 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2026-12-28T21:43:05.564692+00:00
+> **Active working branch:** `codex/release-sleep-followup` at `80cc689` before this handoff, from `dev` at `4badf53`.
+> **Verification:** Clean checkout passed npx tsc --noEmit, npm run build, npm run test:unit (70/70) and git diff --check. The first unit run caught an incorrect expectation for targeted dispatch cleanup. The corrected test distinguishes targeted and full runs. Edge simulated failures, duplicate submit and foreground roster retry. PGlite verified upgrade twice from populated dev and preserved service-role grants. Simulated main, dev and updated workers with and without journals.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| #173 release review follow-up | DONE | Review the PR into dev. Older edits preserve open and completed newer nights. A saved sleep row takes precedence over conflicting bedtime receipts. Corrections recover missing bedtimes under lock. Failed roster reads preserve the last verified screen. Member Details keeps errors visible and prevents duplicate wake submissions. |
+| Notification compatibility | DONE | Legacy workers receive journal controls alone. Updated workers read actionsV2. Full dispatch prunes tickets once per run when either action flag is enabled. |
+| Release to main | TODO | Apply staging migrations through 20270103 in order before API rollout. Verify installed Android, desktop Chromium and iPhone Home Screen behavior per BACKEND_TZ_PWA_SPEC.md Phase 4. No hosted migrations, production flag changes or main push. |
+
+Updated src/app/api/auth/me/route.ts, src/app/api/members/wake-up/route.ts, src/app/page.tsx, src/components/MemberCard.tsx, src/lib/{cronDispatcher,pushServer,rosterSleep}.ts, public/sw.js, supabase/schema.sql, BACKEND_TZ_PWA_SPEC.md and HANDOFF.md. Added src/lib/cardSleepAction.ts and supabase/migrations/{20270102_reconcile_sleep,20270103_prune_push_actions}.sql. Added scripts/smoke-member-sleep.mjs and updated scripts/test-{discord-journal-handoff,dispatch-recovery,dispatcher-ci,interactive-push-actions,overnight-checkin,roster-refresh}.mjs.
+
+## Earlier work
+
 > **Last Updated:** 2026-12-28T20:43:07.761360+00:00
 > **Active working branch:** `codex/overnight-173` at `93d4f59` before the smoke test follow-up, based on `dev` at `f8f554c`.
 > **Verification:** npx tsc --noEmit, npm run build, git diff --check and npm run test:unit (70/70) passed. A clean local build excluded the development adapter. Edge with simulated API responses verified a pending save, retry after disconnection, foreground reconciliation and a month-boundary reload without duplicate submissions.

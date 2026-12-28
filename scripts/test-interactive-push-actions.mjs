@@ -15,6 +15,7 @@ const read = path => readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
 const schema = read('supabase/schema.sql');
 assert.ok(schema.includes(read('supabase/migrations/20261228_personal_push_actions.sql')));
 assert.ok(schema.includes(read('supabase/migrations/20261229_community_push.sql')));
+assert.ok(schema.includes(read('supabase/migrations/20270103_prune_push_actions.sql')));
 const db = new PGlite({ extensions: { pgcrypto } });
 try {
   await db.exec(`
@@ -77,14 +78,20 @@ try {
   process.env.PERSONAL_PUSH_ACTIONS = 'true';
   assert.equal((await issue('wake_up')).ref, undefined);
   await issue('in_bed', null, '2026-03-07', 'https://discord.com/channels/1/2');
-  assert.deepEqual(payload.actions.map(item => item.action), ['in_bed', 'open_journal']);
+  assert.deepEqual(payload.actions.map(item => item.action), ['open_journal']);
+  assert.deepEqual(payload.actionsV2.map(item => item.action), ['in_bed', 'open_journal']);
   const expired = await issue();
-  assert.deepEqual(payload.actions.map(item => item.action), ['in_bed']);
+  assert.deepEqual(payload.actions, []);
+  assert.deepEqual(payload.actionsV2.map(item => item.action), ['in_bed']);
   assert.equal(payload.reminder, undefined);
   assert.equal((await post({ ...expired, action: 'snooze' })).status, 400);
   await db.exec("UPDATE personal_push_actions SET expires_at = now()");
   assert.equal((await post(expired)).status, 409);
   assert.equal((await post(await issue('in_bed', null, '2026-03-06'))).status, 409);
+  const expiredCount = async () => (await one('SELECT count(*)::int AS n FROM personal_push_actions WHERE expires_at <= now()')).n;
+  assert.ok(await expiredCount() > 0, 'Issuance must not delete expired tickets');
+  await db.exec('SELECT prune_reminder_actions()');
+  assert.equal(await expiredCount(), 0);
   const first = await issue();
   const other = await issue();
   assert.notEqual(first.ref, other.ref);
@@ -112,7 +119,11 @@ try {
   assert.equal((await post(first)).status, 503);
   process.env.PERSONAL_PUSH_ACTIONS = 'true';
   const wake = await issue('wake_up', start);
-  assert.deepEqual(payload.actions.map(item => item.action), ['wake_up']);
+  assert.deepEqual(payload.actions, []);
+  assert.deepEqual(payload.actionsV2.map(item => item.action), ['wake_up']);
+  await issue('wake_up', start, '2026-03-07', 'https://discord.com/channels/1/2');
+  assert.deepEqual(payload.actions.map(item => item.action), ['open_journal']);
+  assert.deepEqual(payload.actionsV2.map(item => item.action), ['wake_up', 'open_journal']);
   Settings.now = () => Date.parse('2026-03-08T12:10:00Z');
   assert.equal((await post(await issue('wake_up','2026-03-08T04:49:00Z'))).status, 409);
   assert.equal((await post(wake)).status, 200);
@@ -135,7 +146,8 @@ try {
       peer: { recipient: foreign.id, target: id, cycle, bedtime },
     });
     assert.ok(!JSON.stringify(payload).includes(id));
-    assert.deepEqual(payload.actions.map(a => a.action), url?.startsWith('https://discord.com/') ? ['open_journal','nagged'] : ['nagged']);
+    assert.deepEqual(payload.actions.map(a => a.action), url?.startsWith('https://discord.com/') ? ['open_journal'] : []);
+    assert.deepEqual(payload.actionsV2.map(a => a.action), url?.startsWith('https://discord.com/') ? ['open_journal','nagged'] : ['nagged']);
     await db.exec("UPDATE reminder_actions SET expires_at=now()+interval '20 minutes'");
     return { ref: payload.reminder, action: 'nagged' };
   }
@@ -189,7 +201,7 @@ for (const action of ['wake_up', 'nagged']) for (const scenario of ['closed', 'o
   let work;
   const waitUntil = p => { work = p; };
   const ref = 'v1.12345678-abcd-4000-9000-123456789012';
-  listeners.push({ data: { json: () => ({ sleepRef: action === 'wake_up' ? ref : undefined, reminder: action === 'nagged' ? ref : undefined, actions: [{ action }, { action: 'snooze' }] }) }, waitUntil });
+  listeners.push({ data: { json: () => ({ sleepRef: action === 'wake_up' ? ref : undefined, reminder: action === 'nagged' ? ref : undefined, actions: [], actionsV2: [{ action }, { action: 'snooze' }] }) }, waitUntil });
   await work;
   assert.deepEqual(Array.from(notices[0].actions, item => item.action), [action]);
   listeners.notificationclick({ notification: { data: notices[0].data, close() {} }, action, waitUntil });

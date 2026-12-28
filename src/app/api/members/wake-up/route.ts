@@ -363,8 +363,10 @@ export async function POST(request: Request) {
       ? `${Math.floor(durationMinutes / 60)}h ${durationMinutes % 60}m`
       : null;
 
-    // Only a dated manual correction may edit an already completed night.
-    const manualCorrection = mode === 'manual' && cycleDate && (existingLog?.woke_up_at || !existingInBedAt);
+    // The correction RPC determines whether this is the active night under the member lock.
+    const manualCorrection = mode === 'manual' && Boolean(cycleDate);
+    let newerOpen = false;
+    let activeStart: string | null = null;
     let updatedSleepLog;
     let updatedMember: Member | null;
     let isDurable;
@@ -403,6 +405,8 @@ export async function POST(request: Request) {
       }
       updatedSleepLog = data.sleep_log;
       updatedMember = data.member;
+      newerOpen = data.newer_open === true;
+      activeStart = data.active_start ?? null;
       isDurable = true;
       setInMemorySleepLog(updatedSleepLog);
     } else {
@@ -442,11 +446,10 @@ export async function POST(request: Request) {
     }
 
     const responseMember = updatedMember ? sanitizeMember(updatedMember) : sanitizeMember(member);
-    responseMember.is_in_bed = false;
-    responseMember.is_woke_up = true;
-    responseMember.in_bed_at = existingInBedAt || null;
-    responseMember.last_woke_up_at = wokeUpUtcIso;
-    responseMember.last_wake_cycle_date = targetCycleDate;
+    responseMember.is_in_bed = newerOpen;
+    responseMember.is_woke_up = !newerOpen;
+    responseMember.in_bed_at = newerOpen ? activeStart
+      : responseMember.last_wake_cycle_date === targetCycleDate ? existingInBedAt : null;
 
     return NextResponse.json({
       success: true,

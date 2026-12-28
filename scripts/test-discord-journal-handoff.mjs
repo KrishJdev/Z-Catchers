@@ -386,7 +386,7 @@ assert.match(cronSource, /payload: PushPayload/, 'J6: cron uses the shared push 
 assert.match(read('src/lib/pushServer.ts'), /actions\?: PushAction\[\]/, 'J6: the shared payload accepts actions');
 
 const swSource = read('public/sw.js');
-assert.match(swSource, /actions: Array\.isArray\(data\.actions\)/, 'J7: the SW uses payload actions only');
+assert.match(swSource, /Array\.isArray\(data\.actions\)/, 'J7: the SW uses payload actions only');
 assert.match(swSource, /url: data\.url \|\| '',/, "J7: the SW stores '' rather than '/'");
 assert.ok(!swSource.includes('Nag in Discord'), 'J7: the SW hardcodes no default action label');
 

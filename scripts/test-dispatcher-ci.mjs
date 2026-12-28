@@ -291,6 +291,7 @@ assert.equal(sql("SELECT id, discord_id, is_active FROM public.members WHERE rol
 const novemberPreview = await verifyNovemberPreview(sql, novemberMembers);
 // The HTTP check-in smoke runs before the later push migration exercises.
 sql(readFileSync('supabase/migrations/20270101_save_own_bedtime.sql', 'utf8'));
+sql(readFileSync('supabase/migrations/20270102_reconcile_sleep.sql', 'utf8'));
 sql(`
   CREATE EXTENSION IF NOT EXISTS pg_cron;
   CREATE EXTENSION IF NOT EXISTS pg_net;
@@ -1565,7 +1566,7 @@ try {
   console.log('Verified the operator recovery preserves the sole Owner profile, invalidates the old session and accepts the recovered identity.');
 
   for (const migration of ['20261227_quick_sleep', '20261228_personal_push_actions',
-    '20261229_community_push', '20261230_push_snooze', '20261231_remove_push_snooze']) {
+    '20261229_community_push', '20261230_push_snooze', '20261231_remove_push_snooze', '20270103_prune_push_actions']) {
     sql(readFileSync(`supabase/migrations/${migration}.sql`, 'utf8'));
   }
 } finally {

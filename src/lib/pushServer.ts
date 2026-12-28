@@ -65,7 +65,9 @@ async function wirePayload({ personal, peer, ...payload }: PushPayload) {
     if (process.env.COMMUNITY_PUSH_ACTIONS === 'true' && peer.recipient !== peer.target) {
       const { recipient, target, cycle, bedtime } = peer;
       const reminder = await reminderRef(recipient, target, cycle, bedtime, bedtime.plus({ minutes: 30 }));
-      if (reminder) return { ...payload, reminder, actions: [...actions, { action: 'nagged', title: 'Nagged!' }] };
+      // Old workers interpret unknown buttons as Discord links. Only compatible
+      // workers read actionsV2, so legacy clients get journal controls alone.
+      if (reminder) return { ...payload, reminder, actions, actionsV2: [...actions, { action: 'nagged', title: 'Nagged!' }] };
     }
     return { ...payload, actions };
   }
@@ -81,7 +83,8 @@ async function wirePayload({ personal, peer, ...payload }: PushPayload) {
       });
       if (!error && typeof data === 'string') {
         return { ...payload, sleepRef: 'v1.' + data,
-          actions: action === 'wake_up' ? [WAKE_UP, ...journal] : payload.actions };
+          actions: journal,
+          actionsV2: action === 'wake_up' ? [WAKE_UP, ...journal] : payload.actions };
       }
     } catch {
       // A reference outage must not prevent delivery of the reminder.
