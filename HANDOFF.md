@@ -1,7 +1,7 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
-> **Last Updated:** 2026-12-28T20:37:35.455088+00:00
-> **Active working branch:** `codex/overnight-173` at `bc996c6` before this handoff, based on `dev` at `f8f554c`.
+> **Last Updated:** 2026-12-28T20:43:07.761360+00:00
+> **Active working branch:** `codex/overnight-173` at `93d4f59` before the smoke test follow-up, based on `dev` at `f8f554c`.
 > **Verification:** npx tsc --noEmit, npm run build, git diff --check and npm run test:unit (70/70) passed. A clean local build excluded the development adapter. Edge with simulated API responses verified a pending save, retry after disconnection, foreground reconciliation and a month-boundary reload without duplicate submissions.
 
 | Milestone | Status | Next step |
@@ -11,6 +11,8 @@
 | Release | TODO | Apply migrations through 20270101_save_own_bedtime.sql in staging before switching the API. Verify POST /api/members/in-bed and /api/members/wake-up, GET /api/members/sleep-history and installed-device resume per PROJECT_SPEC.md §5.2. No main push or hosted database changes. |
 
 Changed src/app/api/members/{in-bed,wake-up,sleep-history}/route.ts, src/app/api/auth/me/route.ts, src/lib/{db,rosterSleep}.ts, src/app/page.tsx and src/components/{MemberCard,PinnedSelfActionBar,SleepCalendarModal}.tsx. Bedtime and wake saves use transactions. A retry preserves the open timestamp. History distinguishes failed reads from empty results. Added supabase/migrations/20270101_save_own_bedtime.sql and scripts/test-overnight-checkin.mjs. Updated supabase/schema.sql, scripts/run-tests.mjs, scripts/test-pinned-self-action-bar.mjs and HANDOFF.md.
+
+PR #175 passed CI. The initial dispatcher integration database lacked the bedtime function. Updated scripts/test-dispatcher-ci.mjs to install the migration before the first API call and check duplicate timestamps. Clarified the deployment order in BACKEND_TZ_PWA_SPEC.md. Verify the new dispatcher run before merging.
 
 ## Earlier work
 
