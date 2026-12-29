@@ -1,5 +1,18 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2026-12-29T17:53:11.061729+00:00
+> **Active working branch:** `codex/push-action-flags` at `cc6488e` before this handoff, from `dev` at `79909de`.
+> **Verification:** Passed npx tsc --noEmit, npm run build, npm run test:unit (70/70) and git diff --check. The initial offline dispatcher test was stopped to remove a placeholder database lookup before the full rerun. PGlite verified upgrade, seeded rerun, grants and disabled taps. Edge tested the isolated card at 320 and 1280 px with mocked responses.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Owner push action switches | DONE | Review [PR #180](https://github.com/KrishJdev/Z-Catchers/pull/180) into dev and check dispatcher CI for concurrent writes. Advanced now controls personal and community actions independently. Full runs prune expired tickets even with both switches off. |
+| Rollout | TODO | Follow BACKEND_TZ_PWA_SPEC.md to seed verified deployment values when applying 20270104 before the new readers. Verify installed clients, journal links, disabled taps and re-enabling with fresh notifications. No hosted settings or database changes made. |
+
+Added src/components/PushActionControl.tsx, src/lib/pushActionSettings.ts and supabase/migrations/20270104_push_action_settings.sql. Updated src/components/ModDrawer.tsx, src/app/api/{mod,members/nag-notif,push/action}/route.ts, src/lib/{cronDispatcher,pushServer}.ts, supabase/schema.sql, scripts/test-{dispatch-recovery,dispatcher-ci,interactive-push-actions,winter-theme}.mjs, BACKEND_TZ_PWA_SPEC.md and HANDOFF.md.
+
+## Previous handoff
+
 > **Last Updated:** 2026-12-28T21:43:05.564692+00:00
 > **Active working branch:** `codex/release-sleep-followup` at `80cc689` before this handoff, from `dev` at `4badf53`.
 > **Verification:** Clean checkout passed npx tsc --noEmit, npm run build, npm run test:unit (70/70) and git diff --check. The first unit run caught an incorrect expectation for targeted dispatch cleanup. The corrected test distinguishes targeted and full runs. Edge simulated failures, duplicate submit and foreground roster retry. PGlite verified upgrade twice from populated dev and preserved service-role grants. Simulated main, dev and updated workers with and without journals.
