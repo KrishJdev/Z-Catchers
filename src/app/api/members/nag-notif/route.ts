@@ -273,7 +273,7 @@ export async function POST(request: Request) {
       windDownBedtime = isWindDown ? bedtime : undefined;
       pushDeadline = windDownBedtime ?? bedtime.plus({ hours: 8 });
       pushTitle = isWindDown ? '🌙 Winding Down Reminder' : "⏰ Time to Catch Some Z's!";
-      pushBody = `${senderName} is reminding you to sleep! Tap to check in at your Discord journal.`;
+      pushBody = `${senderName} is reminding you to sleep! Check in when you're in bed.`;
       pushTag = `nag-remind-${targetMember.id}`;
     }
 
