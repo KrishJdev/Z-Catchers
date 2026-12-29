@@ -79,7 +79,8 @@ export async function GET(request: Request) {
     if (params.get('view') === 'push_actions') {
       if (auth.actor.role !== 'owner') return punishmentResponse({ error: 'Owner access is required.' }, 403);
       const settings = await readPushSettings();
-      return settings ? punishmentResponse(settings) : punishmentResponse({ error: 'Settings unavailable.' }, 503);
+      if (!settings) return punishmentResponse({ error: 'Settings unavailable.' }, 503);
+      return punishmentResponse({ ...settings, needsSignIn: !!requireRecentStaffSignIn(auth.actor) });
     }
 
     if (params.get('view') === 'community_admission') {

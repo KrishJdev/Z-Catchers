@@ -28,6 +28,9 @@ BEGIN
     RAISE SQLSTATE 'PT400' USING MESSAGE = 'Supply a push action, setting and revision.';
   END IF;
   PERFORM public.lock_moderation_actor(p_actor_id, p_actor_discord_id, true);
+  -- Match ticket consumption: member, session, then settings. Check freshness after any wait.
+  PERFORM 1 FROM public.member_sessions
+    WHERE token_digest = p_session_digest AND member_id = p_actor_id FOR SHARE;
   SELECT * INTO STRICT saved FROM public.push_action_settings WHERE singleton FOR UPDATE;
   PERFORM public.require_recent_staff_session(p_actor_id, p_session_digest, p_recent_seconds);
   IF saved.revision <> p_expected_revision THEN

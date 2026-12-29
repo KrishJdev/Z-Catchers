@@ -117,6 +117,8 @@ try {
   for (const invalid of [{ flag: 'other' }, { enabled: 1 }, { expected_revision: -1 }]) {
     assert.equal((await post(token, { ...change, ...invalid })).status, 400);
   }
+  assert.equal((await (await flags(stale)).json()).needsSignIn, true);
+  assert.equal((await (await flags(token)).json()).needsSignIn, false);
   const initialFlags = await flags(token);
   assert.equal(initialFlags.headers.get('cache-control'), 'private, no-store');
   assert.equal((await initialFlags.json()).personal, false);
@@ -137,6 +139,8 @@ try {
   await db.exec('RESET ROLE');
   const migrationFlags = read('supabase/migrations/20270104_push_action_settings.sql');
   assert.ok(schema.includes(migrationFlags));
+  // A concurrent Nagged! tap takes the session lock before reading settings.
+  assert.match(migrationFlags, /FROM public\.member_sessions[^;]+FOR SHARE;\s+SELECT [^;]+FROM public\.push_action_settings WHERE singleton FOR UPDATE;\s+PERFORM public\.require_recent_staff_session/);
   await db.exec(migrationFlags);
   assert.deepEqual(await effectivePushFlags(), { personal: true, community: false });
   assert.deepEqual((await db.query("SELECT details FROM moderation_actions WHERE action='set_push_action_flag'")).rows,

@@ -553,8 +553,8 @@ webpush.sendNotification = async sub => {
 };
 const beforePruning = pruneRuns;
 process.env.PERSONAL_PUSH_ACTIONS = 'false';
+process.env.COMMUNITY_PUSH_ACTIONS = 'false';
 const afterPromotion = await executeNotificationDispatcher({ testNowUtc: DateTime.fromISO('2026-11-20T23:00Z') });
-process.env.PERSONAL_PUSH_ACTIONS = 'false';
 assert.equal(pruneRuns, beforePruning + 1, 'Prune once per full run even with actions disabled');
 assert.match(afterPromotion.details.errors[0], /failed/);
 assert.equal(afterPromotion.evaluatedMembersCount, 2);

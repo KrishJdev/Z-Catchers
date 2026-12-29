@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PushFlags } from '@/lib/pushActionSettings';
 import { isRevision } from '@/lib/appearance';
 
-type Settings = PushFlags & { revision: number; deployment: PushFlags };
+type Settings = PushFlags & { revision: number; deployment: PushFlags; needsSignIn?: boolean };
 const controls = [
   ['personal', 'Personal sleep actions', '“I’m in Bed” on bedtime reminders and “I’m Awake” on wake nags.'],
   ['community', 'Community actions', '“Nagged!” on community reminders.'],
@@ -29,12 +29,19 @@ export function PushActionControl() {
   const refresh = useCallback(async () => {
     const id = ++request.current;
     try {
-      const response = await fetch('/api/mod?view=push_actions', { cache: 'no-store' });
+      const response = await fetch('/api/mod?view=push_actions', {
+        cache: 'no-store', signal: AbortSignal.timeout(15000),
+      });
+      if (id !== request.current) return;
+      if (response.status === 401) setStatus(401);
       const next = await confirmed(response);
       if (id !== request.current) return;
       setSaved(next);
       setUnverified(false);
-      setStatus(current => current === 200 ? null : current);
+      setStatus(current => {
+        if (next.needsSignIn) return 428;
+        return current === 200 || current === 401 || current === 428 ? null : current;
+      });
     } catch {
       if (id === request.current) setUnverified(true);
     }
@@ -59,7 +66,7 @@ export function PushActionControl() {
     let failure = 503;
     try {
       const response = await fetch('/api/mod', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', signal: AbortSignal.timeout(15000), headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'set_push_action_flag', flag, enabled: !saved[flag], expected_revision: saved.revision,
         }),
