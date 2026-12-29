@@ -1,3 +1,4 @@
+import { effectivePushFlags } from '@/lib/pushActionSettings';
 import { getRequestSession, isSameOriginMutation } from '@/lib/auth';
 import { supabaseAdmin, setInMemorySleepLog } from '@/lib/db';
 import { sleepRoutes } from '@/lib/pushActions';
@@ -38,8 +39,8 @@ export async function POST(request: Request) {
         (body.action !== 'nagged' && body.action !== 'in_bed' && body.action !== 'wake_up') ||
         typeof body.ref !== 'string' ||
         !/^v1\.[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(body.ref)) return outcome(400);
-    const enabled = body.action === 'nagged' ? process.env.COMMUNITY_PUSH_ACTIONS : process.env.PERSONAL_PUSH_ACTIONS;
-    if (enabled !== 'true') return outcome(503);
+    const flags = await effectivePushFlags();
+    if (!flags[body.action === 'nagged' ? 'community' : 'personal']) return outcome(503);
     const session = await getRequestSession(request);
     if (!session) return outcome(401);
     const id = body.ref.slice(3);

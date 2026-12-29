@@ -1,3 +1,4 @@
+import { effectivePushFlags } from '@/lib/pushActionSettings';
 import { DateTime } from 'luxon';
 import {
   supabaseAdmin,
@@ -491,6 +492,8 @@ export async function executeNotificationDispatcher(options: {
   }
 
   const deadEndpoints: string[] = [];
+  const flags = options.dryRun ? undefined : await effectivePushFlags();
+
   // Helper to send to a subscription and track dead endpoints
   const deliverPush = async (
     sub: PushSubscriptionRecord,
@@ -508,7 +511,7 @@ export async function executeNotificationDispatcher(options: {
         },
       },
       payload,
-      ttlSeconds
+      ttlSeconds, flags
     );
 
     if (!res.success) {
@@ -693,8 +696,7 @@ export async function executeNotificationDispatcher(options: {
 
   const pendingStrikeCycles = new Map<string, Set<string>>();
   if (!options.dryRun) {
-    if (isSupabaseConfigured && !options.forcedMemberId &&
-        (process.env.PERSONAL_PUSH_ACTIONS === 'true' || process.env.COMMUNITY_PUSH_ACTIONS === 'true')) {
+    if (isSupabaseConfigured && !options.forcedMemberId) {
       const { error } = await supabaseAdmin.rpc('prune_reminder_actions');
       if (error) results.details.errors.push('Could not prune expired reminders.');
     }

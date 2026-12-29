@@ -22,6 +22,7 @@ const sleeper = {
   strikes_used: 0, strikes_count: 0, metastrikes_used: 0, metastrikes_count: 0, strike_cycle_month: '2026-11',
 };
 const tables = {
+  push_action_settings: [{ personal: true, community: true, revision: 0 }],
   members: [sleeper, { ...sleeper, id: 'peer', bedtime_local: '22:00' }],
   notification_logs: [], sleep_logs: [], cron_locks: [], nightly_strike_logs: [], rate_limits: [],
   push_subscriptions: ['device-a', 'device-b', 'peer'].map(id => ({
@@ -551,10 +552,10 @@ webpush.sendNotification = async sub => {
   return { statusCode: 201 };
 };
 const beforePruning = pruneRuns;
-process.env.PERSONAL_PUSH_ACTIONS = 'true';
-const afterPromotion = await executeNotificationDispatcher({ testNowUtc: DateTime.fromISO('2026-11-20T23:00Z') });
 process.env.PERSONAL_PUSH_ACTIONS = 'false';
-assert.equal(pruneRuns, beforePruning + 1, 'Prune once per full run with personal actions enabled');
+process.env.COMMUNITY_PUSH_ACTIONS = 'false';
+const afterPromotion = await executeNotificationDispatcher({ testNowUtc: DateTime.fromISO('2026-11-20T23:00Z') });
+assert.equal(pruneRuns, beforePruning + 1, 'Prune once per full run even with actions disabled');
 assert.match(afterPromotion.details.errors[0], /failed/);
 assert.equal(afterPromotion.evaluatedMembersCount, 2);
 assert.deepEqual(promotionSends, ['concurrent', 'device-a']);

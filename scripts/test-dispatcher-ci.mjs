@@ -289,9 +289,13 @@ assert.equal(cutoverQueue(), queuedBeforeCutover);
 assert.equal(sql("SELECT id, discord_id, is_active FROM public.members WHERE role = 'owner'"),
   `${cutoverOwnerId}|${discordAccounts.owner}|t`);
 const novemberPreview = await verifyNovemberPreview(sql, novemberMembers);
-// The HTTP check-in smoke runs before the later push migration exercises.
-sql(readFileSync('supabase/migrations/20270101_save_own_bedtime.sql', 'utf8'));
-sql(readFileSync('supabase/migrations/20270102_reconcile_sleep.sql', 'utf8'));
+// Full dispatcher runs prune tickets even when interactive actions are off.
+for (const migration of ['20261227_quick_sleep', '20261228_personal_push_actions',
+  '20261229_community_push', '20261230_push_snooze', '20261231_remove_push_snooze',
+  '20270101_save_own_bedtime', '20270102_reconcile_sleep', '20270103_prune_push_actions',
+  '20270104_push_action_settings']) {
+  sql(readFileSync(`supabase/migrations/${migration}.sql`, 'utf8'));
+}
 sql(`
   CREATE EXTENSION IF NOT EXISTS pg_cron;
   CREATE EXTENSION IF NOT EXISTS pg_net;
@@ -1565,10 +1569,16 @@ try {
   await post('/api/mod', recoveredCookie, revokeAfterRecovery, 200, origin);
   console.log('Verified the operator recovery preserves the sole Owner profile, invalidates the old session and accepts the recovered identity.');
 
-  for (const migration of ['20261227_quick_sleep', '20261228_personal_push_actions',
-    '20261229_community_push', '20261230_push_snooze', '20261231_remove_push_snooze', '20270103_prune_push_actions']) {
-    sql(readFileSync(`supabase/migrations/${migration}.sql`, 'utf8'));
-  }
+  const changes = await Promise.all(['personal', 'community'].map(flag =>
+    fetch(appOrigin + '/api/mod', {
+      method: 'POST', headers: { ...origin, Cookie: recoveredCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'set_push_action_flag', flag, enabled: true, expected_revision: 0 }),
+    })));
+  assert.deepEqual(changes.map(response => response.status).sort(), [200, 409]);
+  const savedFlags = await getTaskData('/api/mod?view=push_actions', recoveredCookie);
+  assert.equal(savedFlags.revision, 1);
+  assert.notEqual(savedFlags.personal, savedFlags.community);
+  assert.equal(sql("SELECT count(*) FROM moderation_actions WHERE action='set_push_action_flag'"), '1');
 } finally {
   app?.kill();
   await new Promise(resolve => relay.close(resolve));
