@@ -1,3 +1,4 @@
+import { ownerSettings, readPushSettings } from '@/lib/pushActionSettings';
 import { NextResponse } from 'next/server';
 import {
   supabaseAdmin,
@@ -73,6 +74,13 @@ export async function GET(request: Request) {
       if (review && auth.status === 503) return punishmentDependencyResponse('moderator read', auth.databaseCode);
       return review ? punishmentResponse({ error: auth.error }, auth.status)
         : NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
+
+    if (params.get('view') === 'push_actions') {
+      if (auth.actor.role !== 'owner') return punishmentResponse({ error: 'Owner access is required.' }, 403);
+      const settings = await readPushSettings();
+      if (!settings) return punishmentResponse({ error: 'Settings unavailable.' }, 503);
+      return punishmentResponse({ ...settings, needsSignIn: !!requireRecentStaffSignIn(auth.actor) });
     }
 
     if (params.get('view') === 'community_admission') {
@@ -178,7 +186,7 @@ export async function POST(request: Request) {
 
     const { action } = body;
     datedCorrection = action === 'add_strike' || action === 'remove_strike';
-    if ((action === 'set_moderator' || action === 'set_winter_theme') && !origin) {
+    if ((action === 'set_moderator' || action === 'set_winter_theme' || action === 'set_push_action_flag') && !origin) {
       return NextResponse.json({ error: 'This action requires a same-origin request.' }, { status: 403 });
     }
 
@@ -190,7 +198,7 @@ export async function POST(request: Request) {
     }
     const { actor } = auth;
     const identity = staffIdentity(actor);
-    const ownerOnly = ['set_winter_theme', 'set_community_admission', 'set_moderator', 'delete_member', 'purge_seed_members', 'adjust_passes', 'adjust_strikes',
+    const ownerOnly = ['set_push_action_flag', 'set_winter_theme', 'set_community_admission', 'set_moderator', 'delete_member', 'purge_seed_members', 'adjust_passes', 'adjust_strikes',
       'clear_metastrike_log', 'clear_strike_log'].includes(action);
     if (ownerOnly && actor.role !== 'owner') {
       return NextResponse.json({ error: 'Owner access is required.' }, { status: 403 });
@@ -200,6 +208,19 @@ export async function POST(request: Request) {
       if (reauthenticate) return reauthenticate;
     }
     if (action === 'set_moderator') return await setModerator(actor, body);
+    if (action === 'set_push_action_flag') {
+      const { flag, enabled, expected_revision } = body;
+      if ((flag !== 'personal' && flag !== 'community') || typeof enabled !== 'boolean' || !isRevision(expected_revision)) {
+        return punishmentResponse({ error: 'Supply a push action, setting and revision.' }, 400);
+      }
+      const { data, error } = await supabaseAdmin.rpc('set_push_action_flag', {
+        ...identity, p_session_digest: actor.sessionDigest, p_recent_seconds: recentSignInSeconds(),
+        p_flag: flag, p_enabled: enabled, p_expected_revision: expected_revision,
+      });
+      const saved = ownerSettings(data);
+      if (error || !saved) return staffWriteError(error);
+      return punishmentResponse(saved);
+    }
     if (action === 'set_winter_theme') {
       const { winter_enabled, expected_revision } = body;
       if (typeof winter_enabled !== 'boolean' || !isRevision(expected_revision)) {

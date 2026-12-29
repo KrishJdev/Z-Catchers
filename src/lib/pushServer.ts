@@ -1,3 +1,4 @@
+import type { PushFlags } from '@/lib/pushActionSettings';
 import webpush from 'web-push';
 import type { DateTime } from 'luxon';
 import { sleepRoutes, WAKE_UP, type PushAction } from '@/lib/pushActions';
@@ -59,10 +60,10 @@ async function reminderRef(recipient: string, target: string, cycle: string, bed
   }
 }
 
-async function wirePayload({ personal, peer, ...payload }: PushPayload) {
+async function wirePayload({ personal, peer, ...payload }: PushPayload, flags?: PushFlags) {
   if (peer) {
     const actions = payload.actions?.filter(item => item.action === 'open_journal') ?? [];
-    if (process.env.COMMUNITY_PUSH_ACTIONS === 'true' && peer.recipient !== peer.target) {
+    if (flags?.community && peer.recipient !== peer.target) {
       const { recipient, target, cycle, bedtime } = peer;
       const reminder = await reminderRef(recipient, target, cycle, bedtime, bedtime.plus({ minutes: 30 }));
       // Old workers interpret unknown buttons as Discord links. Only compatible
@@ -74,7 +75,7 @@ async function wirePayload({ personal, peer, ...payload }: PushPayload) {
   if (!personal) return payload;
   const { memberId, version, cycle, action, start } = personal;
   const journal = payload.actions?.filter(item => item.action === 'open_journal') ?? [];
-  if (process.env.PERSONAL_PUSH_ACTIONS === 'true' && version &&
+  if (flags?.personal && version &&
       (action === 'wake_up' ? start : payload.actions?.some(item => item.action === action))) {
     try {
       const { data, error } = await supabaseAdmin.rpc('issue_personal_push', {
@@ -101,7 +102,8 @@ async function wirePayload({ personal, peer, ...payload }: PushPayload) {
 export async function sendPushNotification(
   subscription: PushSubscriptionData,
   payload: PushPayload,
-  ttlSeconds?: number
+  ttlSeconds?: number,
+  flags?: PushFlags
 ): Promise<{ success: boolean; statusCode?: number; error?: string; pruned?: boolean }> {
   try {
     const res = await webpush.sendNotification(
@@ -112,7 +114,7 @@ export async function sendPushNotification(
           auth: subscription.keys.auth,
         },
       },
-      JSON.stringify(await wirePayload(payload)),
+      JSON.stringify(await wirePayload(payload, flags)),
       ttlSeconds === undefined ? undefined : { TTL: ttlSeconds }
     );
 

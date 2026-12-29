@@ -61,12 +61,15 @@ try {
   await db.query("UPDATE member_sessions SET signed_in_at = now() - interval '2 hours' WHERE token_digest = $1", [sessionDigest(stale)]);
   for (const role of ['anon', 'authenticated']) {
     await db.exec('SET ROLE ' + role);
+    await assert.rejects(db.query('SELECT * FROM push_action_settings'), { code: '42501' });
+    await assert.rejects(db.query('SELECT set_push_action_flag(NULL,NULL,NULL,900,NULL,true,0)'), { code: '42501' });
     await assert.rejects(db.query('SELECT * FROM site_appearance'), { code: '42501' });
     await assert.rejects(db.query('SELECT set_winter_theme(NULL,NULL,NULL,900,true,0)'), { code: '42501' });
     await db.exec('RESET ROLE');
   }
   await db.exec('SET ROLE service_role');
   await assert.rejects(db.query('UPDATE site_appearance SET winter_enabled = true'), { code: '42501' });
+  await assert.rejects(db.query('UPDATE push_action_settings SET personal=true'), { code: '42501' });
   const direct = (actor, key) => db.query('SELECT set_winter_theme($1,$2,$3,900,true,0)',
     [actor.id, actor.discord_id, sessionDigest(key)]);
   await assert.rejects(direct(moderator, modToken), { code: 'PT403' });
@@ -76,6 +79,9 @@ try {
   let unavailable = false;
   supabaseAdmin.from = table => ({
     select(fields) {
+      if (table === 'push_action_settings') return {
+        single: async () => unavailable ? { error: {} } : { data: (await db.query('SELECT * FROM push_action_settings')).rows[0] },
+      };
       assert.equal(table, 'site_appearance');
       assert.equal(fields, 'winter_enabled,revision');
       return { single: async () => unavailable ? { error: { message: 'internal' } } :
@@ -83,7 +89,7 @@ try {
     },
   });
   supabaseAdmin.rpc = async (name, params) => {
-    assert.ok(['read_member_session', 'set_winter_theme'].includes(name));
+    assert.ok(['read_member_session', 'set_winter_theme', 'set_push_action_flag'].includes(name));
     const args = Object.keys(params).map((key, i) => key + ' => $' + (i + 1));
     try {
       const result = await db.query('SELECT public.' + name + '(' + args.join(',') + ') AS data', Object.values(params));
@@ -98,6 +104,48 @@ try {
     method: 'POST', body: JSON.stringify(body),
     headers: { ...(source && { Origin: source }), ...(key && { Cookie: 'zcatchers_session=' + key }) },
   }));
+  const { GET: modRead } = await import('../src/app/api/mod/route.ts');
+  const flags = key => modRead(new Request(origin + '/api/mod?view=push_actions', {
+    headers: { Cookie: 'zcatchers_session=' + key },
+  }));
+  const change = { action: 'set_push_action_flag', flag: 'personal', enabled: true, expected_revision: 0 };
+  assert.equal((await flags(modToken)).status, 403);
+  assert.equal((await post(modToken, change)).status, 403);
+  assert.equal((await post(memberToken, change)).status, 403);
+  assert.equal((await post(stale, change)).status, 428);
+  assert.equal((await post(token, change, null)).status, 403);
+  for (const invalid of [{ flag: 'other' }, { enabled: 1 }, { expected_revision: -1 }]) {
+    assert.equal((await post(token, { ...change, ...invalid })).status, 400);
+  }
+  assert.equal((await (await flags(stale)).json()).needsSignIn, true);
+  assert.equal((await (await flags(token)).json()).needsSignIn, false);
+  const initialFlags = await flags(token);
+  assert.equal(initialFlags.headers.get('cache-control'), 'private, no-store');
+  assert.equal((await initialFlags.json()).personal, false);
+  assert.equal((await post(token, change)).status, 200);
+  assert.equal((await post(token, { ...change, flag: 'community' })).status, 409);
+  assert.equal((await post(token, { ...change, expected_revision: 1 })).status, 200);
+  const latest = await (await flags(token)).json();
+  assert.equal(latest.personal, true);
+  assert.equal(latest.community, false);
+  assert.equal(latest.revision, 1);
+  const { effectivePushFlags } = await import('../src/lib/pushActionSettings.ts');
+  process.env.PERSONAL_PUSH_ACTIONS = 'true';
+  process.env.COMMUNITY_PUSH_ACTIONS = 'true';
+  unavailable = true;
+  assert.equal((await flags(token)).status, 503);
+  assert.deepEqual(await effectivePushFlags(), { personal: false, community: false });
+  unavailable = false;
+  await db.exec('RESET ROLE');
+  const migrationFlags = read('supabase/migrations/20270104_push_action_settings.sql');
+  assert.ok(schema.includes(migrationFlags));
+  // A concurrent Nagged! tap takes the session lock before reading settings.
+  assert.match(migrationFlags, /FROM public\.member_sessions[^;]+FOR SHARE;\s+SELECT [^;]+FROM public\.push_action_settings WHERE singleton FOR UPDATE;\s+PERFORM public\.require_recent_staff_session/);
+  await db.exec(migrationFlags);
+  assert.deepEqual(await effectivePushFlags(), { personal: true, community: false });
+  assert.deepEqual((await db.query("SELECT details FROM moderation_actions WHERE action='set_push_action_flag'")).rows,
+    [{ details: { flag: 'personal', old: false, new: true, revision: 1 } }]);
+  await db.exec('SET ROLE service_role');
   const initialRead = await GET();
   assert.equal(initialRead.headers.get('cache-control'), 'no-store');
   assert.deepEqual(await initialRead.json(), off);
