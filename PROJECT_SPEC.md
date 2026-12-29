@@ -348,7 +348,7 @@ Manual push nags require an active member session. A friend can send a bedtime n
 
   * On member cards, provide a dedicated button: `"Nag in Journal ↗"`.
 
-  * In the Service Worker (`sw.js`), handle the `notificationclick` event by reading `event.notification.data.url` and calling `clients.openWindow(url)`. On iOS and Android, opening a `https://discord.com/channels/...` URL via `openWindow` or `<a href="..." target="_blank" rel="noopener noreferrer">` automatically triggers Universal Links / App Links and launches the native Discord mobile app directly into that thread.
+  * Use the validated guild, channel and optional message IDs to open `discord://-/channels/…` from journal links and notification journal actions. Keep Z-Catchers open. A confirmed launch error during a user gesture can open the original HTTPS journal in a new tab. If the outcome is uncertain, offer **Open Discord** and **Open in browser** without redirecting.
 
 ### 5.5 Authentication & Governance
 

@@ -1,72 +1,57 @@
-import { parseJournalUrl } from '@/lib/discordLinks';
+import { parseJournalUrl, type ParsedJournalLink } from '@/lib/discordLinks';
 
-const APP_HANDOFF_PROBE_MS = 1200;
+const APP_HANDOFF_PROBE_MS = 2200;
+let cancelPending: (() => void) | undefined;
 
-/**
- * Opens a Discord journal thread, preferring the native app.
- *
- * Attempt Discord's app URL scheme on every platform. Scripted HTTPS navigation is
- * not a reliable Universal Link handoff on iOS. A hidden page indicates a handoff;
- * a bare blur is ambiguous, so keep HTTPS recovery pending until the page regains focus.
- */
-export function openDiscordJournal(canonicalUrl: string): boolean {
+/** A timeout cannot distinguish a missing client from a slow protocol prompt. */
+export function openDiscordJournal(
+  rawUrl: string | null,
+  showRecovery: (journal: ParsedJournalLink | null) => void,
+): boolean {
   if (typeof window === 'undefined') return false;
-  const parsed = parseJournalUrl(canonicalUrl);
-  if (!parsed) return false;
+  const journal = parseJournalUrl(rawUrl);
+  if (!journal) return false;
 
-  let blurPending = false;
-  let probeElapsed = false;
-  let hiddenDuringProbe = false;
-  const onBlur = () => {
-    blurPending = true;
+  cancelPending?.();
+  showRecovery(null);
+  if (document.visibilityState !== 'visible') {
+    showRecovery(journal);
+    return true;
+  }
+
+  // Desktop may only blur when Discord takes focus. Never retry on return.
+  const cancel = () => {
+    window.clearTimeout(timer);
+    window.removeEventListener('blur', cancel);
+    window.removeEventListener('pagehide', cancel);
+    document.removeEventListener('visibilitychange', cancel);
+    cancelPending = undefined;
   };
-  const cleanup = () => {
-    window.removeEventListener('blur', onBlur);
-    window.removeEventListener('focus', onFocus);
-    document.removeEventListener('visibilitychange', onVisibilityChange);
-  };
-  const runHttpsFallback = () => {
-    cleanup();
-    if (document.visibilityState === 'visible') {
-      window.location.assign(parsed.canonical);
+  const timer = window.setTimeout(() => {
+    cancel();
+    if (document.visibilityState === 'visible' && document.hasFocus()) {
+      showRecovery(journal);
     }
-  };
-  const recoverAfterFocus = () => {
-    if (!blurPending || hiddenDuringProbe || document.visibilityState !== 'visible') return;
-    blurPending = false;
-    if (probeElapsed) runHttpsFallback();
-  };
-  const onFocus = () => recoverAfterFocus();
-  const onVisibilityChange = () => {
-    if (document.visibilityState === 'hidden') {
-      hiddenDuringProbe = true;
-      cleanup();
-      return;
-    }
-    recoverAfterFocus();
-  };
-
-  window.addEventListener('blur', onBlur);
-  window.addEventListener('focus', onFocus);
-  document.addEventListener('visibilitychange', onVisibilityChange);
-
-  const anchor = document.createElement('a');
-  anchor.href = parsed.appUrl;
-  anchor.rel = 'noopener noreferrer';
-  anchor.click();
-
-  window.setTimeout(() => {
-    probeElapsed = true;
-    if (hiddenDuringProbe) return;
-    if (document.visibilityState !== 'visible') {
-      cleanup();
-      return;
-    }
-    if (blurPending) return;
-    // A timer callback has no reliable user activation (notably for SW messages),
-    // so use a same-tab HTTPS fallback instead of a popup that may be blocked.
-    runHttpsFallback();
   }, APP_HANDOFF_PROBE_MS);
+  cancelPending = cancel;
+  window.addEventListener('blur', cancel);
+  window.addEventListener('pagehide', cancel);
+  document.addEventListener('visibilitychange', cancel);
 
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = journal.appUrl;
+    anchor.rel = 'noopener noreferrer';
+    anchor.click();
+  } catch {
+    cancel();
+    // Only a rejected launch during a user gesture warrants an automatic web tab.
+    // Notifications may lack activation, so keep a clickable alternative for them.
+    if (window.navigator.userActivation?.isActive) {
+      window.open(journal.canonical, '_blank', 'noopener,noreferrer');
+    } else {
+      showRecovery(journal);
+    }
+  }
   return true;
 }

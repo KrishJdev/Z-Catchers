@@ -81,7 +81,12 @@ for (const [action, data] of [
   await click([], urls, action, data);
   assert.deepEqual(urls, action === 'in_bed' ? [origin] : []);
 }
-for (const url of [journal, deepLink, '/?%61ction=in-bed', '']) {
+for (const action of ['', 'open_journal']) {
+  const urls = [];
+  await click([], urls, action, { url: journal });
+  assert.deepEqual(urls, [origin + '/?action=open-journal&journal_url=' + encodeURIComponent(journal)]);
+}
+for (const url of [deepLink, '/?%61ction=in-bed', '']) {
   const urls = [];
   await click([], urls, '', { url });
   assert.deepEqual(urls, [origin]);
