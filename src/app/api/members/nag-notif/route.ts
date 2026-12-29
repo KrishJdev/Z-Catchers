@@ -273,7 +273,7 @@ export async function POST(request: Request) {
       windDownBedtime = isWindDown ? bedtime : undefined;
       pushDeadline = windDownBedtime ?? bedtime.plus({ hours: 8 });
       pushTitle = isWindDown ? '🌙 Winding Down Reminder' : "⏰ Time to Catch Some Z's!";
-      pushBody = `${senderName} is reminding you to sleep! Tap to check in at your Discord journal.`;
+      pushBody = `${senderName} is reminding you to sleep! Check in when you're in bed.`;
       pushTag = `nag-remind-${targetMember.id}`;
     }
 
@@ -337,6 +337,11 @@ export async function POST(request: Request) {
           body: pushBody,
           url: journalUrl || '',
           tag: pushTag,
+          personal: {
+            memberId: targetMember.id, version: targetMember.updated_at, cycle: cycleDate,
+            action: isWakeUpNag ? 'wake_up' : 'in_bed',
+            start: isWakeUpNag && isInBed ? evidence.inBedAt : null,
+          },
           // Recipient is the sleeper being nudged, so this is their own journal.
           actions: pushActionsFor(isWakeUpNag ? 'wake_nag' : 'bedtime_hit', journalUrl),
         },

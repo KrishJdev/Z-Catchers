@@ -1,6 +1,6 @@
 import { syncDiscordAvatar } from '@/lib/discordAvatar';
 import { NextResponse } from 'next/server';
-import { supabaseAdmin, Member, getInMemorySleepLogs } from '@/lib/db';
+import { supabaseAdmin, type Member } from '@/lib/db';
 import {
   getRequestSession,
   renewForegroundCookie,
@@ -8,7 +8,7 @@ import {
   sanitizeMember,
 } from '@/lib/auth';
 import { DateTime } from 'luxon';
-import { checkCooldownPromotion, getSleepCycleDate, toValidLuxonZone } from '@/lib/sleepEngine';
+import { loadRosterSleepEvidence, resolveRosterSleep } from '@/lib/rosterSleep';
 
 /** Returns the linked member with their current sleep state. */
 export async function GET(request: Request) {
@@ -35,70 +35,17 @@ export async function GET(request: Request) {
     }
 
     const nowUtc = DateTime.utc();
-    const currentMember = checkCooldownPromotion(memberData as Member, nowUtc).activeMember;
-
-    currentMember.avatar_url = await syncDiscordAvatar(currentMember);
-    const sanitized = sanitizeMember(currentMember);
-
-    // Hydrate active sleep cycle in_bed and woke_up flags
-    const sleeperZone = toValidLuxonZone(currentMember.timezone);
-    const sleeperNow = nowUtc.setZone(sleeperZone);
-    const yesterdayDate = sleeperNow.minus({ days: 1 }).startOf('day').toISODate()!;
-    const todayDate = sleeperNow.startOf('day').toISODate()!;
-
-    const { data: logs } = await supabaseAdmin
-      .from('notification_logs')
-      .select('notification_type, local_date, dispatched_at')
-      .eq('member_id', currentMember.id)
-      .in('local_date', [yesterdayDate, todayDate])
-      .in('notification_type', ['IN_BED_EARLY', 'WOKE_UP']);
-
-    const yesterdayTypes = (logs || [])
-      .filter((l: any) => l.local_date === yesterdayDate)
-      .map((l: any) => l.notification_type);
-    const hasOpenYesterday =
-      yesterdayTypes.includes('IN_BED_EARLY') && !yesterdayTypes.includes('WOKE_UP');
-
-    // Hydrate active check-in timestamp before cycle resolution so stalenessLimit uses actual check-in time
-    const targetCycleCandidate = hasOpenYesterday ? yesterdayDate : todayDate;
-    const matchedLog = (logs || []).find(
-      (l: any) => l.local_date === targetCycleCandidate && l.notification_type === 'IN_BED_EARLY'
-    );
-    let activeInBedAt: string | null = matchedLog?.dispatched_at || null;
-    if (!activeInBedAt) {
-      const memLogs = getInMemorySleepLogs(currentMember.id, yesterdayDate, todayDate);
-      const matchMem = memLogs.find((m) => m.cycle_date === targetCycleCandidate && m.in_bed_at);
-      if (matchMem?.in_bed_at) {
-        activeInBedAt = matchMem.in_bed_at;
-      }
+    // Shortcuts use this timestamp before the first roster refresh.
+    const evidence = await loadRosterSleepEvidence(nowUtc, session.memberId).catch(() => null);
+    if (!evidence) {
+      return NextResponse.json({ error: 'Sleep status unavailable. Try again.' }, {
+        status: 503, headers: { 'Cache-Control': 'private, no-store' },
+      });
     }
 
-    if (activeInBedAt) {
-      currentMember.in_bed_at = activeInBedAt;
-      sanitized.in_bed_at = activeInBedAt;
-    }
-
-    const localDate = getSleepCycleDate(currentMember, nowUtc, hasOpenYesterday || Boolean(currentMember.is_in_bed));
-    const cycleTypes = (logs || [])
-      .filter((l: any) => l.local_date === localDate)
-      .map((l: any) => l.notification_type);
-
-    const isWokeUp = cycleTypes.includes('WOKE_UP') || currentMember.last_wake_cycle_date === localDate;
-    sanitized.is_woke_up = isWokeUp;
-    const authInBedDt = currentMember.in_bed_at ? DateTime.fromISO(currentMember.in_bed_at, { zone: 'utc' }) : null;
-    const authInBedMatchesCycle = Boolean(authInBedDt && authInBedDt.isValid && getSleepCycleDate(currentMember, authInBedDt, true) === localDate);
-
-    const hasCheckinEvidence =
-      cycleTypes.includes('IN_BED_EARLY') ||
-      (currentMember.last_notified_stage === 'IN_BED_EARLY' && currentMember.last_notified_cycle_date === localDate) ||
-      authInBedMatchesCycle ||
-      (Boolean(currentMember.is_in_bed) && !currentMember.in_bed_at && !currentMember.last_notified_cycle_date);
-
-    sanitized.is_in_bed = hasCheckinEvidence && !isWokeUp;
-    if (sanitized.is_woke_up) {
-      sanitized.in_bed_at = null;
-    }
-
+    const { member } = resolveRosterSleep(memberData as Member, nowUtc, evidence.get(session.memberId));
+    member.avatar_url = await syncDiscordAvatar(member);
+    const sanitized = sanitizeMember(member);
     const response = NextResponse.json({ authenticated: true, member: sanitized }, {
       headers: { 'Cache-Control': 'private, no-store' },
     });

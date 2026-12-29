@@ -7334,3 +7334,538 @@ BEGIN
     'signedInAt', session.signed_in_at, 'expiresAt', session.expires_at);
 END;
 $$;
+
+-- Serialize shortcuts with cancellation, staff corrections and guarded wake-up.
+BEGIN;
+CREATE OR REPLACE FUNCTION public.quick_sleep(
+  p_digest text, p_version timestamptz, p_action text, p_entry jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members;
+  entry public.sleep_logs := jsonb_populate_record(NULL::public.sleep_logs, p_entry);
+  saved public.sleep_logs;
+  actor jsonb;
+BEGIN
+  SELECT * INTO m FROM public.members WHERE id = entry.member_id FOR UPDATE;
+  actor := public.read_member_session(p_digest, 0, false);
+  IF m.id IS NULL OR actor IS NULL OR actor->>'memberId' IS DISTINCT FROM m.id::text THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'Sign in again.';
+  END IF;
+
+  SELECT * INTO saved FROM public.sleep_logs
+    WHERE member_id = m.id AND cycle_date = entry.cycle_date FOR UPDATE;
+  IF m.last_wake_cycle_date = entry.cycle_date OR saved.woke_up_at IS NOT NULL
+    OR saved.woke_up_local_time IS NOT NULL OR saved.wake_source IS NOT NULL
+    OR EXISTS (SELECT FROM public.notification_logs WHERE member_id = m.id
+      AND local_date = entry.cycle_date::date AND notification_type = 'WOKE_UP') THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Wake-up already recorded.';
+  END IF;
+
+  IF p_action = 'in-bed' AND (saved.in_bed_at IS NOT NULL OR saved.in_bed_local_time IS NOT NULL
+    OR (m.last_notified_stage = 'IN_BED_EARLY' AND m.last_notified_cycle_date = entry.cycle_date)
+    OR EXISTS (SELECT FROM public.notification_logs WHERE member_id = m.id
+      AND local_date = entry.cycle_date::date AND notification_type = 'IN_BED_EARLY')) THEN
+    RETURN jsonb_build_object('changed', false);
+  END IF;
+  IF m.updated_at IS DISTINCT FROM p_version OR entry.in_bed_at IS NULL THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Check-in changed.';
+  END IF;
+
+  IF p_action = 'wake-up' AND entry.wake_source = 'button' AND entry.woke_up_at > entry.in_bed_at THEN
+    RETURN public.complete_active_check_in(m.discord_id, entry.in_bed_at, p_entry)
+      || jsonb_build_object('changed', true);
+  END IF;
+  IF p_action IS DISTINCT FROM 'in-bed' THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'No matching check-in.';
+  END IF;
+
+  INSERT INTO public.sleep_logs AS sl (member_id, cycle_date, timezone, target_bedtime,
+    target_wake_time, in_bed_at, in_bed_local_time, status)
+  VALUES (m.id, entry.cycle_date, entry.timezone, entry.target_bedtime,
+    entry.target_wake_time, entry.in_bed_at, entry.in_bed_local_time, entry.status)
+  ON CONFLICT (member_id, cycle_date) DO UPDATE SET
+    timezone = excluded.timezone, target_bedtime = excluded.target_bedtime,
+    target_wake_time = excluded.target_wake_time, in_bed_at = excluded.in_bed_at,
+    in_bed_local_time = excluded.in_bed_local_time, updated_at = statement_timestamp(),
+    status = CASE WHEN sl.status = 'metastrike' THEN sl.status ELSE excluded.status END
+  WHERE sl.id = saved.id
+  RETURNING * INTO saved;
+  IF NOT FOUND THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Sleep record changed.';
+  END IF;
+  INSERT INTO public.notification_logs (member_id, notification_type, local_date, dispatched_at)
+    VALUES (m.id, 'IN_BED_EARLY', entry.cycle_date::date, entry.in_bed_at);
+  UPDATE public.members SET last_notified_stage = 'IN_BED_EARLY',
+    last_notified_cycle_date = entry.cycle_date, updated_at = statement_timestamp()
+    WHERE id = m.id;
+  RETURN jsonb_build_object('changed', true, 'sleep_log', to_jsonb(saved));
+END;
+$$;
+REVOKE ALL ON FUNCTION public.quick_sleep(text,timestamptz,text,jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.quick_sleep(text,timestamptz,text,jsonb) TO service_role;
+COMMIT;
+
+BEGIN;
+-- The recipient is also the target. Never persist a login credential here.
+CREATE TABLE public.personal_push_actions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  member_id uuid NOT NULL REFERENCES public.members(id) ON DELETE CASCADE,
+  action text NOT NULL CHECK (action IN ('in-bed', 'wake-up')),
+  cycle_date date NOT NULL,
+  member_version timestamptz NOT NULL,
+  expected_in_bed_at timestamptz,
+  expires_at timestamptz NOT NULL DEFAULT (clock_timestamp() + interval '30 minutes'),
+  changed boolean,
+  CHECK ((action = 'wake-up') = (expected_in_bed_at IS NOT NULL))
+);
+CREATE INDEX personal_push_expiry ON public.personal_push_actions(expires_at);
+ALTER TABLE public.personal_push_actions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.personal_push_actions FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.personal_push_actions TO service_role;
+
+CREATE FUNCTION public.issue_personal_push(p_member uuid, p_action text, p_cycle date,
+  p_version timestamptz, p_start timestamptz)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE ref uuid;
+BEGIN
+  DELETE FROM public.personal_push_actions WHERE expires_at <= clock_timestamp();
+  INSERT INTO public.personal_push_actions(member_id, action, cycle_date, member_version, expected_in_bed_at)
+    VALUES (p_member, p_action, p_cycle, p_version, p_start) RETURNING id INTO ref;
+  RETURN ref;
+END;
+$$;
+
+CREATE FUNCTION public.consume_personal_push(p_digest text, p_ref uuid, p_action text, p_entry jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  ticket public.personal_push_actions;
+  result jsonb;
+BEGIN
+  SELECT * INTO ticket FROM public.personal_push_actions WHERE id = p_ref;
+  IF NOT FOUND THEN RAISE SQLSTATE 'PT409' USING MESSAGE = 'Unknown action.'; END IF;
+  -- Take the member lock first, in the same order as account deletion.
+  PERFORM 1 FROM public.members WHERE id = ticket.member_id AND is_active FOR UPDATE;
+  IF NOT FOUND OR (public.read_member_session(p_digest, 0, false)->>'memberId')
+      IS DISTINCT FROM ticket.member_id::text THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'Sign in again.';
+  END IF;
+  SELECT * INTO ticket FROM public.personal_push_actions WHERE id = p_ref FOR UPDATE;
+  IF NOT FOUND OR ticket.expires_at <= clock_timestamp() OR ticket.action IS DISTINCT FROM p_action THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Review sleep status.';
+  END IF;
+  IF ticket.changed IS NOT NULL THEN RETURN jsonb_build_object('changed', ticket.changed); END IF;
+  IF ticket.member_id IS DISTINCT FROM (p_entry->>'member_id')::uuid
+    OR ticket.cycle_date IS DISTINCT FROM (p_entry->>'cycle_date')::date
+    OR (p_action = 'wake-up' AND ticket.expected_in_bed_at IS DISTINCT FROM (p_entry->>'in_bed_at')::timestamptz) THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Sleep cycle changed.';
+  END IF;
+  result := public.quick_sleep(p_digest, ticket.member_version, p_action, p_entry);
+  UPDATE public.personal_push_actions SET changed = (result->>'changed')::boolean WHERE id = p_ref;
+  RETURN result;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.issue_personal_push(uuid,text,date,timestamptz,timestamptz),
+  public.consume_personal_push(text,uuid,text,jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.issue_personal_push(uuid,text,date,timestamptz,timestamptz),
+  public.consume_personal_push(text,uuid,text,jsonb) TO service_role;
+COMMIT;
+
+BEGIN;
+CREATE TABLE public.reminder_actions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  member_id uuid NOT NULL REFERENCES public.members ON DELETE CASCADE,
+  target_id uuid NOT NULL REFERENCES public.members ON DELETE CASCADE,
+  cycle_date date NOT NULL,
+  bedtime timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  changed boolean,
+  CONSTRAINT reminder_peer CHECK (member_id <> target_id)
+);
+ALTER TABLE public.reminder_actions ENABLE ROW LEVEL SECURITY;
+CREATE INDEX reminder_expiry ON public.reminder_actions(expires_at);
+CREATE FUNCTION public.prune_reminder_actions() RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = '' AS $$
+  DELETE FROM public.reminder_actions WHERE expires_at < statement_timestamp() - interval '1 day';
+  DELETE FROM public.personal_push_actions WHERE expires_at <= statement_timestamp();
+$$;
+REVOKE ALL ON FUNCTION public.prune_reminder_actions() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.prune_reminder_actions() TO service_role;
+REVOKE ALL ON public.reminder_actions FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT ON public.reminder_actions TO service_role;
+
+-- Lock members in the same order as record_community_nag_assist.
+CREATE FUNCTION public.lock_reminder(p_digest text, p_ref uuid, p_peer boolean,
+  p_cycle date, p_bedtime timestamptz, p_version timestamptz)
+RETURNS public.reminder_actions LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  t public.reminder_actions;
+  m public.members;
+BEGIN
+  SELECT * INTO t FROM public.reminder_actions WHERE id = p_ref;
+  PERFORM 1 FROM public.members WHERE id IN (t.member_id, t.target_id)
+    ORDER BY (role = 'owner') DESC, id FOR SHARE;
+  SELECT * INTO t FROM public.reminder_actions WHERE id = p_ref FOR UPDATE;
+  IF NOT FOUND OR (t.member_id <> t.target_id) IS DISTINCT FROM p_peer
+    OR t.expires_at <= clock_timestamp() THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Expired reminder.';
+  END IF;
+  IF (public.read_member_session(p_digest, 0, false)->>'memberId') IS DISTINCT FROM t.member_id::text THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'Sign in again.';
+  END IF;
+  IF t.changed IS NOT NULL THEN RETURN t; END IF;
+  SELECT * INTO m FROM public.members WHERE id = t.target_id AND is_active;
+  IF NOT FOUND OR m.updated_at IS DISTINCT FROM p_version OR t.cycle_date IS DISTINCT FROM p_cycle
+    OR t.bedtime IS DISTINCT FROM p_bedtime OR m.last_wake_cycle_date = t.cycle_date::text
+    OR (m.last_notified_cycle_date = t.cycle_date::text AND m.last_notified_stage = 'IN_BED_EARLY')
+    OR EXISTS (SELECT FROM public.sleep_logs WHERE member_id = t.target_id AND cycle_date = t.cycle_date::text
+      AND (in_bed_at IS NOT NULL OR woke_up_at IS NOT NULL))
+    OR EXISTS (SELECT FROM public.notification_logs WHERE member_id = t.target_id AND local_date = t.cycle_date
+      AND notification_type IN ('IN_BED_EARLY','WOKE_UP')) THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Reminder no longer applies.';
+  END IF;
+  RETURN t;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.lock_reminder(text,uuid,boolean,date,timestamptz,timestamptz)
+  FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE FUNCTION public.consume_assist(p_digest text, p_ref uuid, p_cycle date,
+  p_bedtime timestamptz, p_version timestamptz)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  t public.reminder_actions;
+  result jsonb;
+BEGIN
+  t := public.lock_reminder(p_digest,p_ref,true,p_cycle,p_bedtime,p_version);
+  IF t.changed IS NULL THEN
+    IF clock_timestamp() < t.bedtime THEN RAISE SQLSTATE 'PT409'; END IF;
+    result := public.record_community_nag_assist(t.member_id,
+      (SELECT discord_id FROM public.members WHERE id = t.member_id),p_digest,t.target_id,t.cycle_date);
+    t.changed := NOT (result->>'alreadyAssisted')::boolean;
+    UPDATE public.reminder_actions SET changed = t.changed WHERE id = t.id;
+  END IF;
+  RETURN jsonb_build_object('changed',t.changed);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.consume_assist(text,uuid,date,timestamptz,timestamptz) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.consume_assist(text,uuid,date,timestamptz,timestamptz) TO service_role;
+COMMIT;
+
+-- Serialize with wake, undo and quick actions on the same member.
+BEGIN;
+CREATE OR REPLACE FUNCTION public.save_own_bedtime(
+  p_discord_id text, p_version timestamptz, p_back_to_bed boolean, p_entry jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members;
+  e public.sleep_logs := jsonb_populate_record(NULL::public.sleep_logs, p_entry);
+  saved public.sleep_logs;
+  receipt timestamptz;
+  completed boolean;
+BEGIN
+  SELECT * INTO m FROM public.members WHERE id = e.member_id FOR UPDATE;
+  IF NOT FOUND OR NOT m.is_active OR m.discord_id IS DISTINCT FROM p_discord_id THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'This profile is no longer available.';
+  END IF;
+  SELECT * INTO saved FROM public.sleep_logs
+    WHERE member_id = m.id AND cycle_date = e.cycle_date FOR UPDATE;
+  SELECT dispatched_at INTO receipt FROM public.notification_logs
+    WHERE member_id = m.id AND local_date = e.cycle_date::date AND notification_type = 'IN_BED_EARLY';
+  completed := COALESCE(m.last_wake_cycle_date = e.cycle_date, false)
+    OR saved.woke_up_at IS NOT NULL OR saved.woke_up_local_time IS NOT NULL
+    OR saved.wake_source IS NOT NULL OR EXISTS (SELECT FROM public.notification_logs
+      WHERE member_id = m.id AND local_date = e.cycle_date::date AND notification_type = 'WOKE_UP');
+
+  -- A lost response can be retried even after the member version changed.
+  IF NOT completed AND COALESCE(saved.in_bed_at, receipt) IS NOT NULL THEN
+    RETURN jsonb_build_object('in_bed_at', COALESCE(saved.in_bed_at, receipt), 'changed', false);
+  END IF;
+  IF m.updated_at IS DISTINCT FROM p_version OR (completed AND p_back_to_bed IS NOT TRUE)
+    OR (NOT completed AND saved.in_bed_local_time IS NOT NULL) THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Sleep status changed. Refresh and try again.';
+  END IF;
+  IF completed THEN
+    DELETE FROM public.notification_logs WHERE member_id = m.id AND local_date = e.cycle_date::date
+      AND notification_type = 'WOKE_UP';
+  END IF;
+  INSERT INTO public.sleep_logs AS sl (member_id, cycle_date, timezone, target_bedtime,
+    target_wake_time, in_bed_at, in_bed_local_time, status)
+  VALUES (m.id, e.cycle_date, e.timezone, e.target_bedtime, e.target_wake_time,
+    e.in_bed_at, e.in_bed_local_time, e.status)
+  ON CONFLICT (member_id, cycle_date) DO UPDATE SET
+    timezone = excluded.timezone, target_bedtime = excluded.target_bedtime,
+    target_wake_time = excluded.target_wake_time, in_bed_at = excluded.in_bed_at,
+    in_bed_local_time = excluded.in_bed_local_time, updated_at = statement_timestamp(),
+    woke_up_at = NULL, woke_up_local_time = NULL, duration_minutes = NULL, wake_source = NULL,
+    status = CASE WHEN sl.status = 'metastrike' THEN sl.status ELSE excluded.status END;
+  INSERT INTO public.notification_logs (member_id, notification_type, local_date, dispatched_at)
+    VALUES (m.id, 'IN_BED_EARLY', e.cycle_date::date, e.in_bed_at)
+    ON CONFLICT (member_id, notification_type, local_date) DO UPDATE SET dispatched_at = excluded.dispatched_at;
+  UPDATE public.members SET last_notified_stage = 'IN_BED_EARLY',
+    last_notified_cycle_date = e.cycle_date, updated_at = statement_timestamp(),
+    last_woke_up_at = NULL, last_wake_cycle_date = NULL WHERE id = m.id;
+  RETURN jsonb_build_object('in_bed_at', e.in_bed_at, 'changed', true);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.save_own_bedtime(text,timestamptz,boolean,jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.save_own_bedtime(text,timestamptz,boolean,jsonb) TO service_role;
+
+-- Calendar edits may adjust an existing wake without closing a newer session.
+CREATE OR REPLACE FUNCTION public.correct_own_wake(
+  p_discord_id text, p_version timestamptz, p_sleep_version timestamptz, p_entry jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members;
+  e public.sleep_logs := jsonb_populate_record(NULL::public.sleep_logs, p_entry);
+  saved public.sleep_logs;
+BEGIN
+  SELECT * INTO m FROM public.members WHERE id = e.member_id FOR UPDATE;
+  IF NOT FOUND OR NOT m.is_active OR m.discord_id IS DISTINCT FROM p_discord_id THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'This profile is no longer available.';
+  END IF;
+  SELECT * INTO saved FROM public.sleep_logs
+    WHERE member_id = m.id AND cycle_date = e.cycle_date FOR UPDATE;
+  IF m.updated_at IS DISTINCT FROM p_version OR saved.updated_at IS DISTINCT FROM p_sleep_version
+    OR e.wake_source IS DISTINCT FROM 'manual' OR e.woke_up_at IS NULL
+    OR saved.in_bed_at IS DISTINCT FROM e.in_bed_at THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Sleep status changed. Refresh and try again.';
+  END IF;
+  INSERT INTO public.sleep_logs (member_id, cycle_date, timezone, target_bedtime, target_wake_time,
+    woke_up_at, woke_up_local_time, wake_source, duration_minutes, status)
+  VALUES (m.id, e.cycle_date, e.timezone, e.target_bedtime, e.target_wake_time,
+    e.woke_up_at, e.woke_up_local_time, e.wake_source, e.duration_minutes, e.status)
+  ON CONFLICT (member_id, cycle_date) DO UPDATE SET
+    woke_up_at = excluded.woke_up_at, woke_up_local_time = excluded.woke_up_local_time,
+    wake_source = excluded.wake_source, duration_minutes = excluded.duration_minutes,
+    updated_at = statement_timestamp()
+  RETURNING * INTO saved;
+  INSERT INTO public.notification_logs (member_id, notification_type, local_date)
+    VALUES (m.id, 'WOKE_UP', e.cycle_date::date)
+    ON CONFLICT (member_id, notification_type, local_date) DO NOTHING;
+  UPDATE public.members SET last_woke_up_at = e.woke_up_at, last_wake_cycle_date = e.cycle_date,
+    last_notified_stage = CASE WHEN last_notified_stage = 'IN_BED_EARLY'
+      AND last_notified_cycle_date = e.cycle_date THEN NULL ELSE last_notified_stage END,
+    updated_at = statement_timestamp()
+    WHERE id = m.id AND (last_wake_cycle_date IS NULL OR last_wake_cycle_date <= e.cycle_date);
+  SELECT * INTO m FROM public.members WHERE id = e.member_id;
+  RETURN jsonb_build_object('member', to_jsonb(m), 'sleep_log', to_jsonb(saved));
+END;
+$$;
+REVOKE ALL ON FUNCTION public.correct_own_wake(text,timestamptz,timestamptz,jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.correct_own_wake(text,timestamptz,timestamptz,jsonb) TO service_role;
+COMMIT;
+
+-- Keep historical corrections separate from the latest wake and reconcile legacy receipts.
+BEGIN;
+
+CREATE OR REPLACE FUNCTION public.complete_active_check_in(
+  p_discord_id text, p_expected_in_bed_at timestamptz, p_entry jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  entry public.sleep_logs := jsonb_populate_record(NULL::public.sleep_logs, p_entry);
+  member public.members;
+  saved public.sleep_logs;
+  checked_in_at timestamptz;
+BEGIN
+  SELECT * INTO member FROM public.members WHERE id = entry.member_id FOR UPDATE;
+  IF NOT FOUND OR NOT member.is_active OR member.discord_id IS DISTINCT FROM p_discord_id THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'This profile is no longer available.';
+  END IF;
+
+  SELECT * INTO saved FROM public.sleep_logs
+    WHERE member_id = member.id AND cycle_date = entry.cycle_date FOR UPDATE;
+  SELECT dispatched_at INTO checked_in_at FROM public.notification_logs
+    WHERE member_id = member.id AND local_date = entry.cycle_date::date AND notification_type = 'IN_BED_EARLY';
+  -- The sleep row is authoritative. A stale receipt must never replace its bedtime.
+  checked_in_at := COALESCE(saved.in_bed_at, checked_in_at);
+
+  IF (checked_in_at IS NULL AND NOT COALESCE(
+      member.last_notified_stage = 'IN_BED_EARLY' AND member.last_notified_cycle_date = entry.cycle_date, false))
+    OR (member.last_notified_stage = 'IN_BED_EARLY' AND member.last_notified_cycle_date IS DISTINCT FROM entry.cycle_date)
+    OR member.last_wake_cycle_date >= entry.cycle_date
+    OR checked_in_at IS DISTINCT FROM p_expected_in_bed_at
+    OR (entry.in_bed_at IS NOT NULL AND entry.in_bed_at IS DISTINCT FROM checked_in_at)
+    OR saved.woke_up_at IS NOT NULL
+    OR EXISTS (SELECT 1 FROM public.notification_logs
+      WHERE member_id = member.id AND local_date = entry.cycle_date::date AND notification_type = 'WOKE_UP')
+  THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'This check-in changed. Refresh and try again.';
+  END IF;
+
+  UPDATE public.notification_logs SET dispatched_at = checked_in_at
+    WHERE member_id = member.id AND local_date = entry.cycle_date::date
+      AND notification_type = 'IN_BED_EARLY' AND dispatched_at IS DISTINCT FROM checked_in_at;
+
+  INSERT INTO public.sleep_logs AS log (
+    member_id, cycle_date, timezone, target_bedtime, target_wake_time, in_bed_at, in_bed_local_time,
+    woke_up_at, woke_up_local_time, wake_source, duration_minutes, status
+  ) VALUES (
+    member.id, entry.cycle_date, entry.timezone, entry.target_bedtime, entry.target_wake_time,
+    checked_in_at, entry.in_bed_local_time, entry.woke_up_at, entry.woke_up_local_time,
+    entry.wake_source, entry.duration_minutes, entry.status
+  )
+  ON CONFLICT (member_id, cycle_date) DO UPDATE SET
+    in_bed_at = EXCLUDED.in_bed_at, in_bed_local_time = EXCLUDED.in_bed_local_time,
+    woke_up_at = EXCLUDED.woke_up_at, woke_up_local_time = EXCLUDED.woke_up_local_time,
+    wake_source = EXCLUDED.wake_source, duration_minutes = EXCLUDED.duration_minutes,
+    updated_at = statement_timestamp()
+  RETURNING * INTO saved;
+
+  UPDATE public.members SET last_woke_up_at = entry.woke_up_at, last_wake_cycle_date = entry.cycle_date,
+    last_notified_stage = CASE WHEN last_notified_stage = 'IN_BED_EARLY' THEN NULL ELSE last_notified_stage END,
+    updated_at = statement_timestamp()
+    WHERE id = member.id RETURNING * INTO member;
+
+  INSERT INTO public.notification_logs (member_id, notification_type, local_date)
+    VALUES (member.id, 'WOKE_UP', entry.cycle_date::date);
+
+  RETURN jsonb_build_object('member', to_jsonb(member), 'sleep_log', to_jsonb(saved));
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.complete_active_check_in(text,timestamptz,jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.complete_active_check_in(text,timestamptz,jsonb) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.save_own_bedtime(
+  p_discord_id text, p_version timestamptz, p_back_to_bed boolean, p_entry jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members;
+  e public.sleep_logs := jsonb_populate_record(NULL::public.sleep_logs, p_entry);
+  saved public.sleep_logs;
+  receipt timestamptz;
+  completed boolean;
+BEGIN
+  SELECT * INTO m FROM public.members WHERE id = e.member_id FOR UPDATE;
+  IF NOT FOUND OR NOT m.is_active OR m.discord_id IS DISTINCT FROM p_discord_id THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'This profile is no longer available.';
+  END IF;
+  SELECT * INTO saved FROM public.sleep_logs
+    WHERE member_id = m.id AND cycle_date = e.cycle_date FOR UPDATE;
+  SELECT dispatched_at INTO receipt FROM public.notification_logs
+    WHERE member_id = m.id AND local_date = e.cycle_date::date AND notification_type = 'IN_BED_EARLY';
+  completed := COALESCE(m.last_wake_cycle_date = e.cycle_date, false)
+    OR saved.woke_up_at IS NOT NULL OR saved.woke_up_local_time IS NOT NULL
+    OR saved.wake_source IS NOT NULL OR EXISTS (SELECT FROM public.notification_logs
+      WHERE member_id = m.id AND local_date = e.cycle_date::date AND notification_type = 'WOKE_UP');
+
+  -- A lost response can be retried even after the member version changed.
+  IF NOT completed AND COALESCE(saved.in_bed_at, receipt) IS NOT NULL THEN
+    IF saved.in_bed_at IS NOT NULL AND receipt IS DISTINCT FROM saved.in_bed_at THEN
+      UPDATE public.notification_logs SET dispatched_at = saved.in_bed_at
+        WHERE member_id = m.id AND local_date = e.cycle_date::date AND notification_type = 'IN_BED_EARLY';
+    END IF;
+    RETURN jsonb_build_object('in_bed_at', COALESCE(saved.in_bed_at, receipt), 'changed', false);
+  END IF;
+  IF m.updated_at IS DISTINCT FROM p_version OR (completed AND p_back_to_bed IS NOT TRUE)
+    OR (NOT completed AND saved.in_bed_local_time IS NOT NULL) THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Sleep status changed. Refresh and try again.';
+  END IF;
+  IF completed THEN
+    DELETE FROM public.notification_logs WHERE member_id = m.id AND local_date = e.cycle_date::date
+      AND notification_type = 'WOKE_UP';
+  END IF;
+  INSERT INTO public.sleep_logs AS sl (member_id, cycle_date, timezone, target_bedtime,
+    target_wake_time, in_bed_at, in_bed_local_time, status)
+  VALUES (m.id, e.cycle_date, e.timezone, e.target_bedtime, e.target_wake_time,
+    e.in_bed_at, e.in_bed_local_time, e.status)
+  ON CONFLICT (member_id, cycle_date) DO UPDATE SET
+    timezone = excluded.timezone, target_bedtime = excluded.target_bedtime,
+    target_wake_time = excluded.target_wake_time, in_bed_at = excluded.in_bed_at,
+    in_bed_local_time = excluded.in_bed_local_time, updated_at = statement_timestamp(),
+    woke_up_at = NULL, woke_up_local_time = NULL, duration_minutes = NULL, wake_source = NULL,
+    status = CASE WHEN sl.status = 'metastrike' THEN sl.status ELSE excluded.status END;
+  INSERT INTO public.notification_logs (member_id, notification_type, local_date, dispatched_at)
+    VALUES (m.id, 'IN_BED_EARLY', e.cycle_date::date, e.in_bed_at)
+    ON CONFLICT (member_id, notification_type, local_date) DO UPDATE SET dispatched_at = excluded.dispatched_at;
+  UPDATE public.members SET last_notified_stage = 'IN_BED_EARLY',
+    last_notified_cycle_date = e.cycle_date, updated_at = statement_timestamp(),
+    last_woke_up_at = NULL, last_wake_cycle_date = NULL WHERE id = m.id;
+  RETURN jsonb_build_object('in_bed_at', e.in_bed_at, 'changed', true);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.save_own_bedtime(text,timestamptz,boolean,jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.save_own_bedtime(text,timestamptz,boolean,jsonb) TO service_role;
+
+-- Calendar edits may adjust an existing wake without closing a newer session.
+CREATE OR REPLACE FUNCTION public.correct_own_wake(
+  p_discord_id text, p_version timestamptz, p_sleep_version timestamptz, p_entry jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  m public.members;
+  e public.sleep_logs := jsonb_populate_record(NULL::public.sleep_logs, p_entry);
+  saved public.sleep_logs;
+  receipt timestamptz;
+  newer_open boolean;
+  active_start timestamptz;
+BEGIN
+  SELECT * INTO m FROM public.members WHERE id = e.member_id FOR UPDATE;
+  IF NOT FOUND OR NOT m.is_active OR m.discord_id IS DISTINCT FROM p_discord_id THEN
+    RAISE SQLSTATE 'PT403' USING MESSAGE = 'This profile is no longer available.';
+  END IF;
+  SELECT * INTO saved FROM public.sleep_logs
+    WHERE member_id = m.id AND cycle_date = e.cycle_date FOR UPDATE;
+  SELECT dispatched_at INTO receipt FROM public.notification_logs
+    WHERE member_id = m.id AND local_date = e.cycle_date::date AND notification_type = 'IN_BED_EARLY';
+  IF m.updated_at IS DISTINCT FROM p_version OR saved.updated_at IS DISTINCT FROM p_sleep_version
+    OR e.wake_source IS DISTINCT FROM 'manual' OR e.woke_up_at IS NULL
+    OR COALESCE(saved.in_bed_at, receipt) IS DISTINCT FROM e.in_bed_at THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'Sleep status changed. Refresh and try again.';
+  END IF;
+  -- A dated manual submission for the current open check-in still needs the live wake guard.
+  newer_open := COALESCE(m.last_notified_stage = 'IN_BED_EARLY'
+    AND m.last_notified_cycle_date > e.cycle_date, false);
+  IF e.in_bed_at IS NOT NULL AND saved.woke_up_at IS NULL AND saved.woke_up_local_time IS NULL
+    AND NOT newer_open AND (m.last_wake_cycle_date IS NULL OR m.last_wake_cycle_date < e.cycle_date)
+    AND m.last_notified_stage = 'IN_BED_EARLY' AND m.last_notified_cycle_date = e.cycle_date
+    AND NOT EXISTS (SELECT FROM public.notification_logs WHERE member_id = m.id
+      AND local_date = e.cycle_date::date AND notification_type = 'WOKE_UP') THEN
+    RETURN public.complete_active_check_in(m.discord_id, e.in_bed_at, p_entry);
+  END IF;
+
+  INSERT INTO public.sleep_logs (member_id, cycle_date, timezone, target_bedtime, target_wake_time,
+    in_bed_at, in_bed_local_time, woke_up_at, woke_up_local_time, wake_source, duration_minutes, status)
+  VALUES (m.id, e.cycle_date, e.timezone, e.target_bedtime, e.target_wake_time,
+    e.in_bed_at, e.in_bed_local_time, e.woke_up_at, e.woke_up_local_time, e.wake_source, e.duration_minutes, e.status)
+  ON CONFLICT (member_id, cycle_date) DO UPDATE SET
+    in_bed_at = excluded.in_bed_at, in_bed_local_time = excluded.in_bed_local_time,
+    woke_up_at = excluded.woke_up_at, woke_up_local_time = excluded.woke_up_local_time,
+    wake_source = excluded.wake_source, duration_minutes = excluded.duration_minutes,
+    updated_at = statement_timestamp()
+  RETURNING * INTO saved;
+  INSERT INTO public.notification_logs (member_id, notification_type, local_date)
+    VALUES (m.id, 'WOKE_UP', e.cycle_date::date)
+    ON CONFLICT (member_id, notification_type, local_date) DO NOTHING;
+  UPDATE public.members SET last_woke_up_at = e.woke_up_at, last_wake_cycle_date = e.cycle_date,
+    last_notified_stage = CASE WHEN last_notified_stage = 'IN_BED_EARLY'
+      AND last_notified_cycle_date = e.cycle_date THEN NULL ELSE last_notified_stage END,
+    updated_at = statement_timestamp()
+    WHERE id = m.id AND NOT newer_open AND (last_wake_cycle_date IS NULL OR last_wake_cycle_date <= e.cycle_date);
+  SELECT * INTO m FROM public.members WHERE id = e.member_id;
+  IF newer_open THEN
+    SELECT COALESCE(
+      (SELECT in_bed_at FROM public.sleep_logs WHERE member_id = m.id AND cycle_date = m.last_notified_cycle_date),
+      (SELECT dispatched_at FROM public.notification_logs WHERE member_id = m.id
+        AND local_date = m.last_notified_cycle_date::date AND notification_type = 'IN_BED_EARLY')
+    ) INTO active_start;
+  END IF;
+  RETURN jsonb_build_object('member', to_jsonb(m), 'sleep_log', to_jsonb(saved),
+    'newer_open', newer_open, 'active_start', active_start);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.correct_own_wake(text,timestamptz,timestamptz,jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.correct_own_wake(text,timestamptz,timestamptz,jsonb) TO service_role;
+COMMIT;
+
+-- The scheduled dispatcher prunes both ticket types once per run.
+-- CREATE OR REPLACE retains the existing service-role-only execute grant.
+CREATE OR REPLACE FUNCTION public.issue_personal_push(p_member uuid, p_action text, p_cycle date,
+  p_version timestamptz, p_start timestamptz)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE ref uuid;
+BEGIN
+  INSERT INTO public.personal_push_actions(member_id, action, cycle_date, member_version, expected_in_bed_at)
+    VALUES (p_member, p_action, p_cycle, p_version, p_start) RETURNING id INTO ref;
+  RETURN ref;
+END;
+$$;

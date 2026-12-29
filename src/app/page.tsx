@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
+import { takeDashboardLaunch, type DashboardAction } from '@/lib/dashboardLaunch';
 import { useRouter } from 'next/navigation';
 import { createRosterRequests, shouldPollRoster } from '@/lib/rosterRefresh';
 import { RosterSkeleton, RosterStatus } from '@/components/RosterFeedback';
@@ -33,6 +34,7 @@ import {
   registerServiceWorker,
   syncPushSubscriptionHealth,
   isPushSupported,
+  getStoredMemberId,
   setStoredMemberId,
   STORAGE_KEY_MEMBER_ID,
   clearAuthSession,
@@ -88,6 +90,14 @@ export default function HomePage() {
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const rosterContentRef = useRef<HTMLDivElement>(null);
   const rosterFooterRef = useRef<HTMLDivElement>(null);
+  const launch = useRef<DashboardAction | null>(null);
+  useLayoutEffect(() => {
+    // Strict Mode may rerun setup before the session request completes.
+    launch.current ??= takeDashboardLaunch(window.location.href, cleaned =>
+      window.history.replaceState(window.history.state, '', cleaned)
+    );
+  }, []);
+
   const signedInId = useRef<string | null>(null);
   const showRoster = Boolean(currentUser && isSessionChecked);
 
@@ -160,6 +170,7 @@ export default function HomePage() {
   };
 
   const clearPrivateView = useCallback(() => {
+    launch.current = null;
     signedInId.current = null;
     setIsTourOpen(false);
     setTourStepIndex(0);
@@ -185,11 +196,23 @@ export default function HomePage() {
 
   const acceptSession = useCallback((member: Member) => {
     if (signedInId.current !== member.id) {
+      // A stored id can veto a pending action, never authorize one.
+      const previous = signedInId.current ?? (launch.current ? getStoredMemberId() : null);
+      const initialLaunch = !previous || previous === member.id ? launch.current : null;
       clearPrivateView();
+      launch.current = initialLaunch;
       signedInId.current = member.id;
     }
     setStoredMemberId(member.id);
-    setCurrentUser(member);
+    // Preserve an open check-in until the roster confirms a cancellation on resume.
+    setCurrentUser(previous => previous?.id === member.id && previous.is_in_bed &&
+      !member.is_in_bed && !member.is_woke_up ? {
+        ...member,
+        is_in_bed: true,
+        in_bed_at: previous.in_bed_at,
+        last_notified_stage: previous.last_notified_stage,
+        last_notified_cycle_date: previous.last_notified_cycle_date,
+      } : member);
     setSessionCheckFailed(false);
     setIsSessionChecked(true);
   }, [clearPrivateView]);
@@ -375,7 +398,10 @@ export default function HomePage() {
         }
       })
       .catch(() => {
-        if (isMounted && signedInId.current === viewer) setSessionCheckFailed(true);
+        if (isMounted && signedInId.current === viewer) {
+          launch.current = null;
+          setSessionCheckFailed(true);
+        }
       })
       .finally(() => window.clearTimeout(timeout));
     return () => {
@@ -393,7 +419,9 @@ export default function HomePage() {
     };
     const handleOffline = () => setIsOffline(true);
     const handleAccountChange = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY_MEMBER_ID || event.newValue === signedInId.current) return;
+      if (event.key !== STORAGE_KEY_MEMBER_ID) return;
+      launch.current = null;
+      if (event.newValue === signedInId.current) return;
       clearPrivateView();
       retrySessionCheck(attempt => attempt + 1);
     };
@@ -416,66 +444,44 @@ export default function HomePage() {
 
   // "I'm in Bed" Check-In Safe Button handler
   const handleCheckIn = useCallback(async (memberId: string): Promise<boolean> => {
-    const priorInBed = currentUser?.id === memberId ? Boolean(currentUser.is_in_bed) : false;
-    const priorWokeUp = currentUser?.id === memberId ? Boolean(currentUser.is_woke_up) : true;
-    const priorShield = isSleepShieldActive;
-
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    setIsCheckingIn(true);
+    console.info('[check-in] tapped');
     try {
-      setIsCheckingIn(true);
-      // Instant optimistic UI update
-      setCurrentUser((prev) => (prev && prev.id === memberId ? { ...prev, is_in_bed: true, is_woke_up: false } : prev));
-      setIsSleepShieldActive(true);
-
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-
       const res = await fetch('/api/members/in-bed', {
         method: 'POST',
-        headers,
-        body: JSON.stringify({ memberId, action: 'check_in' }),
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        keepalive: true,
+        body: JSON.stringify({ memberId, action: 'check_in', backToBed: currentUser?.is_woke_up === true }),
       });
-      if (res.ok) {
-        const data = await res.json().catch(() => ({}));
-        setCurrentUser((prev) => (prev && prev.id === memberId ? { ...prev, is_in_bed: true, is_woke_up: false } : prev));
-        setIsSleepShieldActive(true);
-        setToastMessage({
-          text: data.message || 'Checked into bed! Sleep Shield activated.',
-          type: 'success',
-        });
-        await fetchRoster();
-        return true;
-      } else if (res.status === 401) {
-        // Restore prior sleep state directly
-        setCurrentUser((prev) => (prev && prev.id === memberId ? { ...prev, is_in_bed: priorInBed, is_woke_up: priorWokeUp } : prev));
-        setIsSleepShieldActive(priorShield);
-        router.push('/join');
-        return false;
-      } else {
-        const data = await res.json().catch(() => ({}));
-        // Restore prior sleep state directly
-        setCurrentUser((prev) => (prev && prev.id === memberId ? { ...prev, is_in_bed: priorInBed, is_woke_up: priorWokeUp } : prev));
-        setIsSleepShieldActive(priorShield);
-        setToastMessage({
-          text: data.error || 'Failed to check in.',
-          type: 'error',
-        });
-        await fetchRoster();
+      const data = await res.json();
+      if (signedInId.current !== memberId) return false;
+      if (res.status === 401) router.push('/join');
+      if (!res.ok || data.success !== true || !data.in_bed_at) {
+        setToastMessage({ text: data.error || 'Check-in unconfirmed. Refresh and try again.', type: 'error' });
         return false;
       }
-    } catch (err) {
-      console.error('Failed to check in:', err);
-      // Restore prior sleep state directly
-      setCurrentUser((prev) => (prev && prev.id === memberId ? { ...prev, is_in_bed: priorInBed, is_woke_up: priorWokeUp } : prev));
-      setIsSleepShieldActive(priorShield);
-      setToastMessage({
-        text: 'Network error checking in.',
-        type: 'error',
-      });
-      await fetchRoster();
+      console.info('[check-in] acknowledged');
+      setCurrentUser(prev => prev?.id === memberId ? {
+        ...prev, is_in_bed: true, is_woke_up: false, in_bed_at: data.in_bed_at,
+        last_wake_cycle_date: null, last_woke_up_at: null,
+      } : prev);
+      setIsSleepShieldActive(true);
+      setToastMessage({ text: data.message || 'Checked into bed!', type: 'success' });
+      return true;
+    } catch {
+      if (signedInId.current === memberId) {
+        setToastMessage({ text: 'Check-in unconfirmed. Check your status before retrying.', type: 'error' });
+      }
       return false;
     } finally {
+      window.clearTimeout(timeout);
       setIsCheckingIn(false);
+      if (signedInId.current === memberId) void fetchRoster();
     }
-  }, [fetchRoster, router, currentUser, isSleepShieldActive]);
+  }, [fetchRoster, router, currentUser]);
 
   // Wake Up handler (Instant Button or Manual Time Entry)
   const handleWakeUp = useCallback(
@@ -490,7 +496,7 @@ export default function HomePage() {
           body: JSON.stringify({ memberId, mode, wokeUpTime, cycleDate, expectedInBedAt }),
         });
         const data = await res.json().catch(() => ({}));
-        if (res.ok) {
+        if (res.ok && data.success === true && data.isDurable === true) {
           const updatedWakeCycleDate = data.member?.last_wake_cycle_date || data.sleep_log?.cycle_date;
           setCurrentUser((prev) =>
             prev && prev.id === memberId
@@ -527,6 +533,7 @@ export default function HomePage() {
           return false;
         }
       } catch (err) {
+        void fetchRoster();
         console.error('Failed to log wake-up:', err);
         setToastMessage({
           text: err instanceof Error ? err.message : 'Network error logging wake-up.',
@@ -619,41 +626,70 @@ export default function HomePage() {
     setIsSleepShieldActive(Boolean(currentUser && hasRosterSleepShield(currentUser)));
   }, [currentUser, tick]);
 
-  // Deep-Link Action Handler: /?action=in-bed
-  const processDeepLinkAction = useCallback(
-    async (member: Member | null) => {
-      if (typeof window === 'undefined') return;
-      try {
-        const url = new URL(window.location.href);
-        const action = url.searchParams.get('action');
-
-        if (action === 'in-bed') {
-          // Clean query parameter from URL immediately to prevent repeated triggers
-          url.searchParams.delete('action');
-          const cleanedUrl = url.pathname + (url.search ? url.search : '') + url.hash;
-          window.history.replaceState({}, '', cleanedUrl);
-
-          if (member) {
-            await handleCheckIn(member.id);
-          }
-        } else if (action === 'schedule') {
-          url.searchParams.delete('action');
-          const cleanedUrl = url.pathname + (url.search ? url.search : '') + url.hash;
-          window.history.replaceState({}, '', cleanedUrl);
-          setActiveModal('schedule');
-        }
-      } catch (err) {
-        console.warn('Failed to parse or process deep link action:', err);
+  useEffect(() => {
+    if (!isSessionChecked || !currentUser || currentUser.id !== signedInId.current) return;
+    const action = launch.current;
+    launch.current = null;
+    if (action === 'schedule') {
+      setActiveModal('schedule');
+    } else if (action === 'in-bed' || action === 'wake-up') {
+      // /api/auth/me resolved this launch. Keep that exact check-in across confirmation.
+      const { id, discord_username, in_bed_at, updated_at } = currentUser;
+      const wake = action === 'wake-up';
+      if (!wake && (currentUser.is_in_bed || currentUser.is_woke_up)) {
+        setToastMessage({ text: 'Sleep already recorded. Review your status before making changes.', type: 'info' });
+        return;
       }
-    },
-    [handleCheckIn]
-  );
+      if (!updated_at || (wake && (!currentUser.is_in_bed || !in_bed_at || currentUser.is_woke_up))) {
+        setToastMessage({ text: 'No clear check-in to update. Review your sleep controls below.', type: 'info' });
+        return;
+      }
+      const prompt = wake ? 'Log wake-up' : 'Check in for bed';
+      if (!window.confirm(`${prompt} now as ${discord_username}?`)) return;
+
+      void (async () => {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 10000);
+        try {
+          const response = await fetch('/api/members/quick-sleep', {
+            method: 'POST', signal: controller.signal,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action, expectedMemberId: id, expectedUpdatedAt: updated_at,
+              ...(wake && { mode: 'button', expectedInBedAt: in_bed_at }),
+            }),
+          });
+          const result = await response.json();
+          if (signedInId.current !== id) return;
+          if (response.status === 401 || response.status === 403) {
+            clearPrivateView();
+            retrySessionCheck(attempt => attempt + 1);
+          } else if (response.status === 409) {
+            setToastMessage({ text: result.error || 'Check-in changed. Review your status.', type: 'info' });
+          } else if (response.ok && result.success && typeof result.changed === 'boolean') {
+            setToastMessage(result.changed
+              ? { text: wake ? 'Good morning! Wake-up recorded.' : 'Sweet dreams! Sleep Shield is active.', type: 'success' }
+              : { text: 'Already checked in. Your original time was kept.', type: 'info' });
+          } else {
+            throw new Error('Unconfirmed sleep action');
+          }
+        } catch {
+          if (signedInId.current === id) {
+            setToastMessage({ text: 'Could not confirm the change. Check your latest sleep status.', type: 'info' });
+          }
+        } finally {
+          window.clearTimeout(timeout);
+          if (signedInId.current === id) void fetchRoster();
+        }
+      })();
+    }
+  }, [isSessionChecked, currentUser, fetchRoster, clearPrivateView]);
 
   // Throttled foreground resume handler (focus / visibilitychange)
   const handleForegroundResume = useCallback(async () => {
     const now = Date.now();
     // Throttle refetches to at most once every 5 seconds to prevent duplicate bursts
-    if (now - lastForegroundSyncRef.current < 5000) {
+    if (!isCheckingIn && now - lastForegroundSyncRef.current < 5000) {
       return;
     }
     lastForegroundSyncRef.current = now;
@@ -678,7 +714,7 @@ export default function HomePage() {
     } catch (err) {
       console.warn('Foreground sync failed:', err);
     }
-  }, [acceptSession, loseSession, refreshVerifiedRoster]);
+  }, [acceptSession, loseSession, refreshVerifiedRoster, isCheckingIn]);
 
   // Wait for the Discord session before enrolling or repairing this device.
   useEffect(() => {
@@ -692,28 +728,14 @@ export default function HomePage() {
     return () => { active = false; };
   }, [signedInMemberId]);
 
-  // Process deep-link actions when user session is available
-  useEffect(() => {
-    if (currentUser) {
-      processDeepLinkAction(currentUser);
-    }
-  }, [currentUser, processDeepLinkAction]);
-
-  // Listen for Service Worker messages (e.g. notification clicks carrying in-bed action)
+  // Legacy workers also navigate. Ignore their redundant check-in messages.
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
 
     const handleSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'SLEEP_STATUS_CHANGED' && signedInId.current) void fetchRoster();
       if (event.data?.type === 'PUSH_DEVICE_CHANGED') {
         setIsPushEnabled(Boolean(event.data.active));
-      }
-      if (
-        event.data?.action === 'in-bed' ||
-        (event.data?.url && typeof event.data.url === 'string' && event.data.url.includes('action=in-bed'))
-      ) {
-        if (currentUser) {
-          handleCheckIn(currentUser.id);
-        }
       }
     };
 
@@ -721,7 +743,7 @@ export default function HomePage() {
     return () => {
       navigator.serviceWorker.removeEventListener('message', handleSwMessage);
     };
-  }, [currentUser, handleCheckIn]);
+  }, [fetchRoster]);
 
   // Clock ticks and throttled foreground resume listeners
   useEffect(() => {

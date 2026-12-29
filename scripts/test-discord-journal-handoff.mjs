@@ -320,11 +320,7 @@ for (const { isStandalone, isActive, visibilityState, expected } of [
   }
 }
 assert.match(pageSource, /if \(event\.data\?\.type === 'PUSH_DEVICE_CHANGED'\)/, 'G3: PUSH_DEVICE_CHANGED is still handled');
-assert.match(
-  pageSource,
-  /event\.data\?\.action === 'in-bed' \|\|[\s\S]{0,120}event\.data\.url\.includes\('action=in-bed'\)/,
-  'G4: NOTIFICATION_ACTION in-bed still enqueues a check-in'
-);
+assert.doesNotMatch(pageSource, /event\.data\?\.action === 'in-bed'|event\.data\.url\.includes\('action=in-bed'\)/);
 assert.match(pageSource, /navigator\.serviceWorker\.removeEventListener\('message', handleSwMessage\)/, 'G5: the listener is cleaned up');
 console.log('✅ G: warm and cold notification links have the same activation-aware recovery.');
 
@@ -386,10 +382,11 @@ for (const [kind, pattern] of Object.entries(cronKinds)) {
   assert.match(cronSource, pattern, `J6: cron dispatcher attaches ${kind} actions`);
 }
 assert.equal((cronSource.match(/actions: pushActionsFor\(/g) || []).length, 4, 'J6: exactly four dispatches carry actions');
-assert.match(cronSource, /payload: \{ title: string; body: string; url\?: string; actions\?: PushAction\[\] \}/, 'J6: the deliverPush payload accepts actions');
+assert.match(cronSource, /payload: PushPayload/, 'J6: cron uses the shared push payload');
+assert.match(read('src/lib/pushServer.ts'), /actions\?: PushAction\[\]/, 'J6: the shared payload accepts actions');
 
 const swSource = read('public/sw.js');
-assert.match(swSource, /actions: Array\.isArray\(data\.actions\) \? data\.actions : \[\],/, 'J7: the SW renders payload actions verbatim');
+assert.match(swSource, /Array\.isArray\(data\.actions\)/, 'J7: the SW uses payload actions only');
 assert.match(swSource, /url: data\.url \|\| '',/, "J7: the SW stores '' rather than '/'");
 assert.ok(!swSource.includes('Nag in Discord'), 'J7: the SW hardcodes no default action label');
 

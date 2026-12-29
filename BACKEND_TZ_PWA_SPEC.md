@@ -577,3 +577,15 @@ Apply `20261211_privilege_privacy_and_admission.sql` after the Phase 2 session m
 Admission exceptions and blocks use the Discord ID as their key. An auditable Owner command can approve or revoke an exception, block an ID, or lift a block. A block deactivates the linked profile and revokes its sessions. Lifting a block leaves account status to the separate activation command. Promotion verifies the reviewed Discord ID and access version inside the write transaction.
 
 Personalized reads send `Cache-Control: private, no-store`. The service worker keeps the offline shell. The app deletes older browser roster snapshots and clears the current view on logout, access loss, or an account switch. Nag assists require an active linked session. They use the target's sleep-cycle date, keep historical counters and deduplicate by verified sender, recipient and cycle.
+
+## Phase 4 community actions
+
+For upgrades, apply migrations in order through [Snooze removal](supabase/migrations/20261231_remove_push_snooze.sql) followed by [transactional sleep saves](supabase/migrations/20270101_save_own_bedtime.sql), [sleep reconciliation](supabase/migrations/20270102_reconcile_sleep.sql) and [scheduled ticket cleanup](supabase/migrations/20270103_prune_push_actions.sql) before deploying the member API. Disable the old `SNOOZE_PUSH_ACTIONS` flag before upgrading any older senders. The cleanup removes pending snoozes and restores the peer-only constraint on community reminders. Fresh installs use `supabase/schema.sql`.
+
+An existing sleep row takes precedence over a conflicting check-in receipt. A duplicate check-in or live wake reconciles the receipt under the member lock. Calendar corrections validate the sleep row and member versions and preserve newer sessions. A failed roster evidence lookup returns 503 so the client can keep the last verified view and offer Retry.
+
+New senders include interactive buttons in `actionsV2`. Older workers only see `actions`, which contains the journal shortcut when valid. During rollout, test older and updated workers with and without journals before enabling each flag. A full dispatcher run prunes expired tickets when either feature is enabled.
+
+With `PERSONAL_PUSH_ACTIONS=true`, eligible personal bedtime and wind-down alerts offer **I'm in Bed**. Eligible wake nags offer **I'm Awake**. A valid journal adds **Open My Journal**. Otherwise the secondary slot stays empty.
+
+Verify personal actions first, then enable `COMMUNITY_PUSH_ACTIONS=true`. Only **Nagged!** submits an assist. **Nag in Discord** opens the validated journal. A peer reference expires 30 minutes after the sleeper's scheduled bedtime.

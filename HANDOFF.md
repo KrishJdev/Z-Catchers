@@ -1,5 +1,96 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2026-12-28T21:43:05.564692+00:00
+> **Active working branch:** `codex/release-sleep-followup` at `80cc689` before this handoff, from `dev` at `4badf53`.
+> **Verification:** Clean checkout passed npx tsc --noEmit, npm run build, npm run test:unit (70/70) and git diff --check. The first unit run caught an incorrect expectation for targeted dispatch cleanup. The corrected test distinguishes targeted and full runs. Edge simulated failures, duplicate submit and foreground roster retry. PGlite verified upgrade twice from populated dev and preserved service-role grants. Simulated main, dev and updated workers with and without journals.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| #173 release review follow-up | DONE | Review the PR into dev. Older edits preserve open and completed newer nights. A saved sleep row takes precedence over conflicting bedtime receipts. Corrections recover missing bedtimes under lock. Failed roster reads preserve the last verified screen. Member Details keeps errors visible and prevents duplicate wake submissions. |
+| Notification compatibility | DONE | Legacy workers receive journal controls alone. Updated workers read actionsV2. Full dispatch prunes tickets once per run when either action flag is enabled. |
+| Release to main | TODO | Apply staging migrations through 20270103 in order before API rollout. Verify installed Android, desktop Chromium and iPhone Home Screen behavior per BACKEND_TZ_PWA_SPEC.md Phase 4. No hosted migrations, production flag changes or main push. |
+
+Updated src/app/api/auth/me/route.ts, src/app/api/members/wake-up/route.ts, src/app/page.tsx, src/components/MemberCard.tsx, src/lib/{cronDispatcher,pushServer,rosterSleep}.ts, public/sw.js, supabase/schema.sql, BACKEND_TZ_PWA_SPEC.md and HANDOFF.md. Added src/lib/cardSleepAction.ts and supabase/migrations/{20270102_reconcile_sleep,20270103_prune_push_actions}.sql. Added scripts/smoke-member-sleep.mjs and updated scripts/test-{discord-journal-handoff,dispatch-recovery,dispatcher-ci,interactive-push-actions,overnight-checkin,roster-refresh}.mjs.
+
+## Earlier work
+
+> **Last Updated:** 2026-12-28T20:43:07.761360+00:00
+> **Active working branch:** `codex/overnight-173` at `93d4f59` before the smoke test follow-up, based on `dev` at `f8f554c`.
+> **Verification:** npx tsc --noEmit, npm run build, git diff --check and npm run test:unit (70/70) passed. A clean local build excluded the development adapter. Edge with simulated API responses verified a pending save, retry after disconnection, foreground reconciliation and a month-boundary reload without duplicate submissions.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Snooze removal | DONE | PR #174 merged into dev. CI and dispatcher integration passed. Migration 20261231 supersedes the earlier Snooze rollout below. |
+| #173 overnight check-in | DONE | Review the fix against dev. PGlite verified the upgrade, new install, failed writes, receipt recovery, undo, back to bed and cold reload of one 22:24 to 04:32 night (368 minutes). The reported incident's cause remains unknown. |
+| Release | TODO | Apply migrations through 20270101_save_own_bedtime.sql in staging before switching the API. Verify POST /api/members/in-bed and /api/members/wake-up, GET /api/members/sleep-history and installed-device resume per PROJECT_SPEC.md §5.2. No main push or hosted database changes. |
+
+Changed src/app/api/members/{in-bed,wake-up,sleep-history}/route.ts, src/app/api/auth/me/route.ts, src/lib/{db,rosterSleep}.ts, src/app/page.tsx and src/components/{MemberCard,PinnedSelfActionBar,SleepCalendarModal}.tsx. Bedtime and wake saves use transactions. A retry preserves the open timestamp. History distinguishes failed reads from empty results. Added supabase/migrations/20270101_save_own_bedtime.sql and scripts/test-overnight-checkin.mjs. Updated supabase/schema.sql, scripts/run-tests.mjs, scripts/test-pinned-self-action-bar.mjs and HANDOFF.md.
+
+PR #175 passed CI. The initial dispatcher integration database lacked the bedtime function. Updated scripts/test-dispatcher-ci.mjs to install the migration before the first API call and check duplicate timestamps. Clarified the deployment order in BACKEND_TZ_PWA_SPEC.md. Verify the new dispatcher run before merging.
+
+## Earlier work
+
+> **Last Updated:** 2026-12-27T17:21:27.863809Z
+> **Active working branch:** `codex/pwa-phase-4` from origin/dev `1355078`. Latest commit before this handoff is `c838dd4`. Community actions landed in `3571236` and snooze in `e4d9f21`.
+> **Verification:** npx tsc --noEmit, npm run build, git diff --check and npm run test:unit (69/69) passed. The first run caught a four-payload assertion. Updated it to verify the fifth payload's journal and prevent chained snoozes. The journal preference was finalized during the rerun. Both affected push suites, type checking and the build also passed separately after that change. PGlite uses a single connection. The new two-session dispatcher CI check passed syntax validation only. No hosted changes or installed-device tests.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| #68 / ZC-34 Phase 4 implementation | DONE | Review with dev. Nagged! records a session-bound assist after fresh cycle and sleep checks. Discord only opens the validated journal. Snooze schedules one device-specific follow-up per cycle. A claimed delivery is never retried. |
+| Phase 4 rollout | TODO | Run dispatcher CI and follow [the rollout instructions](BACKEND_TZ_PWA_SPEC.md#phase-4-community-actions-and-snooze). Apply migrations 20261229 and 20261230 after personal actions. Flags default off. SNOOZE_PUSH_ACTIONS=true only fills an empty secondary slot. Open My Journal always takes priority as requested. |
+| Device verification | TODO | Check installed Android and desktop Chromium and iPhone Home Screen. Verify old workers, account switches, duplicate taps, missing buttons, check-in cancellation and expiry. Check the saved assist count and unchanged strike timing. |
+
+Changed files include `.env.example`, `BACKEND_TZ_PWA_SPEC.md`, `public/sw.js`, `scripts/test-discord-journal-handoff.mjs`, `scripts/test-dispatch-recovery.mjs`, `scripts/test-dispatcher-ci.mjs`, `scripts/test-interactive-push-actions.mjs`, `src/app/api/members/nag-notif/route.ts`, `src/app/api/push/action/route.ts`, `src/lib/cronDispatcher.ts`, `src/lib/pushActions.ts`, `src/lib/pushServer.ts`, `supabase/migrations/20261229_community_push.sql`, `supabase/migrations/20261230_push_snooze.sql`, `supabase/schema.sql`, `HANDOFF.md`.
+
+## Previous handoff for Phase 3
+
+> **Last Updated:** 2026-12-27T12:31:11.8490720Z
+> **Active working branch:** `codex/pwa-phase-3` at `105ba93` before this handoff. Merged origin/dev at ff2a3b8 without conflicts. Implementation d9a121f builds on Phase 2 cd5c664 (PR #170).
+> **Verification:** npx tsc --noEmit, npm run build, git diff --check and npm run test:unit (69/69) passed. The sync preserved the tested tree. Reran test-interactive-push-actions.mjs and test-notification-click-routing.mjs successfully. Only HANDOFF.md changed to record the merge and PR. PGlite runs overlapping API calls on one database connection. Worker tests simulate open and closed apps. No hosted migration, deployment or installed-device checks.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| #69 / ZC-35 Phase 2 | MERGED | [PR #170](https://github.com/KrishJdev/Z-Catchers/pull/170) merged into dev at `ff2a3b8`. CI, Dispatcher integration and Vercel passed. CodeRabbit was rate-limited and submitted no review. Verified the merge on origin/dev. Only HANDOFF.md changed locally for this task. |
+| #68 / ZC-34 Phase 3 personal actions | IN REVIEW | [PR #171](https://github.com/KrishJdev/Z-Catchers/pull/171) targets dev. Review CI and feedback. Keep #68 open for Phase 4. |
+| Installed app verification and rollout | TODO | Apply Phase 2 quick_sleep then supabase/migrations/20261228_personal_push_actions.sql. Deploy with PERSONAL_PUSH_ACTIONS=false so the worker updates first. Enable in staging and test Android and desktop Chromium and iPhone Home Screen with open and closed apps, account switches, repeated taps, lost responses and unsupported buttons. Confirm saved times, silent feedback and no unexpected windows. Disable issuance and execution with the same flag if results diverge. |
+| Phase 4 community actions and snooze | TODO | Follow ../PWA_ACTIONS_PLAN.md. Keep nag-assist separate from journal navigation. Confirm the snooze button trade-off first. |
+
+- Updated .env.example, src/lib/pushActions.ts, src/lib/pushServer.ts, src/lib/cronDispatcher.ts and src/app/api/members/nag-notif/route.ts. Personal alerts use per-device opaque references valid for 30 minutes. Only manual wake nags with check-in evidence offer wake-up.
+- Added src/app/api/push/action/route.ts and supabase/migrations/20261228_personal_push_actions.sql, mirrored in supabase/schema.sql. Session and cycle checks, guarded quick_sleep and receipt storage run together. Updated public/sw.js and src/app/page.tsx for one POST, neutral review on uncertainty and read-only roster refresh.
+- Added scripts/test-interactive-push-actions.mjs. Updated scripts/run-tests.mjs, scripts/test-discord-deep-links.mjs, scripts/test-discord-journal-handoff.mjs, scripts/test-dispatch-recovery.mjs, scripts/test-notification-click-routing.mjs and scripts/test-phase1-pwa-push.mjs. Updated HANDOFF.md.
+
+## Previous handoff for Phase 2
+
+> **Last Updated:** 2026-12-27T10:07:04.817Z
+> **Active working branch:** `codex/pwa-phase-2` at `dfc202d` before this handoff. Phase 1 merged into dev at `c57ca4d`.
+> **Verification:** npx tsc --noEmit and npm run build passed. npm run test:unit passed 68/68. The new suite also passed after renaming to test-app-icon-shortcuts.mjs. Local Edge passed 11 intercepted launch scenarios. PGlite tested overlapping requests from two sessions on one database connection, rollback, stale taps, revocation, midnight, weekend DST, streaks and Shield. No live migration or device testing.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| #69 / ZC-35 · PWA Phase 2 | IN REVIEW | Opened [PR #170](https://github.com/KrishJdev/Z-Catchers/pull/170) into dev. Review CI and CodeRabbit feedback. Only HANDOFF.md changed for PR creation. Apply the database migration before rolling out the shortcut client. |
+| Installed shortcuts | TODO | Check Android and desktop Chromium installations and iPhone Home Screen. Verify visible shortcuts, dashboard fallback, and competing taps on separate devices against an isolated database. |
+
+Added I’m Awake between In Bed and My Schedule in public/manifest.json. Updated src/lib/dashboardLaunch.ts and src/app/page.tsx for confirmation, guarded requests and roster refresh. New src/lib/quickSleep.ts and src/app/api/members/quick-sleep/route.ts restrict shortcuts to the signed-in profile. New supabase/migrations/20261227_quick_sleep.sql and updated supabase/schema.sql lock the member, recheck the session, preserve open and completed nights and reuse complete_active_check_in. Manual controls remain separate.
+
+Added scripts/test-app-icon-shortcuts.mjs. Updated scripts/run-tests.mjs, scripts/test-notification-click-routing.mjs, scripts/smoke-dashboard-launch.mjs and HANDOFF.md. No deletions.
+
+### Previous handoff
+
+> **Last Updated:** 2026-12-27T09:41:40+00:00
+> **Active working branch:** `codex/pwa-phase-1` at `1668abe` before this handoff, based on dev `1c67c8d`.
+> **Verification:** npx tsc --noEmit and npm run build passed. npm run test:unit passed all 67 suites. Local Edge passed seven scenarios with intercepted APIs and synthetic members. No live records changed.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| #38 / ZC-24 · PWA Phase 1 | DONE locally | Review into dev. Check installed Android and desktop Chromium and iPhone Home Screen with real push delivery. Record which buttons appear and test body taps with and without buttons. |
+| #69 / ZC-35 · PWA Phase 2 | TODO | Add an atomic session-bound check-in guard for the active cycle before broad rollout. Test competing taps and completed nights. Use expectedInBedAt for wake-up. |
+
+The deferred-navigation test reproduced two attempts before the fix. public/sw.js now delivers check-ins by navigation alone. Body taps on sleep prompts open the dashboard. Explicit journal actions retain the acknowledgement timeout. src/app/page.tsx and new src/lib/dashboardLaunch.ts consume a single action before session lookup, require confirmation with the account name, and discard pending actions on sign-out, failed verification or account changes. src/components/DiscordJournalHandoff.tsx rejects duplicate action fields. src/lib/cronDispatcher.ts updates community copy and requires explicit actions. Reconciled PR #141's recipient assertions with the current dispatcher in scripts/test-dispatch-recovery.mjs.
+
+Registered new scripts/test-notification-click-routing.mjs in scripts/run-tests.mjs. Updated scripts/test-discord-deep-links.mjs and scripts/test-discord-journal-handoff.mjs. New scripts/smoke-dashboard-launch.mjs uses optional playwright-core with the local dev server to cover late authentication, legacy messages, refresh, cancellation, account change, sign-out, open and completed nights, and My Schedule. Updated HANDOFF.md. No schema changes or deletions. Keep LF line endings for migration comparison tests on Windows.
+
+### Previous handoff
+
 > **Last Updated:** 2026-12-26T10:19:35+00:00
 > **Active working branch:** `codex/roster-polish` at `510bf31` before this handoff, based on dev ba70fc6.
 > **Verification:** npx tsc --noEmit, npm run build and npm run test:unit passed (66/66). Local Edge with eight synthetic members across four zones passed 320, 390 and 1366 px checks for loading, failure, retry, retained data/time, mascot, width, hidden polling and idle storage reads. Cross-tab cooldown and expiry passed at 390 px.

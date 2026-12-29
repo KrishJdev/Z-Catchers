@@ -69,7 +69,7 @@ async function run() {
     assert(swContent.includes('btn-reconnect'), 'Offline HTML provides Reconnect retry action');
     assert(swContent.includes("url.pathname.startsWith('/api/')"), 'Strictly bypasses /api/* routes from caching');
     assert(swContent.includes('notificationclick'), 'Contains notificationclick handler');
-    assert(swContent.includes('action=in-bed'), 'Supports deep-link action in-bed');
+    assert(swContent.includes("event.action === 'in_bed'") && !swContent.includes('action=in-bed'), 'Notification clicks cannot launch a write URL');
     assert(swContent.includes('pushsubscriptionchange'), 'Contains pushsubscriptionchange listener');
     assert(swContent.includes('/api/push/subscribe'), 'POSTs updated token to /api/push/subscribe on rotation');
 

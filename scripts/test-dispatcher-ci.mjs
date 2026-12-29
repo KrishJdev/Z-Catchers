@@ -289,6 +289,9 @@ assert.equal(cutoverQueue(), queuedBeforeCutover);
 assert.equal(sql("SELECT id, discord_id, is_active FROM public.members WHERE role = 'owner'"),
   `${cutoverOwnerId}|${discordAccounts.owner}|t`);
 const novemberPreview = await verifyNovemberPreview(sql, novemberMembers);
+// The HTTP check-in smoke runs before the later push migration exercises.
+sql(readFileSync('supabase/migrations/20270101_save_own_bedtime.sql', 'utf8'));
+sql(readFileSync('supabase/migrations/20270102_reconcile_sleep.sql', 'utf8'));
 sql(`
   CREATE EXTENSION IF NOT EXISTS pg_cron;
   CREATE EXTENSION IF NOT EXISTS pg_net;
@@ -667,6 +670,8 @@ try {
   const inBed = action => post('/api/members/in-bed', regularCookie, { memberId: regularId, action });
   const checkIn = await inBed('check_in');
   assert.equal(checkIn.is_in_bed, true);
+  assert.ok(checkIn.in_bed_at);
+  assert.equal((await inBed('check_in')).in_bed_at, checkIn.in_bed_at);
   const sleepRows = async () => {
     const { data } = await db.from('sleep_logs').select('in_bed_at,woke_up_at,wake_source')
       .eq('member_id', regularId).eq('cycle_date', checkIn.local_date).throwOnError();
@@ -1560,6 +1565,10 @@ try {
   await post('/api/mod', recoveredCookie, revokeAfterRecovery, 200, origin);
   console.log('Verified the operator recovery preserves the sole Owner profile, invalidates the old session and accepts the recovered identity.');
 
+  for (const migration of ['20261227_quick_sleep', '20261228_personal_push_actions',
+    '20261229_community_push', '20261230_push_snooze', '20261231_remove_push_snooze', '20270103_prune_push_actions']) {
+    sql(readFileSync(`supabase/migrations/${migration}.sql`, 'utf8'));
+  }
 } finally {
   app?.kill();
   await new Promise(resolve => relay.close(resolve));

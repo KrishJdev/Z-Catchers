@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import { fetchAllNotificationLogs, fetchAllRows, getInMemorySleepLogs, hydrateMemberWeekendHours, type Member } from '@/lib/db';
+import { isSupabaseConfigured, isTestMemberFixture, fetchAllNotificationLogs, fetchAllRows, getInMemorySleepLogs, hydrateMemberWeekendHours, type Member } from '@/lib/db';
 import { checkCooldownPromotion, getSleepCycleDate } from '@/lib/sleepEngine';
 import { toValidLuxonZone } from '@/lib/timezone';
 
@@ -34,9 +34,9 @@ export async function loadRosterSleepEvidence(now: DateTime, memberId?: string) 
       return memberId ? logs.eq('member_id', memberId) : logs;
     }),
   ]);
-  // A write must not guess the cycle when current evidence could not be loaded.
+  // Never replace a verified roster with partial sleep evidence.
   const readError = checkins.error || wakes.error || durable.error;
-  if (memberId && readError) throw readError;
+  if (readError) throw readError;
 
   const byMember = new Map<string, SleepEvidence>();
   const evidenceFor = (id: string) => {
@@ -60,6 +60,7 @@ export async function loadRosterSleepEvidence(now: DateTime, memberId?: string) 
     if (log.woke_up_at) evidence.wakeDates.add(log.cycle_date);
   }
   for (const log of getInMemorySleepLogs(memberId)) {
+    if (isSupabaseConfigured && !isTestMemberFixture(log.member_id)) continue;
     const evidence = evidenceFor(log.member_id);
     if (log.in_bed_at && !evidence.inBedAt.has(log.cycle_date)) {
       evidence.inBedAt.set(log.cycle_date, log.in_bed_at);

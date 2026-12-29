@@ -916,7 +916,7 @@ export async function upsertSleepLog(
 
 /**
  * Retrieves sleep logs for a member, optionally constrained to a cycle_date range (e.g. YYYY-MM-01 to YYYY-MM-31).
- * Falls back to the in-memory store if Supabase is offline or unconfigured.
+ * Only fixtures and unconfigured local environments use memory for history.
  */
 export async function getMemberSleepLogs(
   memberId: string,
@@ -950,6 +950,7 @@ export async function getMemberSleepLogs(
     } catch (err: any) {
       console.warn('[db] Supabase getMemberSleepLogs exception:', err.message);
     }
+    return { data: [], error: new Error('Sleep history unavailable') };
   }
 
   const memoryData = getInMemorySleepLogs(memberId, startCycleDate, endCycleDate);

@@ -207,6 +207,8 @@ self.addEventListener('fetch', (event) => {
 });
 
 // 4. Push Notification Delivery
+const SUPPORTED_ACTIONS = new Set(['in_bed', 'wake_up', 'open_journal', 'nagged']);
+
 self.addEventListener('push', function (event) {
   if (!event.data) return;
 
@@ -219,11 +221,14 @@ self.addEventListener('push', function (event) {
       vibrate: [200, 100, 200],
       tag: data.tag || 'zcatchers-alert',
       renotify: true,
-      // Actions come from the payload (src/lib/pushActions.ts). Never invent a
-      // default set here: the nag-journal button only belongs on community nags.
-      actions: Array.isArray(data.actions) ? data.actions : [],
+      // Queued pushes can still carry buttons from an older sender.
+      actions: (Array.isArray(data.actionsV2) ? data.actionsV2
+        : Array.isArray(data.actions) ? data.actions : [])
+        .filter(item => SUPPORTED_ACTIONS.has(item?.action)),
       data: {
         url: data.url || '',
+        sleepRef: data.sleepRef,
+        reminder: data.reminder,
         timestamp: Date.now(),
       },
     };
@@ -236,7 +241,7 @@ self.addEventListener('push', function (event) {
   }
 });
 
-// 5. Notification Click Handler & Deep-Linking (e.g., /?action=in-bed or Discord Journal)
+// 5. Notification clicks and journal deep links
 // Mirrors src/lib/discordJournal.ts — the service worker cannot import TS modules.
 const DISCORD_JOURNAL_PATTERN = /^https:\/\/(ptb\.|canary\.)?discord\.com\/channels\/\d+\/\d+(\/\d+)?$/;
 
@@ -285,58 +290,100 @@ function notifyJournalClient(client, canonical) {
   });
 }
 
+async function submitSleepAction(action, ref) {
+  let body = 'Open Z Catchers to review your sleep status.';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch('/api/push/action', {
+      method: 'POST', credentials: 'same-origin', mode: 'same-origin', redirect: 'error',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ref }),
+      signal: controller.signal,
+    });
+    const result = response.ok && await response.json();
+    if (result.success === true && typeof result.changed === 'boolean') {
+      body = action === 'nagged' ? (result.changed ? 'Assist recorded.' : 'Assist already recorded.')
+        : !result.changed ? 'Already checked in.'
+        : action === 'in_bed' ? 'Bedtime check-in saved.' : 'Wake-up saved.';
+    }
+  } catch {
+    // The write may have committed. Never queue or retry it.
+  } finally {
+    clearTimeout(timeout);
+  }
+  await Promise.allSettled([
+    self.registration.showNotification('Z Catchers', {
+      body, silent: true, tag: 'sleep-status', icon: '/icons/icon-192x192.png', data: { url: '/' },
+    }),
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(windows => {
+      for (const client of windows) {
+        if (sameOriginNotificationUrl(client.url)) client.postMessage({ type: 'SLEEP_STATUS_CHANGED' });
+      }
+    }),
+  ]);
+}
+
 self.addEventListener('notificationclick', function (event) {
   event.notification.close();
   const receivedUrl = event.notification.data?.url;
   const rawUrl = typeof receivedUrl === 'string' ? receivedUrl.trim() : '';
-  const journalUrl = event.action !== 'in_bed' && DISCORD_JOURNAL_PATTERN.test(rawUrl) ? rawUrl : '';
-  const targetActionUrl = event.action === 'in_bed' ? '/?action=in-bed' : rawUrl;
-  const targetUrl = event.action === 'open_journal' ? '' : sameOriginNotificationUrl(targetActionUrl);
+  const validJournal = DISCORD_JOURNAL_PATTERN.test(rawUrl);
+  const journalUrl = event.action === 'open_journal' && validJournal ? rawUrl : '';
+  const reminder = event.action === 'nagged';
+  const personal = reminder || event.action === 'in_bed' || event.action === 'wake_up';
+  const ref = reminder ? event.notification.data?.reminder : event.notification.data?.sleepRef;
+  if (personal && typeof ref === 'string' && ref.startsWith('v1.')) {
+    event.waitUntil(submitSleepAction(event.action, ref));
+    return;
+  }
+  const internal = sameOriginNotificationUrl(rawUrl);
+  let targetUrl = '';
+  if (personal) {
+    // Legacy or unsupported references can only open the dashboard for review.
+    targetUrl = self.location.origin;
+  } else if (!event.action) {
+    if (internal && !new URL(internal).searchParams.has('action')) {
+      targetUrl = internal;
+    } else if (!rawUrl || validJournal || internal) {
+      targetUrl = self.location.origin;
+    }
+  }
 
   event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (windowClients) => {
-      const client = windowClients.find(windowClient =>
-        'focus' in windowClient && new URL(windowClient.url).origin === self.location.origin
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).catch(() => []).then(async (windows) => {
+      // matchAll is already ordered by most recent focus.
+      const appWindows = windows.filter(client =>
+        'focus' in client && sameOriginNotificationUrl(client.url)
       );
+      const client = appWindows.find(client => client.visibilityState === 'visible') || appWindows[0];
 
-      if (journalUrl) {
-        const launchUrl = journalLaunchUrl(journalUrl);
-        if (client) {
-          try {
-            await client.focus();
-            if (await notifyJournalClient(client, journalUrl)) return;
-
-            const navigatedClient = await client.navigate?.(launchUrl);
-            if (navigatedClient) {
-              await navigatedClient.focus();
-              return;
-            }
-          } catch {
-            // The client could have closed during delivery. Reopen the entry point.
-          }
-        }
-        return clients.openWindow?.(launchUrl);
-      }
-
-      if (client) {
-        try {
-          await client.focus();
-        } catch {
-          if (targetUrl) return clients.openWindow?.(targetUrl);
-          return;
-        }
-        if (!targetUrl) return;
-        client.navigate?.(targetUrl);
-        client.postMessage?.({
-          type: 'NOTIFICATION_ACTION',
-          url: targetUrl,
-          action: targetActionUrl.includes('action=in-bed') ? 'in-bed' : undefined,
-        });
+      if (!targetUrl && !journalUrl) {
+        if (client) await client.focus().catch(() => {});
         return;
       }
+      const destination = journalUrl ? journalLaunchUrl(journalUrl) : targetUrl;
+      if (client && journalUrl) {
+        try {
+          await client.focus();
+          if (await notifyJournalClient(client, journalUrl)) return;
+        } catch {
+          return clients.openWindow?.(destination);
+        }
+      }
 
-      if (targetUrl) return clients.openWindow?.(targetUrl);
-      if (!event.action && !rawUrl) return clients.openWindow?.(self.location.origin);
+      let navigated;
+      try {
+        navigated = await client?.navigate?.(destination);
+      } catch {
+        // The selected window may have closed.
+      }
+      if (!navigated) return clients.openWindow?.(destination);
+      // Navigation delivered the action. A denied focus must never redeliver it.
+      try {
+        await navigated.focus();
+      } catch {
+        // The browser may leave the destination in the background.
+      }
     })
   );
 });
