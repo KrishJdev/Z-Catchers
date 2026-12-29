@@ -204,8 +204,7 @@ export default function HomePage() {
       signedInId.current = member.id;
     }
     setStoredMemberId(member.id);
-    // Auth reads receipts only. Keep a verified open sleep row until the roster
-    // confirms a cancellation, even if the receipt is missing on resume.
+    // Preserve an open check-in until the roster confirms a cancellation on resume.
     setCurrentUser(previous => previous?.id === member.id && previous.is_in_bed &&
       !member.is_in_bed && !member.is_woke_up ? {
         ...member,

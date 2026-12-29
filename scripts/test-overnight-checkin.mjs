@@ -7,7 +7,9 @@ process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://overnight.invalid';
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-only';
 const { supabaseAdmin, clearInMemorySleepLogs } = await import('../src/lib/db.ts');
 const { Settings } = await import('../src/lib/sleepEngine.ts');
-const { createFixtureSession } = await import('./fixtures/member-session.mjs');
+const { GET: me } = await import('../src/app/api/auth/me/route.ts');
+const { POST: shortcut } = await import('../src/app/api/members/quick-sleep/route.ts');
+const { createDatabaseSession } = await import('./fixtures/member-session.mjs');
 const { POST: bed } = await import('../src/app/api/members/in-bed/route.ts');
 const { POST: wake } = await import('../src/app/api/members/wake-up/route.ts');
 const { GET: roster } = await import('../src/app/api/members/route.ts');
@@ -28,7 +30,7 @@ try {
   const { rows: [{ id: memberId }] } = await db.query(`
     INSERT INTO members (discord_username, discord_id, journal_url, bedtime_local, wake_time_local, timezone)
     VALUES ('Fox','1003','https://discord.com/channels/1/2','22:30','06:30','Asia/Kolkata') RETURNING id`);
-  const token = createFixtureSession({ memberId, discordId: '1003' });
+  const token = await createDatabaseSession(db, memberId, '1003');
   let failedRead = false;
   let failedReceipt = false;
   // Adapt Supabase reads to the isolated one-member database. Use JSON for exact timestamp precision.
@@ -57,7 +59,7 @@ try {
   };
   supabaseAdmin.rpc = async (name, args) => {
     if (name === 'get_member_punishments') return { data: { open_count: 0 } };
-    assert.ok(['correct_own_wake', 'read_member_strike_projection', 'save_own_bedtime', 'complete_active_check_in', 'cancel_own_sleep_check_in'].includes(name));
+    assert.ok(['read_member_session', 'quick_sleep', 'correct_own_wake', 'read_member_strike_projection', 'save_own_bedtime', 'complete_active_check_in', 'cancel_own_sleep_check_in'].includes(name));
     const params = Object.keys(args).map((key, i) => `${key} => $${i + 1}`).join(', ');
     try {
       const { rows } = await db.query(`SELECT ${name}(${params}) AS result`, Object.values(args));
@@ -70,7 +72,7 @@ try {
   const call = async (handler, body, status = 200) => {
     const res = await handler(new Request(`http://localhost:3000/?memberId=${memberId}&month=2026-12`, {
       headers: { Cookie: `zcatchers_session=${token}`, Origin: 'http://localhost:3000' },
-      ...(body && { method: 'POST', body: JSON.stringify({ memberId, ...body }) }),
+      ...(body && { method: 'POST', body: JSON.stringify(handler === shortcut ? body : { memberId, ...body }) }),
     }));
     const result = await res.json();
     assert.equal(res.status, status, JSON.stringify(result));
@@ -133,15 +135,42 @@ try {
     assert.deepEqual((await call(history)).logs, []);
   }
 
+  // A cold launch gets the exact saved bedtime before the dashboard loads.
+  for (const receipt of ['missing', 'conflicting']) {
+    evening();
+    const saved = await call(bed, check);
+    const damage = receipt === 'missing'
+      ? 'DELETE FROM notification_logs WHERE member_id = $1'
+      : "UPDATE notification_logs SET dispatched_at = dispatched_at + interval '2 minutes' WHERE member_id = $1";
+    await db.query(damage, [memberId]);
+    clearInMemorySleepLogs();
+    morning();
+    const { member } = await call(me);
+    assert.equal(member.is_in_bed, true);
+    assert.equal(member.in_bed_at, saved.in_bed_at);
+    const request = {
+      action: 'wake-up', mode: 'button', expectedMemberId: member.id,
+      expectedUpdatedAt: member.updated_at, expectedInBedAt: member.in_bed_at,
+    };
+    assert.equal((await call(shortcut, request)).changed, true);
+    assert.equal((await call(history)).logs[0].duration_minutes, 368);
+    assert.equal((await call(me)).member.is_woke_up, true);
+    await call(bed, { ...check, backToBed: true });
+    await call(shortcut, request, 409);
+    await call(bed, { action: 'cancel' });
+  }
+
   // Drop a read after the sleep row has already been cached. A partial roster must never look valid.
   evening();
   const initial = await call(bed, check);
   await call(history);
   failedRead = true;
   await call(roster, null, 503);
+  await call(me, null, 503);
   failedRead = false;
   failedReceipt = true;
   await call(roster, null, 503);
+  await call(me, null, 503);
   failedReceipt = false;
 
   const shiftReceipt = () => db.exec(`UPDATE notification_logs SET dispatched_at = dispatched_at + interval '2 minutes'

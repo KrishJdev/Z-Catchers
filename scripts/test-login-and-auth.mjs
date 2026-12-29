@@ -95,7 +95,12 @@ supabaseAdmin.from = table => {
     },
     in() { return this; },
     like() { return this; },
+    gte() { return this; },
+    not() { return this; },
+    order() { return this; },
+    limit() { return this; },
     async then(resolve, reject) {
+      if (table === 'sleep_logs' || values.notification_type) return resolve({ data: [], error: null });
       assert.equal(table, 'notification_logs');
       if (!values.member_id) return resolve({ data: [], error: null });
       return db.query(`SELECT count(*)::int AS count FROM public.notification_logs
