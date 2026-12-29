@@ -1,5 +1,20 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2026-12-29T18:05:15.8638464Z
+> **Active working branch:** `krish` at `3c4f942` before this handoff, based on `origin/dev` at `79909de`.
+> **Verification:** Passed `npx tsc --noEmit`, `npm run build`, `npm run test:unit` (70/70) and `git diff --check`. Edge passed `node scripts/smoke-journal-links.mjs` at 390 and 1280 pixels with simulated protocol launches and local API fixtures. No live notifications, installed Discord tests or deployment.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Discord journals from notifications and dashboard links | DONE | Review commit `3c4f942` for integration into dev. |
+| Installed client verification | TODO | On staging, test notification body and button taps with a warm and cold dashboard, then Nag in Journal with and without Discord on desktop and mobile. Confirm the correct thread and no dashboard navigation on return. |
+
+- Updated `public/sw.js`, `src/app/layout.tsx`, `src/lib/openDiscordJournal.ts` and `src/components/DiscordJournalHandoff.tsx`. Valid journal taps try the Discord client. A page that loses focus never redirects on return. A rejected launch during an active gesture opens a new tab. An unconfirmed launch offers a retry and a new-tab link.
+- Updated `src/components/{MemberCard,ModDrawer,MyScheduleModal,SleepCalendarModal}.tsx` to share the launcher, including the no-device feedback link. Only the original eligible card action records a journal assist.
+- Updated `PROJECT_SPEC.md`, `BACKEND_TZ_PWA_SPEC.md` and `HANDOFF.md`. Added `scripts/smoke-journal-links.mjs` and updated `scripts/test-{compact-member-cards,discord-deep-links,discord-journal-handoff,notification-click-routing,ui-normalization-and-button-wrapping}.mjs`.
+
+## Previous handoff
+
 > **Last Updated:** 2026-12-28T21:43:05.564692+00:00
 > **Active working branch:** `codex/release-sleep-followup` at `80cc689` before this handoff, from `dev` at `4badf53`.
 > **Verification:** Clean checkout passed npx tsc --noEmit, npm run build, npm run test:unit (70/70) and git diff --check. The first unit run caught an incorrect expectation for targeted dispatch cleanup. The corrected test distinguishes targeted and full runs. Edge simulated failures, duplicate submit and foreground roster retry. PGlite verified upgrade twice from populated dev and preserved service-role grants. Simulated main, dev and updated workers with and without journals.
