@@ -132,6 +132,7 @@ supabaseAdmin.from = table => {
     is(key, value) { addFilter(key, value); return this; },
     in() { return this; },
     gte() { return this; },
+    not() { return this; },
     lte() { return this; },
     order() { return this; },
     limit() { return this; },
