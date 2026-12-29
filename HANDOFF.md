@@ -1,5 +1,17 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2026-12-29T18:09:27.225151+00:00
+> **Active working branch:** `codex/push-action-flags` at `d07ea9a` before this handoff.
+> **Verification:** Original PR head passed CI, dispatcher integration and Vercel. Review fixes passed npx tsc --noEmit, npm run build, git diff --check, owner settings and dispatcher recovery tests. The full npm run test:unit rerun was in progress at commit time. Edge at 320 and 1280 px verified mocked 401, 428, timeout and focus recovery without repeat submissions.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| PR #180 review | DONE | Confirm the new head passes checks before merging to dev. Follow the rollout instructions below before deployment. |
+
+Changed supabase/migrations/20270104_push_action_settings.sql and supabase/schema.sql to lock the session before settings and verify freshness after waiting. Updated src/app/api/mod/route.ts and src/components/PushActionControl.tsx to detect renewed sign-in and bound requests. Updated scripts/test-winter-theme.mjs, scripts/test-dispatch-recovery.mjs and HANDOFF.md.
+
+## Implementation handoff
+
 > **Last Updated:** 2026-12-29T17:53:11.061729+00:00
 > **Active working branch:** `codex/push-action-flags` at `cc6488e` before this handoff, from `dev` at `79909de`.
 > **Verification:** Passed npx tsc --noEmit, npm run build, npm run test:unit (70/70) and git diff --check. The initial offline dispatcher test was stopped to remove a placeholder database lookup before the full rerun. PGlite verified upgrade, seeded rerun, grants and disabled taps. Edge tested the isolated card at 320 and 1280 px with mocked responses.
