@@ -1,3 +1,4 @@
+import { effectivePushFlags } from '@/lib/pushActionSettings';
 import { NextResponse } from 'next/server';
 import { supabaseAdmin, Member } from '@/lib/db';
 import { getRequestSessionMemberId } from '@/lib/auth';
@@ -308,6 +309,7 @@ export async function POST(request: Request) {
       console.error('[NagNotif] Failed to fetch subscriptions:', subsErr);
     }
 
+    const flags = await effectivePushFlags();
     const activeSubs = subscriptions || [];
     let delivered = 0;
     let failed = 0;
@@ -345,7 +347,7 @@ export async function POST(request: Request) {
           // Recipient is the sleeper being nudged, so this is their own journal.
           actions: pushActionsFor(isWakeUpNag ? 'wake_nag' : 'bedtime_hit', journalUrl),
         },
-        ttl
+        ttl, flags
       );
 
       if (pushResult.success) {
