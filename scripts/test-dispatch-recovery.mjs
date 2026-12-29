@@ -459,7 +459,7 @@ assert.match(timedPushes.at(-1).body, /^Krish is reminding you to sleep!/);
 clearPeerClaim();
 setNagTime(1);
 assert.equal((await manual()).status, 200);
-assert.match(timedPushes.at(-1).body, /^Krish is reminding you to sleep!/);
+assert.equal(timedPushes.at(-1).body, "Krish is reminding you to sleep! Check in when you're in bed.");
 
 clearPeerClaim();
 setNagTime(-2);
