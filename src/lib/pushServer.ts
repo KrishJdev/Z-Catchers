@@ -1,5 +1,5 @@
 import type { PushFlags } from '@/lib/pushActionSettings';
-import webpush from 'web-push';
+import { sendNotification, setVapidDetails } from 'web-push';
 import type { DateTime } from 'luxon';
 import { sleepRoutes, WAKE_UP, type PushAction } from '@/lib/pushActions';
 import { supabaseAdmin } from '@/lib/db';
@@ -9,12 +9,14 @@ export function pushTtlBefore(deadline: DateTime, now: DateTime, maxSeconds: num
   return Math.max(0, Math.min(maxSeconds, Math.floor(deadline.diff(now, 'seconds').seconds)));
 }
 
+// Keep the transport replaceable in offline tests without mutating the ESM namespace.
+const webpush = { sendNotification };
 const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || '';
 const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY || '';
 const vapidSubject = process.env.VAPID_SUBJECT || 'mailto:admin@example.com';
 
 if (vapidPublicKey && vapidPrivateKey) {
-  webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
+  setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
 }
 
 export interface PushPayload {

@@ -1,5 +1,17 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2026-12-30T20:55:13Z
+> **Active working branch:** `codex/dispatcher-url-warning` at `4d534e0` from `dev` at `e80397d`.
+> **Verification:** Typecheck, production build, 71/71 unit suites and diff checks passed. Node 26 traced DEP0169 to web-push 3.6.7 in the bundled dispatcher. The updated build completed the same offline push without that warning. The new endpoint test passed on Node 22, 24 and 26.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Remove deprecated push endpoint parsing | DONE | Verify PR CI and dispatcher integration. After deployment check runtime logs during push delivery. No database or environment changes required. |
+
+Updated `package.json` and `package-lock.json` to web-push 4. Updated `src/lib/pushServer.ts` and `scripts/test-dispatcher-ci.mjs` for named exports. Registered the new offline `scripts/test-push-endpoint.mjs` in `scripts/run-tests.mjs`. Updated `HANDOFF.md`. No live notifications sent.
+
+## Previous handoff
+
 > **Last Updated:** 2026-12-29T18:45:52.523Z
 > **Active working branch:** `codex/discord-journal-links` at `24e6206` integrating `dev` at `5d36983`.
 > **Verification:** Passed `npx tsc --noEmit`, `npm run build`, `npm run test:unit` (70/70) and `git diff --check`. Edge passed `node scripts/smoke-journal-links.mjs` at 390 and 1280 pixels with simulated protocol launches and local API fixtures. No live notifications, installed Discord tests or deployment.
