@@ -26,7 +26,7 @@ import { formatDiscordHandle, ModerationMemberName } from './ModerationMemberNam
 import { queueNotice } from './ModeratorQueueState';
 import { pendingScheduleSnapshot } from '@/lib/pendingSchedule';
 import { isDemoSeedMember } from '@/lib/demoSeed';
-import { openDiscordJournal } from '@/lib/openDiscordJournal';
+import { DiscordJournalLink } from '@/components/DiscordJournalHandoff';
 import { DateTime } from 'luxon';
 import {
   X,
@@ -1020,14 +1020,10 @@ export function ModDrawer({
               </button>
             )}
             {DISCORD_JOURNAL_REGEX.test(member.journal_url) && (
-              <a href={member.journal_url} target="_blank" rel="noopener noreferrer" className={secondaryButton}
-                onClick={(e) => {
-                  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-                  if (openDiscordJournal(member.journal_url)) e.preventDefault();
-                }}
+              <DiscordJournalLink href={member.journal_url} className={secondaryButton}
                 aria-label={`Open Discord Journal Thread for ${member.discord_username}`}>
                 Open journal <ExternalLink className="h-4 w-4" aria-hidden="true" />
-              </a>
+              </DiscordJournalLink>
             )}
           </div>
           {allowed && member.is_active && (member.is_in_bed || (member.last_notified_stage === 'IN_BED_EARLY' &&

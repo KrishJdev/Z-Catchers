@@ -405,28 +405,9 @@ self.addEventListener('push', function(event) {
     self.registration.showNotification(data.title, options)
   );
 });
-
-self.addEventListener('notificationclick', function(event) {
-  event.notification.close();
-  const targetUrl = event.notification.data.url || '/';
-
-  event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(windowClients => {
-      // Check if there is already an open window, focus it and navigate
-      for (let client of windowClients) {
-        if (client.url.includes(self.location.origin) && 'focus' in client) {
-          client.focus();
-          return client.navigate(targetUrl);
-        }
-      }
-      // Otherwise open a new window which triggers native Discord app deep-linking
-      if (clients.openWindow) {
-        return clients.openWindow(targetUrl);
-      }
-    })
-  );
-});
 ```
+
+A notification body tap with a valid journal URL and the **Open My Journal** and **Nag in Discord** buttons use the same launch path. The worker focuses a Z-Catchers window and sends the validated URL in an `OPEN_DISCORD_JOURNAL_NATIVE` message. Without an acknowledgement, it opens a separate same-origin `/?action=open-journal&journal_url=…` entry point. The page consumes the query once, validates the URL again and attempts the native Discord link. Switching away cancels recovery. If the outcome is uncertain, the page offers a retry and a new-tab web link. Sleep and assist buttons retain their own action handlers.
 
 The service worker stores the device's last confirmed push endpoint, rotation credential, and repair status in IndexedDB. It commits a new credential to device storage before submitting it with an authenticated enrollment or sync. Supabase stores only its digest. Background rotation presents the credential and expected previous endpoint. A single database update preserves the subscription ID and alert preferences, and an exact retry confirms a prior success. After the Phase 4 push migration, both enrollment and rotation require a device credential. Verify active legacy bindings through the release checklist before cutover. The migration fails if an active profile still has a credentialless binding. A failed rotation leaves the last confirmed endpoint available for signed-in repair. Unlinking deletes the subscription and its credential.
 

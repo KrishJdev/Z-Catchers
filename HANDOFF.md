@@ -1,5 +1,20 @@
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2026-12-29T18:45:52.523Z
+> **Active working branch:** `codex/discord-journal-links` at `24e6206` integrating `dev` at `5d36983`.
+> **Verification:** Passed `npx tsc --noEmit`, `npm run build`, `npm run test:unit` (70/70) and `git diff --check`. Edge passed `node scripts/smoke-journal-links.mjs` at 390 and 1280 pixels with simulated protocol launches and local API fixtures. No live notifications, installed Discord tests or deployment.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Discord journals from notifications and dashboard links | DONE | PR #181 had no requested changes. CodeRabbit reported its review limit. Resolved the HANDOFF.md conflict by retaining both PR histories. Verify CI on the combined branch before merging into dev. |
+| Installed client verification | TODO | On staging, test notification body and button taps with a warm and cold dashboard, then Nag in Journal with and without Discord on desktop and mobile. Confirm the correct thread and no dashboard navigation on return. |
+
+- Updated `public/sw.js`, `src/app/layout.tsx`, `src/lib/openDiscordJournal.ts` and `src/components/DiscordJournalHandoff.tsx`. Valid journal taps try the Discord client. A page that loses focus never redirects on return. A rejected launch during an active gesture opens a new tab. An unconfirmed launch offers a retry and a new-tab link.
+- Updated `src/components/{MemberCard,ModDrawer,MyScheduleModal,SleepCalendarModal}.tsx` to share the launcher, including the no-device feedback link. Only the original eligible card action records a journal assist.
+- Updated `PROJECT_SPEC.md`, `BACKEND_TZ_PWA_SPEC.md` and `HANDOFF.md`. Added `scripts/smoke-journal-links.mjs` and updated `scripts/test-{compact-member-cards,discord-deep-links,discord-journal-handoff,notification-click-routing,ui-normalization-and-button-wrapping}.mjs`.
+
+## PR #180 handoff
+
 > **Last Updated:** 2026-12-29T18:09:27.225151+00:00
 > **Active working branch:** `codex/push-action-flags` at `d07ea9a` before this handoff.
 > **Verification:** Original PR head passed CI, dispatcher integration and Vercel. Review fixes passed npx tsc --noEmit, npm run build, git diff --check, owner settings and dispatcher recovery tests. The full npm run test:unit rerun was in progress at commit time. Edge at 320 and 1280 px verified mocked 401, 428, timeout and focus recovery without repeat submissions.

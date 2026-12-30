@@ -32,7 +32,7 @@ import {
   type MemberState,
 } from '@/lib/sleepEngine';
 import { formatGmtOffset } from '@/lib/timezone';
-import { openDiscordJournal } from '@/lib/openDiscordJournal';
+import { DiscordJournalLink } from '@/components/DiscordJournalHandoff';
 
 interface MemberCardProps {
   previewDetails?: boolean;
@@ -500,28 +500,15 @@ export function MemberCard({
 
   const focusStyle = 'focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-status-amber';
 
-  // Route left clicks through the native Discord app; every other activation keeps the plain href.
-  const handleJournalClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-    if (recordsJournalAssist) {
-      void handleNagJournalClick();
-    }
-    if (openDiscordJournal(member.journal_url)) {
-      e.preventDefault();
-    }
-  };
-
   const journalLink = (className: string) => journalUrl && (
-    <a
+    <DiscordJournalLink
       href={journalUrl}
-      target="_blank"
-      rel="noopener noreferrer"
-      onClick={handleJournalClick}
+      onLaunch={recordsJournalAssist ? handleNagJournalClick : undefined}
       className={`flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-lg border px-2 py-0.5 text-center text-sm font-semibold leading-4 transition-colors ${journalStyle} ${focusStyle} ${className}`}
     >
       <span className="min-w-0">{journalLabel}</span>
       {(!recordsJournalAssist || !hasNagged) && <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
-    </a>
+    </DiscordJournalLink>
   );
 
   const openFromDetails = (open: () => void) => {
@@ -783,15 +770,13 @@ export function MemberCard({
                 >
                   <p role="status">{cardFeedback.text}</p>
                   {cardFeedback.journalUrl && (
-                    <a
+                    <DiscordJournalLink
                       href={cardFeedback.journalUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
                       className={`mx-auto flex min-h-[44px] w-fit items-center gap-1.5 rounded-lg px-2 underline ${focusStyle}`}
                     >
                       Open Discord journal
                       <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    </a>
+                    </DiscordJournalLink>
                   )}
                 </div>
               )}

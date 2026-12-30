@@ -45,9 +45,10 @@ export default function RootLayout({
         suppressHydrationWarning
       >
         <div className="w-full flex-1 flex flex-col bg-night-bg">
-          <AppearanceProvider>{children}</AppearanceProvider>
+          <AppearanceProvider>
+            <DiscordJournalHandoff>{children}</DiscordJournalHandoff>
+          </AppearanceProvider>
         </div>
-        <DiscordJournalHandoff />
       </body>
     </html>
   );

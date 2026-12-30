@@ -19,164 +19,115 @@ const read = file => readFileSync(path.join(root, file), 'utf8');
 // ---------------------------------------------------------------------------
 console.log('--- C. openDiscordJournal platform routing ---');
 
-const APP_HANDOFF_PROBE_MS = 1200;
-
-function createBrowser({ userAgent = 'Mozilla/5.0 (X11; Linux x86_64)', platform = 'Linux', maxTouchPoints = 0 } = {}) {
-  const listeners = new Map();
-  const timers = [];
-  const clickLog = [];
-  const windowOpenLog = [];
-  const assignLog = [];
-  const removed = [];
-
-  const anchor = {
-    href: '',
-    rel: '',
-    click() {
-      clickLog.push({ href: this.href, rel: this.rel });
-    },
-  };
-
-  const window = {
-    navigator: { userAgent, platform, maxTouchPoints },
-    addEventListener(name, listener) { listeners.set(name, listener); },
-    removeEventListener(name, listener) {
-      removed.push(name);
-      if (listeners.get(name) === listener) listeners.delete(name);
-    },
-    setTimeout(callback, delay) {
-      timers.push({ callback, delay });
-      return timers.length;
-    },
-    open(...args) { windowOpenLog.push(args); },
-    location: { assign(url) { assignLog.push(url); } },
-  };
-
-  const document = {
-    visibilityState: 'visible',
-    addEventListener(name, listener) { listeners.set('document:' + name, listener); },
-    removeEventListener(name, listener) {
-      removed.push('document:' + name);
-      if (listeners.get('document:' + name) === listener) listeners.delete('document:' + name);
-    },
-    createElement() { return anchor; },
-  };
-
-  globalThis.window = window;
-  globalThis.document = document;
-
-  return {
-    listeners, timers, clickLog, windowOpenLog, assignLog, removed, anchor,
-    fire(name) {
-      const listener = listeners.get(name) ?? listeners.get('document:' + name);
-      assert.ok(listener, `listener for ${name} is registered`);
-      listener();
-    },
-    hide() { document.visibilityState = 'hidden'; },
-    flushProbe() {
-      assert.equal(timers.length, 1, 'exactly one probe timer is scheduled');
-      assert.equal(timers[0].delay, APP_HANDOFF_PROBE_MS, 'probe waits 1200ms');
-      timers[0].callback();
-    },
-  };
-}
-
-// openDiscordJournal reads globals at call time, so a fresh module instance is
-// not required — but it is imported once and the globals are swapped per case.
 const { openDiscordJournal } = await import('../src/lib/openDiscordJournal.ts');
+const journalUrl = 'https://canary.discord.com/channels/1/2/3';
+assert.equal(openDiscordJournal(journalUrl, assert.fail), false, 'SSR has no window');
 
-{
+function browser({ hidden = false, active = true, throws = false } = {}) {
+  const timers = new Map();
+  const launches = [];
+  const recovery = [];
+  const tabs = [];
+  let nextTimer = 0;
+  globalThis.window = Object.assign(new EventTarget(), {
+    navigator: { userActivation: { isActive: active } },
+    setTimeout(fn, ms) {
+      assert.ok(ms >= 1000);
+      timers.set(++nextTimer, fn);
+      return nextTimer;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    open: (...args) => tabs.push(args),
+    location: { assign: assert.fail, replace: assert.fail },
+  });
+  globalThis.document = Object.assign(new EventTarget(), {
+    visibilityState: hidden ? 'hidden' : 'visible',
+    hasFocus: () => true,
+    createElement(tag) {
+      assert.equal(tag, 'a');
+      return { click() {
+        assert.equal(this.rel, 'noopener noreferrer');
+        launches.push(this.href);
+        if (throws) throw Error('Protocol blocked');
+      } };
+    },
+  });
+  return {
+    launches, recovery, timers, tabs,
+    start: (url = journalUrl) => openDiscordJournal(url, journal => { if (journal) recovery.push(journal); }),
+    flush: () => { for (const fn of timers.values()) fn(); },
+  };
+}
+
+try {
+  const invalid = browser();
+  for (const url of ['', null, 'https://evil.test/channels/1/2', 'discord://-/channels/1/2']) {
+    assert.equal(invalid.start(url), false);
+  }
+  assert.deepEqual(invalid.launches, []);
+  assert.equal(invalid.timers.size, 0);
+
+  for (const signal of ['blur', 'pagehide', 'visibilitychange']) {
+    const b = browser();
+    assert.equal(b.start(), true);
+    assert.deepEqual(b.launches, ['discord://-/channels/1/2/3']);
+    if (signal === 'visibilitychange') {
+      document.visibilityState = 'hidden';
+      document.dispatchEvent(new Event(signal));
+      document.visibilityState = 'visible';
+      document.dispatchEvent(new Event(signal));
+    } else {
+      window.dispatchEvent(new Event(signal));
+    }
+    window.dispatchEvent(new Event('focus'));
+    assert.equal(b.timers.size, 0, signal + ' cancels recovery permanently');
+    b.flush();
+    assert.deepEqual(b.tabs, []);
+    assert.deepEqual(b.recovery, []);
+  }
+
+  for (const active of [true, false]) {
+    const b = browser({ active });
+    b.start();
+    assert.deepEqual(b.launches, ['discord://-/channels/1/2/3'], 'Also try notification launches without activation');
+    assert.deepEqual(b.recovery, []);
+    b.flush();
+    assert.deepEqual(b.tabs, []);
+    assert.equal(b.recovery.length, 1, 'Uncertain launch offers a choice without navigating');
+    assert.equal(b.recovery[0].canonical, journalUrl);
+    assert.equal(b.recovery[0].appUrl, b.launches[0]);
+  }
+
+  const hidden = browser({ hidden: true });
+  hidden.start();
+  assert.deepEqual(hidden.launches, []);
+  assert.equal(hidden.recovery[0].canonical, journalUrl);
+
+  const failed = browser({ throws: true });
+  failed.start();
+  assert.deepEqual(failed.tabs, [[journalUrl, '_blank', 'noopener,noreferrer']]);
+  assert.deepEqual(failed.recovery, []);
+  assert.equal(failed.timers.size, 0);
+
+  const blocked = browser({ throws: true, active: false });
+  blocked.start();
+  assert.equal(blocked.recovery[0].canonical, journalUrl);
+  assert.equal(blocked.timers.size, 0);
+
+  const repeated = browser();
+  repeated.start();
+  repeated.start('https://ptb.discord.com/channels/4/5');
+  assert.equal(repeated.timers.size, 1);
+  repeated.flush();
+  assert.deepEqual(repeated.recovery.map(j => j.appUrl), ['discord://-/channels/4/5']);
+  repeated.start();
+  window.dispatchEvent(new Event('pagehide'));
+  assert.equal(repeated.timers.size, 0);
+} finally {
   delete globalThis.window;
-  assert.equal(openDiscordJournal('https://discord.com/channels/1/2'), false, 'C1: returns false without a window');
+  delete globalThis.document;
 }
-
-{
-  const browser = createBrowser();
-  assert.equal(openDiscordJournal('https://evil.com/channels/1/2'), false, 'C2: invalid url returns false');
-  assert.equal(openDiscordJournal(''), false, 'C2: empty url returns false');
-  assert.equal(openDiscordJournal(null), false, 'C2: null url returns false');
-  assert.deepEqual(browser.clickLog, [], 'C2: invalid url does not click the app link');
-  assert.deepEqual(browser.assignLog, [], 'C2: invalid url does not navigate');
-  assert.equal(browser.timers.length, 0, 'C2: invalid url schedules no probe');
-}
-
-{
-  const browser = createBrowser({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148' });
-  assert.equal(openDiscordJournal('https://canary.discord.com/channels/1/2/3'), true, 'C3: valid url returns true');
-  assert.deepEqual(browser.clickLog, [{ href: 'discord://-/channels/1/2/3', rel: 'noopener noreferrer' }], 'C3: iOS prefers the Discord app scheme');
-  assert.deepEqual(browser.assignLog, [], 'C3: iOS waits for the native handoff probe before HTTPS fallback');
-  assert.equal(browser.timers.length, 1, 'C3: iOS schedules the canonical HTTPS fallback');
-}
-
-{
-  const browser = createBrowser({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel', maxTouchPoints: 5 });
-  assert.equal(openDiscordJournal('https://discord.com/channels/1/2'), true, 'C4: iPadOS routes the journal');
-  assert.deepEqual(browser.clickLog, [{ href: 'discord://-/channels/1/2', rel: 'noopener noreferrer' }], 'C4: iPadOS also prefers the Discord app scheme');
-  assert.equal(browser.timers.length, 1, 'C4: iPadOS retains the HTTPS fallback probe');
-}
-
-{
-  const browser = createBrowser({ userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36' });
-
-  assert.equal(openDiscordJournal('https://discord.com/channels/1/2/3'), true, 'C5: returns true');
-  assert.deepEqual(browser.clickLog, [{ href: 'discord://-/channels/1/2/3', rel: 'noopener noreferrer' }], 'C5/C12: Android fires discord:// with noopener');
-  assert.deepEqual(browser.assignLog, [], 'C5: Android never uses location.assign');
-  assert.equal(browser.timers.length, 1, 'C5: Android schedules the fallback probe');
-}
-
-{
-  const browser = createBrowser();
-  assert.equal(openDiscordJournal('https://discord.com/channels/1/2'), true, 'C6: desktop returns true');
-  assert.deepEqual(browser.clickLog, [{ href: 'discord://-/channels/1/2', rel: 'noopener noreferrer' }], 'C6: desktop fires discord://');
-}
-
-{
-  const browser = createBrowser();
-  openDiscordJournal('https://canary.discord.com/channels/1/2');
-  browser.flushProbe();
-  assert.deepEqual(
-    browser.assignLog,
-    ['https://canary.discord.com/channels/1/2'],
-    'C7: the fallback navigates to the canonical web url without opening a popup'
-  );
-  assert.deepEqual(browser.windowOpenLog, [], 'C7: fallback never relies on window.open');
-  assert.ok(browser.removed.includes('blur'), 'C10: blur listener removed after the probe');
-  assert.ok(browser.removed.includes('document:visibilitychange'), 'C10: visibility listener removed after the probe');
-}
-
-{
-  const browser = createBrowser();
-  assert.equal(openDiscordJournal('https://discord.com/channels/1/2'), true, 'C8: handoff remains accepted so MemberCard cancels the native-link anchor');
-  browser.fire('blur');
-  browser.flushProbe();
-  assert.deepEqual(browser.assignLog, [], 'C8: an ambiguous blur defers rather than suppresses HTTPS recovery');
-  browser.fire('focus');
-  assert.deepEqual(browser.assignLog, ['https://discord.com/channels/1/2'], 'C8: focus recovery runs the pending canonical HTTPS fallback');
-  assert.ok(browser.removed.includes('blur'), 'C8: recovery removes the blur listener');
-  assert.ok(browser.removed.includes('focus'), 'C8: recovery removes the focus listener');
-}
-
-{
-  const browser = createBrowser();
-  openDiscordJournal('https://discord.com/channels/1/2');
-  browser.hide();
-  browser.fire('document:visibilitychange');
-  browser.flushProbe();
-  assert.deepEqual(browser.assignLog, [], 'C9: a hidden document suppresses the fallback');
-  assert.equal(browser.listeners.size, 0, 'C9: a hidden document also releases every probe listener');
-}
-
-{
-  const browser = createBrowser();
-  openDiscordJournal('https://discord.com/channels/1/2');
-  assert.equal(browser.timers.length, 1, 'C11: exactly one probe is scheduled per handoff');
-  browser.flushProbe();
-  assert.deepEqual(browser.assignLog, ['https://discord.com/channels/1/2'], 'C11: the probe navigates to the fallback exactly once');
-  assert.deepEqual(browser.windowOpenLog, [], 'C11: fallback does not invoke a popup');
-  assert.deepEqual(browser.clickLog, [{ href: 'discord://-/channels/1/2', rel: 'noopener noreferrer' }], 'C11: one app-scheme click per handoff');
-}
-
-console.log('✅ C: platform routing across SSR, iOS, iPadOS, Android, desktop, and probe outcomes.');
+console.log('✅ C: browser and PWA launches, focus return, blocked protocols and recovery.');
 
 // ---------------------------------------------------------------------------
 // Suite E — four-surface click wiring (SSR contract + source guards)
@@ -218,28 +169,22 @@ function renderMemberCard(instant, overrides = {}, props = {}) {
 }
 
 const memberCardSource = read('src/components/MemberCard.tsx');
-assert.match(memberCardSource, /onClick=\{handleJournalClick\}/, 'E3: the compact card wires the journal handler');
-assert.match(memberCardSource, /const handleJournalClick = \(e: React\.MouseEvent<HTMLAnchorElement>\) => \{/, 'E4: handler signature');
-assert.match(memberCardSource, /if \(e\.button !== 0 \|\| e\.ctrlKey \|\| e\.metaKey \|\| e\.shiftKey \|\| e\.altKey\) return;/, 'E5/E6: non-primary and modifier clicks bail out');
-assert.match(memberCardSource, /if \(openDiscordJournal\(member\.journal_url\)\) \{\s*e\.preventDefault\(\);\s*\}/, 'E4/E7: preventDefault only when the handoff succeeds');
+assert.match(memberCardSource, /<DiscordJournalLink\s+href=\{journalUrl\}/);
+assert.match(memberCardSource, /<DiscordJournalLink\s+href=\{cardFeedback\.journalUrl\}\s+className=/, 'No-device link opens the journal without a second assist');
+for (const [surface, href] of [
+  ['ModDrawer', 'member.journal_url'],
+  ['MyScheduleModal', 'journalUrl.trim()'],
+  ['SleepCalendarModal', 'resolvedProfile.journalUrl'],
+]) {
+  const source = read('src/components/' + surface + '.tsx').replace(/\s+/g, ' ');
+  assert.ok(source.includes('<DiscordJournalLink href={' + href + '}'), surface);
+}
+
 assert.match(memberCardSource, /\{journalLink\('min-w-0 self-stretch'\)\}/, 'E8: the compact card renders the shared journal link');
 assert.match(memberCardSource, /\{journalLink\('w-full'\)\}/, 'E8: the Details sheet renders the same shared journal link');
 
-const surfaceSources = {
-  'src/components/ModDrawer.tsx': /if \(e\.button !== 0 \|\| e\.ctrlKey \|\| e\.metaKey \|\| e\.shiftKey \|\| e\.altKey\) return;\s*if \(openDiscordJournal\(member\.journal_url\)\) e\.preventDefault\(\);/,
-  'src/components/MyScheduleModal.tsx': /if \(e\.button !== 0 \|\| e\.ctrlKey \|\| e\.metaKey \|\| e\.shiftKey \|\| e\.altKey\) return;\s*if \(openDiscordJournal\(journalUrl\.trim\(\)\)\) e\.preventDefault\(\);/,
-  'src/components/SleepCalendarModal.tsx': /if \(e\.button !== 0 \|\| e\.ctrlKey \|\| e\.metaKey \|\| e\.shiftKey \|\| e\.altKey\) return;\s*if \(openDiscordJournal\(resolvedProfile\.journalUrl\)\) e\.preventDefault\(\);/,
-};
-for (const [file, pattern] of Object.entries(surfaceSources)) {
-  const source = read(file);
-  assert.match(source, /import \{ openDiscordJournal \} from '@\/lib\/openDiscordJournal';/, `E3: ${file} imports the handoff`);
-  assert.match(source, pattern, `E3–E7: ${file} guards the click and only prevents default on success`);
-  assert.match(source, /target="_blank"[\s\S]{0,120}rel="noopener noreferrer"/, `E2: ${file} keeps target and rel`);
-}
-
 assert.match(read('src/components/ModDrawer.tsx'), /\{DISCORD_JOURNAL_REGEX\.test\(member\.journal_url\) && \(/, 'E9: ModDrawer gates the anchor on a valid url');
 assert.match(read('src/components/SleepCalendarModal.tsx'), /\{DISCORD_JOURNAL_REGEX\.test\(resolvedProfile\.journalUrl\) && \(/, 'E9: SleepCalendar gates the anchor on a valid url');
-assert.match(read('src/components/MyScheduleModal.tsx'), /openDiscordJournal\(journalUrl\.trim\(\)\)/, 'E10: MyScheduleModal passes the trimmed url');
 console.log('✅ E: journal anchors keep the web fallback and only intercept a plain left click.');
 
 // ---------------------------------------------------------------------------
@@ -247,16 +192,7 @@ console.log('✅ E: journal anchors keep the web fallback and only intercept a p
 // ---------------------------------------------------------------------------
 console.log('\n--- F. Nag-assist coupling ---');
 
-assert.match(
-  memberCardSource,
-  /if \(recordsJournalAssist\) \{\s*void handleNagJournalClick\(\);\s*\}/,
-  'F1/F3: the assist POST is started before the handoff'
-);
-assert.match(
-  memberCardSource,
-  /if \(openDiscordJournal\(member\.journal_url\)\) \{\s*e\.preventDefault\(\);\s*\}/,
-  'F3: the handoff runs after the nag call'
-);
+assert.match(memberCardSource, /onLaunch=\{recordsJournalAssist \? handleNagJournalClick : undefined\}/);
 assert.match(
   memberCardSource,
   /const handleNagJournalClick = async \(\) => \{[\s\S]*fetch\('\/api\/members\/nag-assist'[\s\S]*keepalive: true,[\s\S]*body: JSON\.stringify\(\{ sleeper_id: member\.id \}\)/,
@@ -286,39 +222,15 @@ console.log('\n--- G. Page message bridge ---');
 const pageSource = read('src/app/page.tsx');
 const layoutSource = read('src/app/layout.tsx');
 const handoffSource = read('src/components/DiscordJournalHandoff.tsx');
-assert.match(layoutSource, /<DiscordJournalHandoff \/>/, 'G1: handoff is available across app routes');
-assert.match(handoffSource, /event\.data\?\.type !== 'OPEN_DISCORD_JOURNAL'[\s\S]*handleNotificationJournal\(event\.data\.canonical, setJournal\)[\s\S]*OPEN_DISCORD_JOURNAL_ACK/);
-assert.match(handoffSource, /searchParams\.get\('action'\) === 'open-journal'[\s\S]*searchParams\.get\('journal_url'\)[\s\S]*handleNotificationJournal\(journalUrl, setJournal\)/);
-assert.match(handoffSource, /worker\.removeEventListener\('message', handleMessage\)/);
-assert.match(handoffSource, /<a href=\{journal\.appUrl\}[^>]*>\s*Open Discord\s*<\/a>/, 'G2: native recovery is a real clickable link');
-assert.match(handoffSource, /<a href=\{journal\.canonical\}[^>]*>\s*Open in browser\s*<\/a>/, 'G2: browser recovery is a real clickable link');
-
-const { handleNotificationJournal } = await import('../src/components/DiscordJournalHandoff.tsx');
-for (const { isStandalone, isActive, visibilityState, expected } of [
-  { isStandalone: true, isActive: false, visibilityState: 'visible', expected: [] },
-  { isStandalone: true, isActive: true, visibilityState: 'hidden', expected: [] },
-  { isStandalone: true, isActive: true, visibilityState: 'visible', expected: ['discord://-/channels/1/2/3'] },
-  { isStandalone: false, isActive: false, visibilityState: 'visible', expected: ['https://canary.discord.com/channels/1/2/3'] },
-]) {
-  const shown = [];
-  const assigned = [];
-  globalThis.window = {
-    navigator: { userActivation: { isActive } },
-    matchMedia: () => ({ matches: isStandalone }),
-    location: { assign(url) { assigned.push(url); } },
-  };
-  globalThis.document = { visibilityState };
-  try {
-    assert.equal(handleNotificationJournal('https://discord.com/channels/1', journal => shown.push(journal)), false);
-    assert.equal(handleNotificationJournal('https://canary.discord.com/channels/1/2/3', journal => shown.push(journal)), true);
-    assert.deepEqual(assigned, expected);
-    assert.equal(shown.length, isStandalone ? 1 : 0);
-    if (isStandalone) assert.equal(shown[0].canonical, 'https://canary.discord.com/channels/1/2/3');
-  } finally {
-    delete globalThis.window;
-    delete globalThis.document;
-  }
-}
+assert.match(layoutSource, /<DiscordJournalHandoff>\{children\}<\/DiscordJournalHandoff>/);
+assert.match(handoffSource, /OPEN_DISCORD_JOURNAL_NATIVE[\s\S]*openDiscordJournal\(event\.data\.canonical, setJournal\)[\s\S]*OPEN_DISCORD_JOURNAL_ACK/);
+assert.match(handoffSource, /searchParams\.get\('action'\) === 'open-journal'[\s\S]*searchParams\.get\('journal_url'\)[\s\S]*openDiscordJournal\(journalUrl, setJournal\)/);
+assert.match(handoffSource, /removeEventListener\('message', handleMessage\)/);
+assert.match(handoffSource, /event\.button !== 0 \|\| event\.ctrlKey \|\| event\.metaKey \|\| event\.shiftKey \|\| event\.altKey/);
+assert.match(handoffSource, /event\.preventDefault\(\);\s*onLaunch\?\.\(\);\s*openDiscordJournal\(href, showRecovery\)/);
+assert.match(handoffSource, /<a href=\{journal\.appUrl\}[^>]*>\s*Open Discord\s*<\/a>/);
+assert.match(handoffSource, /<a href=\{journal\.canonical\} target="_blank" rel="noopener noreferrer"[^>]*>\s*Open in browser\s*<\/a>/);
+assert.doesNotMatch(handoffSource, /location\.(assign|replace)|location\.href\s*=/);
 assert.match(pageSource, /if \(event\.data\?\.type === 'PUSH_DEVICE_CHANGED'\)/, 'G3: PUSH_DEVICE_CHANGED is still handled');
 assert.doesNotMatch(pageSource, /event\.data\?\.action === 'in-bed'|event\.data\.url\.includes\('action=in-bed'\)/);
 assert.match(pageSource, /navigator\.serviceWorker\.removeEventListener\('message', handleSwMessage\)/, 'G5: the listener is cleaned up');
