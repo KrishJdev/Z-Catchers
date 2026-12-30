@@ -283,7 +283,8 @@ function notifyJournalClient(client, canonical) {
     };
 
     try {
-      client.postMessage({ type: 'OPEN_DISCORD_JOURNAL', canonical }, [channel.port2]);
+      // Old pages handle the legacy message with a same-tab web redirect.
+      client.postMessage({ type: 'OPEN_DISCORD_JOURNAL_NATIVE', canonical }, [channel.port2]);
     } catch {
       finish(false);
     }
@@ -328,7 +329,7 @@ self.addEventListener('notificationclick', function (event) {
   const receivedUrl = event.notification.data?.url;
   const rawUrl = typeof receivedUrl === 'string' ? receivedUrl.trim() : '';
   const validJournal = DISCORD_JOURNAL_PATTERN.test(rawUrl);
-  const journalUrl = event.action === 'open_journal' && validJournal ? rawUrl : '';
+  const journalUrl = validJournal && (!event.action || event.action === 'open_journal') ? rawUrl : '';
   const reminder = event.action === 'nagged';
   const personal = reminder || event.action === 'in_bed' || event.action === 'wake_up';
   const ref = reminder ? event.notification.data?.reminder : event.notification.data?.sleepRef;
@@ -341,10 +342,10 @@ self.addEventListener('notificationclick', function (event) {
   if (personal) {
     // Legacy or unsupported references can only open the dashboard for review.
     targetUrl = self.location.origin;
-  } else if (!event.action) {
+  } else if (!event.action && !journalUrl) {
     if (internal && !new URL(internal).searchParams.has('action')) {
       targetUrl = internal;
-    } else if (!rawUrl || validJournal || internal) {
+    } else if (!rawUrl || internal) {
       targetUrl = self.location.origin;
     }
   }
@@ -361,23 +362,26 @@ self.addEventListener('notificationclick', function (event) {
         if (client) await client.focus().catch(() => {});
         return;
       }
-      const destination = journalUrl ? journalLaunchUrl(journalUrl) : targetUrl;
-      if (client && journalUrl) {
-        try {
-          await client.focus();
-          if (await notifyJournalClient(client, journalUrl)) return;
-        } catch {
-          return clients.openWindow?.(destination);
+      if (journalUrl) {
+        if (client) {
+          try {
+            await client.focus();
+            if (await notifyJournalClient(client, journalUrl)) return;
+          } catch {
+            // The window closed or could not be focused.
+          }
         }
+        // Keep an older or unresponsive dashboard intact.
+        return clients.openWindow?.(journalLaunchUrl(journalUrl));
       }
 
       let navigated;
       try {
-        navigated = await client?.navigate?.(destination);
+        navigated = await client?.navigate?.(targetUrl);
       } catch {
         // The selected window may have closed.
       }
-      if (!navigated) return clients.openWindow?.(destination);
+      if (!navigated) return clients.openWindow?.(targetUrl);
       // Navigation delivered the action. A denied focus must never redeliver it.
       try {
         await navigated.focus();

@@ -405,28 +405,9 @@ self.addEventListener('push', function(event) {
     self.registration.showNotification(data.title, options)
   );
 });
-
-self.addEventListener('notificationclick', function(event) {
-  event.notification.close();
-  const targetUrl = event.notification.data.url || '/';
-
-  event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(windowClients => {
-      // Check if there is already an open window, focus it and navigate
-      for (let client of windowClients) {
-        if (client.url.includes(self.location.origin) && 'focus' in client) {
-          client.focus();
-          return client.navigate(targetUrl);
-        }
-      }
-      // Otherwise open a new window which triggers native Discord app deep-linking
-      if (clients.openWindow) {
-        return clients.openWindow(targetUrl);
-      }
-    })
-  );
-});
 ```
+
+A notification body tap with a valid journal URL and the **Open My Journal** and **Nag in Discord** buttons use the same launch path. The worker focuses a Z-Catchers window and sends the validated URL in an `OPEN_DISCORD_JOURNAL_NATIVE` message. Without an acknowledgement, it opens a separate same-origin `/?action=open-journal&journal_url=…` entry point. The page consumes the query once, validates the URL again and attempts the native Discord link. Switching away cancels recovery. If the outcome is uncertain, the page offers a retry and a new-tab web link. Sleep and assist buttons retain their own action handlers.
 
 The service worker stores the device's last confirmed push endpoint, rotation credential, and repair status in IndexedDB. It commits a new credential to device storage before submitting it with an authenticated enrollment or sync. Supabase stores only its digest. Background rotation presents the credential and expected previous endpoint. A single database update preserves the subscription ID and alert preferences, and an exact retry confirms a prior success. After the Phase 4 push migration, both enrollment and rotation require a device credential. Verify active legacy bindings through the release checklist before cutover. The migration fails if an active profile still has a credentialless binding. A failed rotation leaves the last confirmed endpoint available for signed-in repair. Unlinking deletes the subscription and its credential.
 
@@ -584,8 +565,12 @@ For upgrades, apply migrations in order through [Snooze removal](supabase/migrat
 
 An existing sleep row takes precedence over a conflicting check-in receipt. A duplicate check-in or live wake reconciles the receipt under the member lock. Calendar corrections validate the sleep row and member versions and preserve newer sessions. A failed roster evidence lookup returns 503 so the client can keep the last verified view and offer Retry.
 
-New senders include interactive buttons in `actionsV2`. Older workers only see `actions`, which contains the journal shortcut when valid. During rollout, test older and updated workers with and without journals before enabling each flag. A full dispatcher run prunes expired tickets when either feature is enabled.
+Apply [push action settings](supabase/migrations/20270104_push_action_settings.sql) before deploying the new readers. Both switches default off. For an existing environment, verify the live deployment values first. In the same database session as the migration, run `SET app.personal_push_actions = 'true'` for an enabled personal flag and `SET app.community_push_actions = 'true'` for an enabled community flag. Use `'false'` for disabled flags. The migration only seeds a missing row. Verify `SELECT personal, community, revision FROM public.push_action_settings` before deploying. The migration immediately enforces the saved settings on taps, including for older senders.
 
-With `PERSONAL_PUSH_ACTIONS=true`, eligible personal bedtime and wind-down alerts offer **I'm in Bed**. Eligible wake nags offer **I'm Awake**. A valid journal adds **Open My Journal**. Otherwise the secondary slot stays empty.
+Under **Mod Panel → Advanced → Push notification actions**, the Owner can change each switch for everyone. Each action requires both its saved switch and its deployment variable to be true. Leave both variables true for normal panel control. If verification fails, reminders and journal links continue and interactive actions are unavailable. A previously delivered button may remain visible. Disabled taps require review and cannot write records. Before rolling back to environment-only senders, align both deployment values with the safe saved state and leave the database protections in place.
 
-Verify personal actions first, then enable `COMMUNITY_PUSH_ACTIONS=true`. Only **Nagged!** submits an assist. **Nag in Discord** opens the validated journal. A peer reference expires 30 minutes after the sleeper's scheduled bedtime.
+New senders include interactive buttons in `actionsV2`. Older workers only see `actions`, which contains the journal shortcut when valid. During rollout, test older and updated workers with and without journals before enabling each flag. A full dispatcher run prunes expired tickets even when both features are disabled.
+
+With **Personal sleep actions** enabled and `PERSONAL_PUSH_ACTIONS=true`, eligible personal bedtime and wind-down alerts offer **I'm in Bed**. Eligible wake nags offer **I'm Awake**. A valid journal adds **Open My Journal**. Otherwise the secondary slot stays empty.
+
+Verify personal actions first, then enable **Community actions** with `COMMUNITY_PUSH_ACTIONS=true`. Only **Nagged!** submits an assist. **Nag in Discord** opens the validated journal. A peer reference expires 30 minutes after the sleeper's scheduled bedtime.

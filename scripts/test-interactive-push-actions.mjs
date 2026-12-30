@@ -23,6 +23,8 @@ try {
     CREATE SCHEMA auth; CREATE FUNCTION auth.role() RETURNS text LANGUAGE sql AS 'SELECT current_user::text';
   `);
   await db.exec(schema);
+  const { effectivePushFlags } = await import('../src/lib/pushActionSettings.ts');
+  await db.exec('UPDATE push_action_settings SET personal=true, community=true');
   await db.exec(`INSERT INTO members (discord_username, discord_id, journal_url, bedtime_local, timezone,
     weekend_bedtime_local, weekend_wake_time_local)
     VALUES ('Fox','1003','https://discord.com/channels/1/2','23:00','America/New_York','00:30','08:00')`);
@@ -38,6 +40,7 @@ try {
     select() { return this; }, eq(key, value) { this[key] = value; return this; },
     insert(row) { this.row = row; return this; },
     async single() {
+      if (table === 'push_action_settings') return { data: await one('SELECT * FROM push_action_settings') };
       return { data: await one('INSERT INTO reminder_actions(member_id,target_id,cycle_date,bedtime,expires_at) VALUES ($1,$2,$3,$4,$5) RETURNING id', Object.values(this.row)) };
     },
     async maybeSingle() {
@@ -63,7 +66,7 @@ try {
     await sendPushNotification({ endpoint: 'fake', keys: {} }, {
       title: 'Reminder', body: 'Test', actions: pushActionsFor(action === 'in_bed' ? 'bedtime_hit' : 'wake_nag', url),
       personal: { memberId: id, version: (await profile()).updated_at, cycle, action, start },
-    });
+    }, undefined, await effectivePushFlags());
     assert.ok(!JSON.stringify(payload).includes(id));
     return { ref: payload.sleepRef, action };
   }
@@ -93,6 +96,11 @@ try {
   await db.exec('SELECT prune_reminder_actions()');
   assert.equal(await expiredCount(), 0);
   const first = await issue();
+  await db.exec('UPDATE push_action_settings SET personal=false');
+  assert.equal((await post(first)).status, 503);
+  await assert.rejects(db.query("SELECT consume_personal_push($1,$2,'in-bed',NULL)",
+    [sessionDigest(token), first.ref.slice(3)]), { code: 'PT503' });
+  await db.exec('UPDATE push_action_settings SET personal=true');
   const other = await issue();
   assert.notEqual(first.ref, other.ref);
   assert.equal((await post(first, '')).status, 401);
@@ -144,14 +152,35 @@ try {
     await sendPushNotification({ endpoint: 'fake', keys: {} }, {
       title: 'Peer', body: 'Test', actions: pushActionsFor('community_nag', url),
       peer: { recipient: foreign.id, target: id, cycle, bedtime },
-    });
+    }, undefined, await effectivePushFlags());
     assert.ok(!JSON.stringify(payload).includes(id));
     assert.deepEqual(payload.actions.map(a => a.action), url?.startsWith('https://discord.com/') ? ['open_journal'] : []);
     assert.deepEqual(payload.actionsV2.map(a => a.action), url?.startsWith('https://discord.com/') ? ['open_journal','nagged'] : ['nagged']);
     await db.exec("UPDATE reminder_actions SET expires_at=now()+interval '20 minutes'");
     return { ref: payload.reminder, action: 'nagged' };
   }
-  const peer = await assist('https://discord.com/channels/1/2');
+  const journal = 'https://discord.com/channels/1/2';
+  for (const personal of [false, true]) {
+    for (const community of [false, true]) {
+      await db.query('UPDATE push_action_settings SET personal=$1, community=$2', [personal, community]);
+      assert.deepEqual(await effectivePushFlags(), { personal, community });
+      assert.equal(!!(await issue('in_bed', null, '2026-03-07', journal)).ref, personal);
+      assert.deepEqual(payload.actions.map(item => item.action), ['open_journal']);
+      await sendPushNotification({ endpoint: 'fake', keys: {} }, {
+        title: 'Peer', body: 'Test', actions: pushActionsFor('community_nag', journal),
+        peer: { recipient: foreign.id, target: id, cycle: '2026-03-07', bedtime },
+      }, undefined, await effectivePushFlags());
+      assert.equal(!!payload.reminder, community);
+      assert.deepEqual(payload.actions.map(item => item.action), ['open_journal']);
+    }
+  }
+  const peer = await assist(journal);
+  await db.exec('UPDATE push_action_settings SET community=false');
+  assert.equal((await post(peer, foreignToken)).status, 503);
+  await assert.rejects(db.query('SELECT consume_assist($1,$2,$3,$4,$5)',
+    [sessionDigest(foreignToken), peer.ref.slice(3), '2026-03-07', bedtime.toISO(), (await profile()).updated_at]),
+    { code: 'PT503' });
+  await db.exec('UPDATE push_action_settings SET community=true');
   // Upgrade an existing installation with both a pending snooze and a live assist.
   await db.exec(read('supabase/migrations/20261230_push_snooze.sql'));
   const selfTicket = `INSERT INTO reminder_actions(member_id,target_id,cycle_date,bedtime,expires_at)

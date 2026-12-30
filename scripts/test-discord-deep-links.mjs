@@ -9,7 +9,6 @@ import {
   toDiscordAppUrl,
 } from '../src/lib/discordLinks.ts';
 import { pushActionsFor } from '../src/lib/pushActions.ts';
-import { handleNotificationJournal } from '../src/components/DiscordJournalHandoff.tsx';
 
 console.log('🧪 Discord journal deep links + push action audiences\n');
 
@@ -310,7 +309,7 @@ const appClient = (origin = 'https://app.test', { acknowledge = true } = {}) => 
   assert.ok(result.notification.closeCalled, 'D7: notification.close() is called');
   assert.deepEqual(client.events, ['focus', 'message'], 'D8: the live window is focused before delivery');
   assert.deepEqual(plain(client.message), {
-    type: 'OPEN_DISCORD_JOURNAL',
+    type: 'OPEN_DISCORD_JOURNAL_NATIVE',
     canonical: 'https://discord.com/channels/1/2',
   }, 'D8/D16: message shape is exactly {type, canonical} with the raw payload url');
   assert.equal(result.opened.length, 0, 'D8: no openWindow when the page can run the handoff');
@@ -375,33 +374,12 @@ const appClient = (origin = 'https://app.test', { acknowledge = true } = {}) => 
 }
 
 {
-  const shown = [];
-  const locationAssignments = [];
-  globalThis.window = {
-    navigator: { userActivation: { isActive: false } },
-    matchMedia: () => ({ matches: true }),
-    location: { assign(url) { locationAssignments.push(url); } },
-  };
-  try {
-    const client = {
-      ...appClient(),
-      postMessage(message, ports) {
-        assert.equal(this.focused, true, 'D15: worker awaits focus before posting to a warm client');
-        this.message = message;
-        assert.ok(handleNotificationJournal(message.canonical, journal => shown.push(journal)));
-        ports?.[0]?.postMessage({ type: 'OPEN_DISCORD_JOURNAL_ACK' });
-      },
-    };
-    const url = 'https://ptb.discord.com/channels/1/2/3';
-    const result = await click({ action: 'open_journal', url: '  ' + url + '  ', windowClients: [client] });
-    assert.equal(result.opened.length, 0, 'D15: a warm journal button reuses the focused app');
-    assert.equal(client.message?.type, 'OPEN_DISCORD_JOURNAL');
-    assert.equal(shown[0].appUrl, 'discord://-/channels/1/2/3');
-    assert.equal(shown[0].canonical, url);
-    assert.deepEqual(locationAssignments, [], 'D15: a notification message alone does not attempt scripted navigation');
-  } finally {
-    delete globalThis.window;
-  }
+  const client = appClient();
+  const url = 'https://ptb.discord.com/channels/1/2/3';
+  const result = await click({ action: '', url: '  ' + url + '  ', windowClients: [client] });
+  assert.deepEqual(client.events, ['focus', 'message'], 'D15: body taps focus the dashboard without reloading');
+  assert.deepEqual(plain(client.message), { type: 'OPEN_DISCORD_JOURNAL_NATIVE', canonical: url });
+  assert.deepEqual(result.opened, []);
 }
 
 for (const url of ['https://discord.com/channels/1', 'https://[', 'https://example.test/channels/1/2']) {
@@ -425,26 +403,8 @@ for (const url of ['https://discord.com/channels/1', 'https://[', 'https://examp
     url: 'https://discord.com/channels/1/2',
     windowClients: [staleClient],
   });
-  assert.equal(new URL(staleClient.navigatedUrl).searchParams.get('action'), 'open-journal', 'D16: a non-acknowledging receiver is navigated to the journal entry point');
-  assert.equal(new URL(staleClient.navigatedUrl).searchParams.get('journal_url'), 'https://discord.com/channels/1/2', 'D16: the fallback preserves the validated journal URL');
-  assert.equal(staleClient.focused, true, 'D16: the successfully navigated stale client is focused');
-  assert.deepEqual(staleClient.events, ['focus', 'message', 'navigate', 'focus'], 'D16: successful recovery navigation awaits focus on the returned client');
-  assert.equal(result.opened.length, 0, 'D16: a navigable stale client is reused for fallback');
-}
-
-{
-  const staleClient = appClient('https://app.test', { acknowledge: false });
-  staleClient.navigate = function (url) {
-    this.navigatedUrl = url;
-    this.events.push('navigate');
-    return Promise.resolve(null);
-  };
-  const result = await click({
-    action: 'open_journal',
-    url: 'https://discord.com/channels/1/2',
-    windowClients: [staleClient],
-  });
-  assert.equal(result.opened.length, 1, 'D16: failed navigation falls back to clients.openWindow');
+  assert.deepEqual(staleClient.events, ['focus', 'message'], 'D16: never navigate a stale dashboard');
+  assert.equal(result.opened.length, 1, 'D16: a stale receiver gets a separate app window');
   const launchUrl = new URL(result.opened[0]);
   assert.equal(launchUrl.searchParams.get('action'), 'open-journal', 'D16: openWindow preserves the journal entry action');
   assert.equal(launchUrl.searchParams.get('journal_url'), 'https://discord.com/channels/1/2', 'D16: openWindow preserves the validated journal URL');

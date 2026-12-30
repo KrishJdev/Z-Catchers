@@ -33,7 +33,7 @@ import {
   DAY_KEYS,
   WEEKDAY_TO_DAY_KEY,
 } from '@/lib/timezone';
-import { openDiscordJournal } from '@/lib/openDiscordJournal';
+import { DiscordJournalLink } from '@/components/DiscordJournalHandoff';
 
 const DAY_LABELS: Record<DayKey, { short: string; full: string }> = {
   mon: { short: 'Mon', full: 'Monday' },
@@ -638,14 +638,10 @@ export function SleepCalendarModal({
           ) : (
             <div className="mt-1 flex flex-wrap items-center gap-x-2">
               {DISCORD_JOURNAL_REGEX.test(resolvedProfile.journalUrl) && (
-                <a href={resolvedProfile.journalUrl} target="_blank" rel="noopener noreferrer"
-                  onClick={(e) => {
-                    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-                    if (openDiscordJournal(resolvedProfile.journalUrl)) e.preventDefault();
-                  }}
+                <DiscordJournalLink href={resolvedProfile.journalUrl}
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-lg px-2 text-sm font-semibold text-status-amber hover:bg-night-elevated">
                   <ExternalLink className="h-4 w-4" aria-hidden="true" /> Open journal
-                </a>
+                </DiscordJournalLink>
               )}
               {onToggleStar && resolvedProfile.id && (
                 <button type="button" onClick={() => {
