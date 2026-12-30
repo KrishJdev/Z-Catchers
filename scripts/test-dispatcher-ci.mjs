@@ -8,7 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { parseEnv } from 'node:util';
 import { createClient } from '@supabase/supabase-js';
 import { DateTime } from 'luxon';
-import webpush from 'web-push';
+import { generateVAPIDKeys } from 'web-push';
 import { unitTestEnvironment } from '../src/lib/environmentIsolation.mjs';
 import {
   insertLegacyNovemberFixtures, novemberAccounts, seedNovemberFixtures,
@@ -44,7 +44,7 @@ const discordAccounts = {
 };
 assert.equal(new Set(Object.values(discordAccounts)).size, Object.keys(discordAccounts).length,
   'Each smoke-test Discord account needs a distinct ID');
-const { publicKey, privateKey } = webpush.generateVAPIDKeys();
+const { publicKey, privateKey } = generateVAPIDKeys();
 const localSupabase = parseEnv(execFileSync(
   'supabase', ['status', '--workdir', workdir, '-o', 'env'], { encoding: 'utf8' },
 ));

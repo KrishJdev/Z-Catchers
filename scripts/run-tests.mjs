@@ -37,6 +37,7 @@ const UNIT_TESTS = [
   'test-pin-rate-limiting.mjs',
   'test-profile-and-schedule-tab.mjs',
   'test-push-and-cron.mjs',
+  'test-push-endpoint.mjs',
   'test-push-unsubscribe-security.mjs',
   'test-push-subscription-rotation.mjs',
   'test-push-worker-repair.mjs',
