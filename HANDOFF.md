@@ -1,3 +1,18 @@
+# Z Catchers member feedback handoff
+
+Updated 2027-01-01T21:04:26Z on `feature/member-action-feedback`. Implementation commit `94e717d` follows the local integration of #187 and #186 at `ecfab8c`.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Phase 3 member actions and settings | DONE | Review on a signed-in device before release. |
+
+- All 72 unit suites passed. TypeScript, the production build and diff checks passed. Nine focused suites also passed after the final edits. No live notification delivery or authenticated device test was run.
+- Added `src/lib/memberResponse.ts`. Updated `src/lib/errors.ts`, `src/lib/errorMessages.ts` and `src/lib/pushClient.ts` for safe messages, old client compatibility and recovery.
+- Updated `route.ts` under `src/app/api/members/` for in-bed, wake-up, quick-sleep, update-schedule, cancel-pending, nag-assist and nag-notif, plus `src/app/api/push/test/route.ts`. No database changes.
+- Updated `src/app/page.tsx` and the components MemberCard, MyScheduleModal, PinnedSelfActionBar, PushModal and SleepCalendarModal in `src/components/`. Unconfirmed submissions require a status read before retrying. Device binding and aggregate assist counts cannot verify individual receipt.
+- Updated `scripts/test-action-feedback.mjs`, `scripts/test-pinned-self-action-bar.mjs`, `scripts/test-state-sync-audit.mjs`, `scripts/test-wake-up-nag.mjs` and this handoff. No files deleted.
+- Next, integrate after #186 and #187. Check interrupted saves, expired sessions, a wake correction spanning a month boundary, and device repair in a signed-in preview. Keep moderator tools separate.
+
 # Z Catchers handoff for shared action feedback
 
 > **Last Updated:** 2027-01-01T20:45:26Z
