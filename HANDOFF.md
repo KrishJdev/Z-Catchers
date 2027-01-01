@@ -1,3 +1,18 @@
+# Z Catchers handoff for shared action feedback
+
+> **Last Updated:** 2027-01-01T20:45:26Z
+> **Active working branch:** `feature/shared-action-feedback` from `dev` at `5187eb6`. Implementation on GitHub at `ac673c8`.
+> **Verification:** All 72 unit suites, TypeScript, production build and diff checks passed. The combined checkout with #186 passed the production build, typecheck and action feedback, sleep history, wake durability and guided tour tests.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Phase 2 shared feedback | DONE | Phase 3 can adopt the shared helpers on member actions and settings. |
+
+- Added `src/lib/errors.ts` for typed codes and HTTP response normalization, `src/lib/errorMessages.ts` for safe copy and the legacy error field, and `src/components/ActionFeedback.tsx` for persistent alerts and recovery controls.
+- Migrated history reads in `src/app/api/members/sleep-history/route.ts` and `src/components/SleepCalendarModal.tsx`. Private responses stay uncached. No database changes.
+- Registered `scripts/test-action-feedback.mjs` in `scripts/run-tests.mjs`. Reused the pending schedule fixture correction from #186 in `scripts/test-moderation-live-roles.mjs` so this branch can run independently.
+- Next, map member action errors at the API boundary. Use `responseError(status, body, { write: true })` for mutations, including status 0 on lost connections. Wire checkStatus to a read before offering to submit again. Keep pending form values and use the existing durable-save guards.
+
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
 > **Last Updated:** 2026-12-30T20:55:13Z
