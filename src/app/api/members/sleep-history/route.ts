@@ -1,11 +1,18 @@
+import { apiError } from '@/lib/errorMessages';
 import { getRequestSession, ownsDiscordProfile } from '@/lib/auth';
 import { punishmentResponse } from '@/lib/punishments';
-import { isSupabaseConfigured, isTestMemberFixture, supabaseAdmin, getMemberSleepLogs, SleepLog, getMemberByIdSafe } from '@/lib/db';
+import { MemberNotFoundError, isSupabaseConfigured, isTestMemberFixture, supabaseAdmin, getMemberSleepLogs, SleepLog, getMemberByIdSafe } from '@/lib/db';
 import { DateTime } from 'luxon';
 import { toValidLuxonZone } from '@/lib/timezone';
 import { isDemoSeedMember, generateDemoSleepLogs } from '@/lib/demoSeed';
 import { calculateSleepStreak, checkCooldownPromotion, computeMemberState, getMemberCalendarDate, resolveActiveSleepCycleWindow, getScheduleForDay } from '@/lib/sleepEngine';
 import { resolveMemberStrikeCounts } from '@/lib/strikes';
+
+function historyErrorResponse(code: 'UNAUTHORIZED' | 'MEMBER_REQUIRED' | 'MEMBER_UNAVAILABLE' |
+  'INVALID_MONTH' | 'HISTORY_UNAVAILABLE') {
+  const { body, status } = apiError({ code });
+  return punishmentResponse(body, status);
+}
 
 const MONTH_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -48,20 +55,21 @@ function calculateAverageTime(times: string[], anchorAtNoon = false): string | n
 export async function GET(request: Request) {
   try {
     const session = await getRequestSession(request);
-    if (!session) return punishmentResponse({ error: 'Sign in with Discord.' }, 401);
+    if (!session) return historyErrorResponse('UNAUTHORIZED');
     const { searchParams } = new URL(request.url);
     const memberId = searchParams.get('memberId');
     const monthParam = searchParams.get('month');
 
     if (!memberId) {
-      return punishmentResponse({ error: 'Missing required query parameter: memberId' }, 400);
+      return historyErrorResponse('MEMBER_REQUIRED');
     }
 
     // Fetch target member
     const { data: rawMember, error: memberErr } = await getMemberByIdSafe(memberId, { requireFresh: true });
 
-    if (memberErr || !rawMember?.is_active) {
-      return punishmentResponse({ error: 'Member not found' }, 404);
+    if (memberErr && !(memberErr instanceof MemberNotFoundError)) return historyErrorResponse('HISTORY_UNAVAILABLE');
+    if (!rawMember?.is_active) {
+      return historyErrorResponse('MEMBER_UNAVAILABLE');
     }
 
     const isOwnProfile = ownsDiscordProfile(session, rawMember);
@@ -73,10 +81,7 @@ export async function GET(request: Request) {
     const targetMonth = monthParam ? monthParam.trim() : localMonth;
     const monthStart = DateTime.fromISO(`${targetMonth}-01`, { zone: 'utc' });
     if (!MONTH_REGEX.test(targetMonth) || !monthStart.isValid || monthStart.year === 0) {
-      return punishmentResponse(
-        { error: 'Invalid month format. Expected YYYY-MM (e.g. 2026-11).' },
-        400
-      );
+      return historyErrorResponse('INVALID_MONTH');
     }
 
     const startCycleDate = `${targetMonth}-01`;
@@ -85,7 +90,7 @@ export async function GET(request: Request) {
     // Fetch sleep logs for target month
     let { data: sleepLogs, error: historyError } = await getMemberSleepLogs(member.id, startCycleDate, endCycleDate);
 
-    const unavailable = () => punishmentResponse({ error: 'Sleep history is unavailable. Please retry.' }, 503);
+    const unavailable = () => historyErrorResponse('HISTORY_UNAVAILABLE');
     if (historyError) return unavailable();
 
     // Older clients could commit a receipt without a sleep row. Never write on a history read.
@@ -269,8 +274,7 @@ export async function GET(request: Request) {
         summary: { totalLoggedNights, avgDurationMinutes, avgBedtime, avgWakeTime, onTimePercentage },
       }),
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return punishmentResponse({ error: message }, 503);
+  } catch {
+    return historyErrorResponse('HISTORY_UNAVAILABLE');
   }
 }

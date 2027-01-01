@@ -1,5 +1,8 @@
 'use client';
 
+import { ActionFeedback } from '@/components/ActionFeedback';
+import { errorFeedback } from '@/lib/errorMessages';
+import { responseError, type ActionError } from '@/lib/errors';
 import { ResponsiveDialog } from '@/components/ResponsiveDialog';
 import { MemberPunishmentList } from '@/components/PunishmentList';
 import { MemberMetastrikeHistory } from '@/components/MemberMetastrikeHistory';
@@ -177,7 +180,7 @@ export function SleepCalendarModal({
 }: SleepCalendarModalProps) {
   const [data, setData] = useState<SleepHistoryData | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ActionError | null>(null);
   const [activeTab, setActiveTab] = useState(initialTab);
   const [strikeHistory, setStrikeHistory] = useState<{
     memberId: string;
@@ -254,19 +257,24 @@ export function SleepCalendarModal({
         const params = new URLSearchParams({ memberId: mId });
         if (monthStr) params.set('month', monthStr);
         const res = await fetch(`/api/members/sleep-history?${params}`, { cache: 'no-store' });
-        const json = await res.json();
-        if (requestSeqRef.current !== requestId) {
+        const json = await res.json().catch(() => null);
+        if (requestSeqRef.current !== requestId) return;
+        if (!res.ok) {
+          setError(responseError(res.status, json, {
+            fallback: 'HISTORY_UNAVAILABLE',
+            retryAfter: res.headers.get('Retry-After'),
+          }));
           return;
         }
-        if (!res.ok) {
-          throw new Error(json.error || 'Failed to load sleep history');
+        if (!json?.member || json.member.id !== mId || !Array.isArray(json.logs) || typeof json.month !== 'string') {
+          setError({ code: 'HISTORY_UNAVAILABLE' });
+          return;
         }
         setData(json);
         setError(null);
-      } catch (err: unknown) {
+      } catch {
         if (requestSeqRef.current === requestId) {
-          const message = err instanceof Error ? err.message : 'Unknown error';
-          setError(message);
+          setError({ code: navigator.onLine === false ? 'OFFLINE' : 'HISTORY_UNAVAILABLE' });
         }
       } finally {
         if (requestSeqRef.current === requestId) {
@@ -576,6 +584,10 @@ export function SleepCalendarModal({
     }
   };
 
+  const retryHistory = () => {
+    if (activeTargetId) void fetchHistory(activeTargetId, calendarTimezone ? currentMonth : requestMonth);
+  };
+
   if (!isOpen) return null;
 
   const timezone = formatGmtOffset(resolvedProfile.timezone);
@@ -700,15 +712,8 @@ export function SleepCalendarModal({
                 </div>
                 {loading && <p role="status" className="py-6 text-center text-sm text-cream-secondary">Loading sleep logs…</p>}
                 {error && (
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 rounded-xl border border-status-coral/40 bg-status-coral/10 px-3 py-2">
-                    <p role="alert" className="text-sm text-status-coral [overflow-wrap:anywhere]">{error}</p>
-                    {activeTargetId && (
-                      <button type="button" onClick={() => void fetchHistory(activeTargetId, calendarTimezone ? currentMonth : requestMonth)}
-                        className="min-h-[44px] text-sm font-semibold text-status-amber underline">
-                        Retry sleep logs
-                      </button>
-                    )}
-                  </div>
+                  <ActionFeedback feedback={errorFeedback(error)} busy={loading}
+                    actions={activeTargetId ? { retry: retryHistory, refresh: retryHistory } : undefined} />
                 )}
 
                 {!loading && !error && (
