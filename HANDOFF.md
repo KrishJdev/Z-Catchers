@@ -1,3 +1,16 @@
+# Z Catchers moderator feedback handoff
+
+Updated 2027-01-01T21:23:51Z on `feature/moderator-action-feedback`. Implementation commit `79a1f3e` builds on Phase 3 at `228f9eb`.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Phase 4 moderator and owner feedback | DONE | Review recovery on a signed-in preview before release. |
+
+- All 72 suites passed in `npm run test:unit`. Nine focused suites passed after queue and settings changes. The final action feedback, moderation drawer and punishment screen checks passed, as did `npx tsc --noEmit`, the production build and diff checks.
+- Added `src/lib/modFeedback.ts` and `src/lib/modResponse.ts`. Updated `src/lib/errors.ts`, `src/lib/errorMessages.ts`, `scripts/test-action-feedback.mjs` and the four route handlers in `src/app/api/mod/`, `metastrikes/`, `punishments/` and `webhook/`. Failed responses retain HTTP status and safe legacy text. Successful payloads keep their original shape.
+- Updated `src/components/` files ActionFeedback.tsx, ModDrawer.tsx, CommunityAdmissionControls.tsx, ModeratorStrikeReview.tsx, ModeratorMetastrikeQueue.tsx, ModeratorPunishmentQueue.tsx, PushActionControl.tsx and Appearance.tsx. Updated this handoff. No files deleted or schema changes.
+- Next, integrate after Phase 3. On a signed-in preview check a lost save response, a concurrent decision, and a 428 Discord consent prompt. Use the queue detail reads with request_id or punishment_id to verify decisions. Webhook configuration cannot confirm message delivery. Check Discord before resending. No live moderation or webhook sends were performed.
+
 # Z Catchers member feedback handoff
 
 Updated 2027-01-01T21:04:26Z on `feature/member-action-feedback`. Implementation commit `94e717d` follows the local integration of #187 and #186 at `ecfab8c`.
