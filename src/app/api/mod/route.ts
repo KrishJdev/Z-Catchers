@@ -1,3 +1,4 @@
+import { modRoute } from '@/lib/modResponse';
 import { ownerSettings, readPushSettings } from '@/lib/pushActionSettings';
 import { NextResponse } from 'next/server';
 import {
@@ -65,7 +66,7 @@ async function setModerator(actor: StaffActor, body: Record<string, unknown>) {
  * @param request - Incoming HTTP request with a linked Discord session
  * @returns JSON response containing list of all members
  */
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   const params = new URL(request.url).searchParams;
   const review = params.get('view') === 'strike_month';
   try {
@@ -171,7 +172,7 @@ export async function GET(request: Request) {
  * @param request - Incoming HTTP request with action name, moderator credentials, and action payload
  * @returns JSON response with action execution results
  */
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   let datedCorrection = false;
   try {
     const origin = request.headers.get('origin');
@@ -719,3 +720,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
+
+export const GET = modRoute(handleGET);
+export const POST = modRoute(handlePOST);

@@ -1,10 +1,11 @@
+import { modRoute } from '@/lib/modResponse';
 import { isSameOriginMutation, verifyModeratorSession } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/db';
 import { loadMetastrikeCycleContext, metastrikeResponse } from '@/lib/metastrikes';
 import { staffIdentity } from '@/lib/moderation';
 import { punishmentResponse, UUID_PATTERN } from '@/lib/punishments';
 
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   const auth = await verifyModeratorSession(request);
   if (!auth.authorized) return punishmentResponse({ error: auth.error }, auth.status);
   const params = new URL(request.url).searchParams;
@@ -21,7 +22,7 @@ export async function GET(request: Request) {
   return metastrikeResponse(data, error);
 }
 
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   if (!isSameOriginMutation(request)) return punishmentResponse({ error: 'Use a same-origin request.' }, 403);
   const auth = await verifyModeratorSession(request);
   if (!auth.authorized) return punishmentResponse({ error: auth.error }, auth.status);
@@ -57,3 +58,6 @@ export async function POST(request: Request) {
   const { data, error } = await supabaseAdmin.rpc('decide_metastrike', args);
   return metastrikeResponse(data, error);
 }
+
+export const GET = modRoute(handleGET);
+export const POST = modRoute(handlePOST);

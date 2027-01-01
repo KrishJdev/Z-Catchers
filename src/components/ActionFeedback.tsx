@@ -13,11 +13,12 @@ const labels = { retry: 'Retry', refresh: 'Refresh', checkStatus: 'Check status'
 const control = 'inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg px-2 font-semibold text-status-amber underline focus-visible:ring-2 focus-visible:ring-status-amber';
 
 // Recovery handlers belong to the caller. A failed write must never automatically retry.
-export function ActionFeedback({ feedback, actions, busy = false, id }: {
+export function ActionFeedback({ feedback, actions, busy = false, id, signInHref }: {
   feedback: Feedback;
   actions?: Partial<Record<Exclude<Recovery, 'signIn'>, () => void>>;
   busy?: boolean;
   id?: string;
+  signInHref?: '/api/auth/discord?prompt=consent';
 }) {
   const { tone, message, recovery } = feedback;
   const [Icon, style] = variants[tone];
@@ -29,7 +30,7 @@ export function ActionFeedback({ feedback, actions, busy = false, id }: {
           className="min-w-0 text-cream-primary [overflow-wrap:anywhere]">{message}</p>
       </div>
       {recovery === 'signIn' ? (
-        <a className={control} href="/api/auth/discord">Sign in with Discord</a>
+        <a className={control} href={signInHref ?? '/api/auth/discord'}>Sign in with Discord</a>
       ) : recovery && actions?.[recovery] ? (
         <button type="button" className={control} disabled={busy} onClick={actions[recovery]}>
           {busy ? 'Please wait' : labels[recovery]}

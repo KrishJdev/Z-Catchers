@@ -1,4 +1,7 @@
 'use client';
+import { ActionFeedback } from './ActionFeedback';
+import { checkModRecord, modFailure } from '@/lib/modFeedback';
+import type { Feedback } from '@/lib/errorMessages';
 
 import { getPunishmentDeadlineOptions, punishmentDeadlineInputValue } from '@/lib/sleepEngine';
 import React, { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -20,6 +23,8 @@ type Task = Punishment & { member_id: string; member_name: string };
 type QueuePage = { items: Task[]; next_offset: number | null };
 type TaskResult = { item: Task; open_count: number };
 type TaskAction = 'assign' | 'edit' | 'complete' | 'pardon';
+
+class DeadlineError extends Error {}
 
 const endpoint = '/api/mod/punishments';
 const buttonStyle = 'min-h-[44px] rounded-lg border border-night-border bg-night-surface px-3 py-2 text-sm font-semibold text-cream-primary hover:border-status-amber/50 disabled:opacity-50';
@@ -59,7 +64,7 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
   const [loading, setLoading] = useState(true);
   const [queueFailure, setQueueFailure] = useState<PunishmentReadFailure | null>(null);
   const [pageRetry, setPageRetry] = useState<{ status: QueueStatus; offset: number } | null>(null);
-  const [actionError, setActionError] = useState('');
+  const [actionError, setActionError] = useState<Feedback | null>(null);
   const [editor, setEditor] = useState<{ item: Task; action: TaskAction } | null>(null);
   const [deadlineInput, setDeadlineInput] = useState('');
   const [deadlineOccurrence, setDeadlineOccurrence] = useState('');
@@ -138,27 +143,27 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!editor || busy) return;
+    if (!editor || busy || actionError?.recovery) return;
     const fields = new FormData(event.currentTarget);
     setBusy(true);
-    setActionError('');
+    setActionError(null);
     try {
       const { item, action } = editor;
       const editingTask = action === 'assign' || action === 'edit';
       let dueAt: string | undefined;
       if (editingTask && deadlineInput && (deadlineChanged || deadlineOccurrence)) {
         const options = getPunishmentDeadlineOptions(deadlineInput, item.member_timezone);
-        if (!options) throw new Error("Choose a date and time that exists in the member's timezone.");
+        if (!options) throw new DeadlineError("Choose a date and time that exists in the member's timezone.");
         if (deadlineOccurrence) {
           dueAt = options.future.find(option => option.instant === deadlineOccurrence)?.instant;
           if (!dueAt) {
             setDeadlineOccurrence('');
-            throw new Error('That occurrence has passed. Choose a future completion deadline.');
+            throw new DeadlineError('That occurrence has passed. Choose a future completion deadline.');
           }
         } else if (options.future.length === 1) {
           dueAt = options.future[0].instant;
         } else {
-          throw new Error(options.future.length === 0
+          throw new DeadlineError(options.future.length === 0
             ? 'Choose a completion deadline in the future.'
             : 'Choose a UTC offset for this repeated time.');
         }
@@ -173,23 +178,52 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
           ...(editingTask && { title: fields.get('title'), instructions: fields.get('instructions'), due_at: dueAt }),
         }),
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => null);
       if (response.status === 401 || response.status === 403) onAccessChanged?.();
-      if (response.status === 409) {
-        setEditor(null);
-        setLoading(true);
-        setAttempt(value => value + 1);
+      if (!response.ok || data?.item?.id !== item.id || !Number.isSafeInteger(data.open_count)) {
+        setActionError(modFailure(response, data));
+        return;
       }
-      if (!response.ok) throw new Error(data.error || 'Could not save the task.');
       setResult(data);
       setEditor(null);
       setLoading(true);
       setAttempt(value => value + 1);
       void onTaskChanged();
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Could not save the task.');
+      setActionError(error instanceof DeadlineError ? { tone: 'error', message: error.message } : modFailure());
     } finally {
       setBusy(false);
+    }
+  };
+
+  // A task can move between pages or leave the queue while a request is in flight.
+  const checkTask = async () => {
+    if (!editor || busy) return;
+    const { item } = editor;
+    const controller = new AbortController();
+    requestRef.current = controller;
+    setBusy(true);
+    try {
+      const result = await checkModRecord('punishments', item, controller.signal);
+      if (controller.signal.aborted) return;
+      if ('failure' in result) {
+        setActionError(result.failure);
+        if (result.denied) onAccessChanged?.();
+        return;
+      }
+      const latest = 'item' in result ? result.item : null;
+      if (!latest || latest.status !== item.status || latest.title !== item.title ||
+          latest.instructions !== item.instructions || latest.due_at !== item.due_at ||
+          latest.metastrike_hold !== item.metastrike_hold) {
+        setEditor(null);
+        setActionError({ tone: 'info', message: 'The task changed. Review the refreshed queue before taking another action.' });
+        refreshQueue();
+        void onTaskChanged();
+        return;
+      }
+      setActionError({ tone: 'info', message: 'The saved task is unchanged. Review your draft before submitting again.' });
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
     }
   };
 
@@ -197,7 +231,7 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
     setEditor({ item, action });
     setDeadlineInput(punishmentDeadlineInputValue(item.due_at, item.member_timezone));
     setDeadlineOccurrence('');
-    setActionError('');
+    setActionError(null);
     setResult(null);
   };
 
@@ -205,6 +239,8 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
     setLoading(true);
     setAttempt(value => value + 1);
   };
+  const actionNotice = actionError && <ActionFeedback feedback={actionError} busy={busy}
+    actions={{ checkStatus: checkTask, refresh: checkTask, retry: checkTask }} signInHref="/api/auth/discord?prompt=consent" />;
   const emptyQueue = sections.every(({ status }) =>
     pages[status]?.items.length === 0 && pages[status]?.next_offset === null);
   return (
@@ -215,7 +251,7 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
           {' · '}Punishment #{result.item.threshold_number}{result.item.title && ` · ${result.item.title}`} · {punishmentStatus[result.item.status]} · {result.open_count} open
         </p>
       )}
-      {actionError && !editor && <p role="alert" className="text-sm text-status-coral">{actionError}</p>}
+      {!editor && actionNotice}
       {loading && <p role="status" className={queueNotice}>Loading punishments…</p>}
       {!loading && queueFailure && <PunishmentReadNotice failure={queueFailure} onRetry={refreshQueue} />}
       {!loading && !queueFailure && (
@@ -282,14 +318,16 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
                             )}
                           </>
                         )}
-                        {actionError && <p role="alert" className="text-sm text-status-coral">{actionError}</p>}
+                        {actionNotice}
                         <div className="flex flex-wrap gap-2">
-                          <button type="submit" autoFocus={editor.action === 'complete'} disabled={busy} className={buttonStyle}>
+                          <button type="submit" autoFocus={editor.action === 'complete'} disabled={busy || Boolean(actionError?.recovery)} className={buttonStyle}>
                             {busy ? 'Saving…' : editor.action === 'complete' ? 'Confirm completion' : editor.action === 'pardon' ? 'Confirm pardon' : 'Save task'}
                           </button>
                           <button type="button" disabled={busy} className={buttonStyle} onClick={() => {
                             returnFocus.current = { id: item.id, action: editor.action };
                             setEditor(null);
+                            if (actionError?.recovery) refreshQueue();
+                            setActionError(null);
                           }}>Cancel</button>
                         </div>
                       </form>

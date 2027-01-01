@@ -1,4 +1,7 @@
 'use client';
+import { ActionFeedback } from './ActionFeedback';
+import { modFailure } from '@/lib/modFeedback';
+import type { Feedback } from '@/lib/errorMessages';
 
 function DiscordIcon({ className = 'w-4 h-4' }: { className?: string }) {
   return (
@@ -122,10 +125,9 @@ export function ModDrawer({
   const [maskedWebhookUrl, setMaskedWebhookUrl] = useState<string | null>(null);
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [sendingDigest, setSendingDigest] = useState(false);
-  const [webhookStatusMessage, setWebhookStatusMessage] = useState<{
-    type: 'success' | 'error';
-    text: string;
-  } | null>(null);
+  const [webhookStatusMessage, setWebhookStatusMessage] = useState<Feedback | null>(null);
+  const [webhookReadError, setWebhookReadError] = useState<Feedback | null>(null);
+  const [checkDiscord, setCheckDiscord] = useState(false);
 
   // Moderator roster data (includes inactive and pending members)
   const [modMembers, setModMembers] = useState<ModerationRosterMember[]>([]);
@@ -162,7 +164,9 @@ export function ModDrawer({
   // UI status feedback
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [reauthRequired, setReauthRequired] = useState(false);
+  const [issue, setIssue] = useState<Feedback | null>(null);
+  const blocked = Boolean(issue?.recovery);
+  const busy = blocked || Boolean(actionLoadingId) || savingRoleChange;
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const isModUser = Boolean(currentUser?.is_moderator);
@@ -174,15 +178,19 @@ export function ModDrawer({
     ? isOwner && member.is_active
     : member.role === 'member' || (isOwner && member.role === 'moderator')), [isModUser, actorId, isOwner]);
   async function readActionResponse(response: Response) {
-    if (response.status === 428) setReauthRequired(true);
-    return response.json();
+    const data = await response.json().catch(() => null);
+    if (!response.ok || data?.success !== true) {
+      setIssue(modFailure(response, data));
+      return null;
+    }
+    return data;
   }
 
   const selectedMember = modMembers.find(member => member.id === selectedMemberId);
   const strikeReviewMember = isModUser && selectedMember?.id === strikeReviewMemberId && selectedMember.can_review_strikes
     ? selectedMember : undefined;
   const activeEditor = selectedMember && editingMember?.id === selectedMember.id &&
-    editingMember.role === selectedMember.role && canManage(selectedMember) && !rosterRefreshFailed
+    editingMember.role === selectedMember.role && canManage(selectedMember)
     ? editingMember : null;
 
   useEffect(() => {
@@ -216,6 +224,7 @@ export function ModDrawer({
       setModMembers(roster);
       setRosterStatus('ready');
       setRosterRefreshFailed(false);
+      return true;
     } catch (err) {
       if (request !== rosterRequest.current) return;
       console.error('Failed to load moderator roster:', err);
@@ -240,13 +249,16 @@ export function ModDrawer({
     try {
       const res = await fetch('/api/mod/webhook', { cache: 'no-store' });
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
-      if (res.ok) {
-        const data = await res.json();
-        setWebhookConfigured(data.configured);
-        setMaskedWebhookUrl(data.maskedUrl);
+      const data = await res.json().catch(() => null);
+      if (!res.ok || typeof data?.configured !== 'boolean') {
+        setWebhookReadError(modFailure(res, data, false));
+        return;
       }
-    } catch (err) {
-      console.error('Failed to load webhook status:', err);
+      setWebhookReadError(null);
+      setWebhookConfigured(data.configured);
+      setMaskedWebhookUrl(data.maskedUrl);
+    } catch {
+      setWebhookReadError(modFailure(undefined, null, false));
     }
   }, [onAccessChanged]);
 
@@ -258,6 +270,7 @@ export function ModDrawer({
     setConfirmation(null);
     setPurgeReason(null);
     setModMembers([]);
+    setIssue(null);
     setRosterStatus('loading');
     setRosterRefreshFailed(false);
     setErrorMessage(null);
@@ -327,6 +340,8 @@ export function ModDrawer({
 
   const handleModeratorRoleChange = async (change: ModeratorRoleChange, member: Member) => {
     setRoleChangeTarget(null);
+    if (busy || rosterRefreshFailed) return;
+    setIssue(null);
     setSavingRoleChange(true);
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -338,9 +353,8 @@ export function ModDrawer({
       });
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       const data = await readActionResponse(res);
-      if (!res.ok) {
+      if (!data) {
         if ([401, 403, 404, 409].includes(res.status)) await fetchModRoster(true);
-        setErrorMessage(data.error || 'Could not change moderator access.');
         return;
       }
 
@@ -348,9 +362,9 @@ export function ModDrawer({
         ? `${member.discord_username} is now a moderator.`
         : `Removed moderator access for ${member.discord_username}.`);
       await fetchModRoster(true);
-      await onRosterChanged();
+      await onRosterChanged().catch(() => setRosterRefreshFailed(true));
     } catch {
-      setErrorMessage('Could not confirm the role change. Refresh the roster before trying again.');
+      setIssue(modFailure());
       setRoleChangeTarget(null);
       await fetchModRoster(true);
     } finally {
@@ -359,99 +373,40 @@ export function ModDrawer({
   };
 
   // Webhook action handlers
-  const handleSendTestWebhook = async () => {
+  const sendWebhook = async (action: 'test' | 'digest') => {
+    if (testingWebhook || sendingDigest || checkDiscord) return;
     const targetUrl = webhookUrlInput.trim();
     if (targetUrl && !DISCORD_WEBHOOK_REGEX.test(targetUrl)) {
-      setWebhookStatusMessage({
-        type: 'error',
-        text: 'Custom URL must match: https://discord.com/api/webhooks/ID/TOKEN',
-      });
+      setWebhookStatusMessage({ tone: 'error', message: 'Enter a valid Discord webhook URL.' });
       return;
     }
-
-    setTestingWebhook(true);
+    const setSending = action === 'test' ? setTestingWebhook : setSendingDigest;
+    setSending(true);
     setWebhookStatusMessage(null);
-
+    const unknownDelivery = () => {
+      setCheckDiscord(true);
+      setWebhookStatusMessage({ tone: 'warning', message: 'Delivery is unconfirmed. Check the Discord channel before sending again.' });
+    };
     try {
       const res = await fetch('/api/mod/webhook', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'test',
-
-          webhook_url: targetUrl || undefined,
-        }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, webhook_url: targetUrl || undefined }),
       });
-
-      const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
-      if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
-      if (!res.ok) {
-        setWebhookStatusMessage({
-          type: 'error',
-          text: data.error || 'Failed to dispatch test webhook.',
-        });
-      } else {
-        setWebhookStatusMessage({
-          type: 'success',
-          text: data.message || 'Test embed sent successfully to Discord channel! 🦊',
-        });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || data?.success !== true) {
+        const failure = modFailure(res, data);
+        if (failure.recovery === 'checkStatus') unknownDelivery();
+        else if (res.status === 400) setWebhookStatusMessage({ tone: 'error', message: 'Check the Discord webhook URL or configure a server webhook.' });
+        else setWebhookStatusMessage(failure);
+        return;
       }
+      setWebhookStatusMessage({ tone: 'success', message: action === 'test'
+        ? 'Test message sent to Discord.' : 'Morning digest posted to Discord.' });
     } catch {
-      setWebhookStatusMessage({
-        type: 'error',
-        text: 'Network error communicating with webhook endpoint.',
-      });
+      unknownDelivery();
     } finally {
-      setTestingWebhook(false);
-    }
-  };
-
-  const handleSendMorningDigest = async () => {
-    const targetUrl = webhookUrlInput.trim();
-    if (targetUrl && !DISCORD_WEBHOOK_REGEX.test(targetUrl)) {
-      setWebhookStatusMessage({
-        type: 'error',
-        text: 'Custom URL must match: https://discord.com/api/webhooks/ID/TOKEN',
-      });
-      return;
-    }
-
-    setSendingDigest(true);
-    setWebhookStatusMessage(null);
-
-    try {
-      const res = await fetch('/api/mod/webhook', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'digest',
-
-          webhook_url: targetUrl || undefined,
-        }),
-      });
-
-      const data = await readActionResponse(res);
-      if (res.status === 401 || res.status === 403) onAccessChanged?.();
-      if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
-      if (!res.ok) {
-        setWebhookStatusMessage({
-          type: 'error',
-          text: data.error || 'Failed to send morning digest.',
-        });
-      } else {
-        setWebhookStatusMessage({
-          type: 'success',
-          text: data.message || 'Morning slumber digest posted to Discord! ☀️',
-        });
-      }
-    } catch {
-      setWebhookStatusMessage({
-        type: 'error',
-        text: 'Network error posting morning digest.',
-      });
-    } finally {
-      setSendingDigest(false);
+      setSending(false);
     }
   };
 
@@ -477,6 +432,8 @@ export function ModDrawer({
   // Action: Approve Cooldown Immediately
   const handleApproveCooldown = async (member: Member) => {
     const memberId = member.id;
+    if (busy || rosterRefreshFailed) return;
+    setIssue(null);
     setActionLoadingId(`approve-${memberId}`);
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -496,16 +453,15 @@ export function ModDrawer({
       const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
-      if (!res.ok) {
-        setErrorMessage(data.error || 'Failed to approve schedule change.');
+      if (!data) {
         return;
       }
 
-      setSuccessMessage(data.message || 'Schedule approved immediately!');
+      setSuccessMessage('Schedule approved.');
       await fetchModRoster(true);
-      await onRosterChanged();
+      await onRosterChanged().catch(() => setRosterRefreshFailed(true));
     } catch {
-      setErrorMessage('Network error approving change.');
+      setIssue(modFailure());
     } finally {
       setActionLoadingId(null);
     }
@@ -514,6 +470,8 @@ export function ModDrawer({
   // Action: Cancel Cooldown
   const handleCancelCooldown = async (member: Member) => {
     const memberId = member.id;
+    if (busy || rosterRefreshFailed) return;
+    setIssue(null);
     setActionLoadingId(`cancel-${memberId}`);
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -533,16 +491,15 @@ export function ModDrawer({
       const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
-      if (!res.ok) {
-        setErrorMessage(data.error || 'Failed to cancel schedule change.');
+      if (!data) {
         return;
       }
 
       setSuccessMessage('Pending change was rejected and cancelled.');
       await fetchModRoster(true);
-      await onRosterChanged();
+      await onRosterChanged().catch(() => setRosterRefreshFailed(true));
     } catch {
-      setErrorMessage('Network error cancelling change.');
+      setIssue(modFailure());
     } finally {
       setActionLoadingId(null);
     }
@@ -601,7 +558,8 @@ export function ModDrawer({
   // Action: Save Immediate Member Edit (Bypass 48h)
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeEditor || actionLoadingId) return;
+    if (!activeEditor || busy || rosterRefreshFailed) return;
+    setIssue(null);
     const editingMember = activeEditor;
 
     if (!DISCORD_JOURNAL_REGEX.test(editJournalUrl.trim())) {
@@ -684,27 +642,29 @@ export function ModDrawer({
       if (res.status === 409) {
         setEditingMember(current => current === editingMember ? null : current);
         await fetchModRoster(true);
-        setErrorMessage('The profile changed. Review the refreshed schedule before editing again.');
+        setIssue({ tone: 'warning', message: 'The profile changed. Review the latest schedule before editing again.', recovery: 'refresh' });
         return;
       }
-      if (!res.ok) {
-        setErrorMessage(data.error || 'Failed to update member.');
+      if (!data) {
         return;
       }
 
-      setSuccessMessage(data.message || 'Member schedule updated immediately with zero cooldown!');
+      setSuccessMessage('Member schedule updated.');
       setEditingMember(current => current === editingMember ? null : current);
       focusControl(`edit-schedule-${editingMember.id}`);
       await fetchModRoster(true);
-      await onRosterChanged();
+      await onRosterChanged().catch(() => setRosterRefreshFailed(true));
     } catch {
-      setErrorMessage('Network error saving edit.');
+      setIssue(modFailure());
     } finally {
       setActionLoadingId(null);
     }
   };
 
   const handleAdjustPasses = async (member: Member, delta: number, reason: string) => {
+    if (busy || rosterRefreshFailed) return;
+    setIssue(null);
+    setSuccessMessage(null);
     setActionLoadingId(`passes_${member.id}`);
     setErrorMessage(null);
 
@@ -723,23 +683,28 @@ export function ModDrawer({
       const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
-      if (!res.ok) {
-        setErrorMessage(data.error || 'Failed to adjust the Metastrike balance.');
+      if (!data) {
         return;
       }
 
-      setSuccessMessage(`Metastrikes used by ${member.discord_username}: ${data.metastrikes_used}/3`);
+      if (!Number.isInteger(data.metastrikes_used)) {
+        setIssue(modFailure());
+        return;
+      }
+      setSuccessMessage(`${member.discord_username} has used ${data.metastrikes_used} of 3 Metastrikes.`);
       await fetchModRoster(true);
-      await onRosterChanged();
-      setTimeout(() => setSuccessMessage(null), 3500);
+      await onRosterChanged().catch(() => setRosterRefreshFailed(true));
     } catch {
-      setErrorMessage('Could not reach the server to adjust Metastrikes.');
+      setIssue(modFailure());
     } finally {
       setActionLoadingId(null);
     }
   };
 
   const handleClearMetastrikeLog = async (member: Member, reason: string) => {
+    if (busy || rosterRefreshFailed) return;
+    setIssue(null);
+    setSuccessMessage(null);
     setActionLoadingId(`clear_${member.id}`);
     setErrorMessage(null);
 
@@ -757,17 +722,15 @@ export function ModDrawer({
       const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
-      if (!res.ok) {
-        setErrorMessage(data.error || 'Failed to clear the Metastrike.');
+      if (!data) {
         return;
       }
 
-      setSuccessMessage(data.message);
+      setSuccessMessage('Metastrike cleared.');
       await fetchModRoster(true);
-      await onRosterChanged();
-      setTimeout(() => setSuccessMessage(null), 3500);
+      await onRosterChanged().catch(() => setRosterRefreshFailed(true));
     } catch {
-      setErrorMessage('Could not reach the server to clear the Metastrike.');
+      setIssue(modFailure());
     } finally {
       setActionLoadingId(null);
     }
@@ -776,6 +739,9 @@ export function ModDrawer({
   // Action: Toggle Member Active Status
   const handleToggleActive = async (member: Member) => {
     const nextStatus = !member.is_active;
+    if (busy || rosterRefreshFailed) return;
+    setIssue(null);
+    setSuccessMessage(null);
     setActionLoadingId(`toggle-${member.id}`);
     setErrorMessage(null);
 
@@ -795,16 +761,15 @@ export function ModDrawer({
       const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
-      if (!res.ok) {
-        setErrorMessage(data.error || 'Failed to change member status.');
+      if (!data) {
         return;
       }
 
-      setSuccessMessage(data.message);
+      setSuccessMessage(nextStatus ? 'Member reactivated.' : 'Member deactivated.');
       await fetchModRoster(true);
-      await onRosterChanged();
+      await onRosterChanged().catch(() => setRosterRefreshFailed(true));
     } catch {
-      setErrorMessage('Network error updating member status.');
+      setIssue(modFailure());
     } finally {
       setActionLoadingId(null);
     }
@@ -816,9 +781,10 @@ export function ModDrawer({
   }, [modMembers]);
 
   const handlePurgeDemoMembers = async () => {
-    if (!purgeReason?.trim()) return;
+    if (!purgeReason?.trim() || busy || rosterRefreshFailed) return;
     const reason = purgeReason.trim();
     setPurgeReason(null);
+    setIssue(null);
     setActionLoadingId('purge_demo');
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -834,15 +800,13 @@ export function ModDrawer({
       const data = await readActionResponse(res);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
-      if (!res.ok) {
-        setErrorMessage(data.error || 'Failed to purge demo profiles.');
-      } else {
-        setSuccessMessage(data.message || 'Purged demo profiles successfully.');
+      if (data) {
+        setSuccessMessage('Demo profiles removed.');
         await fetchModRoster(true);
-        await onRosterChanged();
+        await onRosterChanged().catch(() => setRosterRefreshFailed(true));
       }
     } catch {
-      setErrorMessage('Network error while purging demo profiles.');
+      setIssue(modFailure());
     } finally {
       setActionLoadingId(null);
     }
@@ -879,6 +843,7 @@ export function ModDrawer({
     if (!selectedMemberId) rosterScroll.current = contentPane.current?.scrollTop ?? 0;
     rosterTrigger.current = trigger;
     clearMemberForms();
+    if (!blocked) setIssue(null);
     setErrorMessage(null);
     setSuccessMessage(null);
     setSelectedMemberId(member.id);
@@ -895,11 +860,21 @@ export function ModDrawer({
     });
   }
 
+  async function checkRoster() {
+    if (await fetchModRoster(true)) {
+      setIssue(null);
+      setSuccessMessage('Roster refreshed. Review the current details before making another change.');
+      await onRosterChanged().catch(() => setRosterRefreshFailed(true));
+    }
+  }
+
   function refreshRoster() {
     return fetchModRoster(rosterStatus === 'ready');
   }
 
   async function handleUndoSleep(member: Member, reason: string) {
+    if (busy || rosterRefreshFailed) return;
+    setIssue(null);
     setActionLoadingId(`wake_${member.id}`);
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -909,18 +884,18 @@ export function ModDrawer({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ memberId: member.id, action: 'cancel', staff_action: true, expected_updated_at: member.updated_at, reason }),
       });
-      if (!res.ok) {
+      const data = await readActionResponse(res);
+      if (!data) {
         if (res.status === 401 || res.status === 403) handleDrawerAccessChanged();
         if (res.status === 409 || res.status === 404) await fetchModRoster(true);
-        const data = await res.json().catch(() => ({}));
-        setErrorMessage(data.error || 'Failed to reset sleep status.');
+
         return;
       }
       setSuccessMessage(`Reset sleep status for ${member.discord_username} to Awake.`);
       await fetchModRoster(true);
-      await onRosterChanged();
+      await onRosterChanged().catch(() => setRosterRefreshFailed(true));
     } catch {
-      setErrorMessage('Network error resetting sleep status.');
+      setIssue(modFailure());
     } finally {
       setActionLoadingId(null);
     }
@@ -930,7 +905,7 @@ export function ModDrawer({
     const allowed = !rosterRefreshFailed && canManage(member);
     const canChangeActive = allowed && member.id !== actorId && Boolean(member.access_version);
     const canManageAccount = isOwner && allowed && member.id !== actorId;
-    const busy = Boolean(actionLoadingId) || savingRoleChange;
+
     const presentTime = (bedtime: string, wake: string) => (
       <span className="tabular-nums">{bedtime} bedtime · {wake} wake</span>
     );
@@ -1416,7 +1391,7 @@ export function ModDrawer({
           </button>
           <button
             type="submit"
-            disabled={Boolean(actionLoadingId)}
+            disabled={busy || rosterRefreshFailed}
             className="min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl bg-status-amber px-4 py-2 text-xs font-bold text-night-bg hover:opacity-95 disabled:opacity-50 whitespace-nowrap shadow-sm transition-opacity"
           >
             {actionLoadingId === 'save-edit' ? (
@@ -1478,20 +1453,18 @@ export function ModDrawer({
           </nav>
         </header>
 
-        {(rosterStatus === 'error' || rosterRefreshFailed || errorMessage || successMessage || reauthRequired) && (
+        {(rosterStatus === 'error' || rosterRefreshFailed || errorMessage || successMessage || issue) && (
           <div className="shrink-0 space-y-1 border-b border-night-border px-3 py-1.5 sm:px-5">
             {(rosterStatus === 'error' || rosterRefreshFailed) && (
-              <div className="flex flex-wrap items-center gap-x-2 text-sm text-status-coral">
-                <p role="alert">{rosterRefreshFailed ? 'Could not refresh the roster. The balances shown may be out of date.' : 'Could not load the moderation roster.'}</p>
-                <button type="button" onClick={() => void refreshRoster()} disabled={loadingMembers}
-                  className={secondaryButton}>Retry roster refresh</button>
-              </div>
+              <ActionFeedback busy={loadingMembers} actions={{ retry: blocked ? checkRoster : refreshRoster }}
+                feedback={{ tone: 'error', recovery: 'retry', message: rosterRefreshFailed
+                  ? 'Could not refresh the roster. The balances shown may be out of date.'
+                  : 'Could not load the moderation roster.' }} />
             )}
-            {reauthRequired && (
-              <a href="/api/auth/discord?prompt=consent" className={secondaryButton}>Sign in again with Discord</a>
-            )}
-            {errorMessage && <p role="alert" className="break-words text-sm text-status-coral">{errorMessage}</p>}
-            {successMessage && <p role="status" className="break-words text-sm text-status-sage">{successMessage}</p>}
+            {issue && <ActionFeedback feedback={issue} busy={loadingMembers}
+              actions={{ refresh: checkRoster, checkStatus: checkRoster }} signInHref="/api/auth/discord?prompt=consent" />}
+            {!issue && errorMessage && <ActionFeedback feedback={{ tone: 'error', message: errorMessage }} />}
+            {!issue && successMessage && <ActionFeedback feedback={{ tone: 'success', message: successMessage }} />}
           </div>
         )}
 
@@ -1549,11 +1522,11 @@ export function ModDrawer({
                         )}
                         <div className="flex flex-wrap gap-2">
                           <button type="button" onClick={() => void handleCancelCooldown(member)}
-                            disabled={Boolean(actionLoadingId) || rosterRefreshFailed} className={secondaryButton + ' hover:text-status-coral'}>
+                            disabled={busy || rosterRefreshFailed} className={secondaryButton + ' hover:text-status-coral'}>
                             {actionLoadingId === `cancel-${member.id}` ? 'Rejecting…' : 'Reject'}
                           </button>
                           <button type="button" onClick={() => void handleApproveCooldown(member)}
-                            disabled={Boolean(actionLoadingId) || rosterRefreshFailed} className={primaryButton}>
+                            disabled={busy || rosterRefreshFailed} className={primaryButton}>
                             {actionLoadingId === `approve-${member.id}` ? 'Approving…' : 'Approve Now'}
                           </button>
                         </div>
@@ -1577,7 +1550,7 @@ export function ModDrawer({
                 {isOwner && hasDemoMembers && (
                   <div className="space-y-2 rounded-xl border border-night-border p-3 text-sm">
                     {purgeReason === null ? (
-                      <button type="button" disabled={Boolean(actionLoadingId)} className={secondaryButton}
+                      <button type="button" disabled={busy || rosterRefreshFailed} className={secondaryButton}
                         onClick={() => { setPurgeReason(''); focusControl('demo-purge-reason'); }}>
                         {actionLoadingId === 'purge_demo' ? 'Purging…' : 'Purge Demo Profiles'}
                       </button>
@@ -1693,7 +1666,10 @@ export function ModDrawer({
                     <span className="font-semibold text-cream-secondary">
                       Server Environment Integration:
                     </span>
-                    {webhookConfigured ? (
+                    {webhookReadError ? (
+                      <ActionFeedback feedback={webhookReadError} actions={{ retry: fetchWebhookStatus, refresh: fetchWebhookStatus }}
+                        signInHref="/api/auth/discord?prompt=consent" />
+                    ) : webhookConfigured === null ? <span role="status">Checking…</span> : webhookConfigured ? (
                       <span className="inline-flex items-center gap-1.5 rounded-full border border-status-sage/40 bg-status-sage/15 px-2.5 py-0.5 font-bold text-status-sage">
                         <CheckCircle2 className="h-3 w-3" />
                         <span>Connected</span>
@@ -1704,7 +1680,7 @@ export function ModDrawer({
                       </span>
                     )}
                   </div>
-                  {maskedWebhookUrl && (
+                  {!webhookReadError && maskedWebhookUrl && (
                     <p className="mt-2 font-mono text-[11px] text-cream-muted break-all">
                       {maskedWebhookUrl}
                     </p>
@@ -1738,28 +1714,18 @@ export function ModDrawer({
                   </p>
                 </div>
 
-                {webhookStatusMessage && (
-                  <div
-                    className={`flex items-start gap-2 rounded-xl border p-3 text-xs ${
-                      webhookStatusMessage.type === 'success'
-                        ? 'border-status-sage/40 bg-status-sage/10 text-status-sage'
-                        : 'border-status-coral/40 bg-status-coral/10 text-status-coral'
-                    }`}
-                  >
-                    {webhookStatusMessage.type === 'success' ? (
-                      <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    ) : (
-                      <AlertTriangle className="h-4 w-4 shrink-0" />
-                    )}
-                    <span>{webhookStatusMessage.text}</span>
-                  </div>
-                )}
+                {webhookStatusMessage && <ActionFeedback feedback={webhookStatusMessage}
+                  actions={{ refresh: fetchWebhookStatus }} signInHref="/api/auth/discord?prompt=consent" />}
+                {checkDiscord && <button type="button" className={secondaryButton} onClick={() => {
+                  setCheckDiscord(false);
+                  setWebhookStatusMessage(null);
+                }}>I checked the channel</button>}
 
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 pt-1">
                   <button
                     type="button"
-                    onClick={handleSendTestWebhook}
-                    disabled={testingWebhook || sendingDigest}
+                    onClick={() => void sendWebhook('test')}
+                    disabled={testingWebhook || sendingDigest || checkDiscord}
                     className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-status-amber px-3.5 text-xs font-bold text-night-bg transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap shadow-sm"
                   >
                     {testingWebhook ? (
@@ -1777,8 +1743,8 @@ export function ModDrawer({
 
                   <button
                     type="button"
-                    onClick={handleSendMorningDigest}
-                    disabled={testingWebhook || sendingDigest}
+                    onClick={() => void sendWebhook('digest')}
+                    disabled={testingWebhook || sendingDigest || checkDiscord}
                     className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-status-sage/40 bg-status-sage/15 px-3.5 text-xs font-bold text-status-sage transition-colors hover:bg-status-sage/25 disabled:opacity-50 whitespace-nowrap shadow-sm"
                   >
                     {sendingDigest ? (

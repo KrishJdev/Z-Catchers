@@ -1,10 +1,11 @@
+import { modRoute } from '@/lib/modResponse';
 import { isSameOriginMutation, verifyModeratorSession } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/db';
 import { punishmentDependencyResponse, punishmentResponse, punishmentRpcResponse, UUID_PATTERN } from '@/lib/punishments';
 import { staffIdentity } from '@/lib/moderation';
 import { DateTime } from 'luxon';
 
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   const auth = await verifyModeratorSession(request);
   if (!auth.authorized) {
     if (auth.status === 503) return punishmentDependencyResponse('moderator read', auth.databaseCode);
@@ -30,7 +31,7 @@ export async function GET(request: Request) {
   return punishmentRpcResponse('moderator read', data, error);
 }
 
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   const body = await request.json().catch(() => null);
   if (!isSameOriginMutation(request)) return punishmentResponse({ error: 'Use a same-origin request.' }, 403);
   const auth = await verifyModeratorSession(request);
@@ -55,7 +56,7 @@ export async function POST(request: Request) {
     if (due_at != null) {
       if (typeof due_at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-](?:0\d|1[0-5]):[0-5]\d)$/.test(due_at) ||
         !DateTime.fromISO(due_at, { setZone: true }).isValid) {
-        return punishmentResponse({ error: 'Enter a valid completion deadline with a timezone.' }, 400);
+        return punishmentResponse({ code: 'INVALID_DEADLINE' }, 400);
       }
       // The deadline overload requires all argument names to be present in the RPC call.
       Object.assign(args, { p_cycle: null, p_source: null, p_reason: null, p_request_id: null, p_due_at: due_at });
@@ -84,3 +85,6 @@ export async function POST(request: Request) {
   const { data, error } = await supabaseAdmin.rpc('moderate_punishment', args);
   return punishmentRpcResponse('moderator write', data, error);
 }
+
+export const GET = modRoute(handleGET);
+export const POST = modRoute(handlePOST);

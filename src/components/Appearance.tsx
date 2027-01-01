@@ -1,4 +1,7 @@
 'use client';
+import { ActionFeedback } from './ActionFeedback';
+import { modFailure } from '@/lib/modFeedback';
+import type { Feedback } from '@/lib/errorMessages';
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Snowflake } from 'lucide-react';
@@ -7,7 +10,7 @@ import { latestAppearance, parseAppearance, type Appearance } from '@/lib/appear
 type AppearanceState = {
   saved: Appearance | null;
   readFailed: boolean;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<boolean | undefined>;
   confirm: (next: Appearance) => void;
 };
 
@@ -37,6 +40,7 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
       if (!next) throw new Error('Appearance unavailable');
       setSaved(current => latestAppearance(current, next));
       setReadFailed(false);
+      return true;
     } catch {
       if (pending.current === controller) setReadFailed(true);
     } finally {
@@ -107,15 +111,19 @@ export function Snowfield() {
 export function WinterThemeControl() {
   const appearance = useContext(AppearanceContext);
   const [saving, setSaving] = useState(false);
-  const [failure, setFailure] = useState<number | null>(null);
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
   if (!appearance) return null;
   const { saved, confirm, refresh, readFailed } = appearance;
-  const signIn = failure === 401 || failure === 428;
+  const check = async () => {
+    setSaving(true);
+    if (await refresh()) setFeedback({ tone: 'info', message: 'Review the refreshed theme setting.' });
+    setSaving(false);
+  };
 
   async function toggle() {
     if (!saved || saving) return;
     setSaving(true);
-    setFailure(null);
+    setFeedback(null);
     try {
       const response = await fetch('/api/mod', {
         method: 'POST',
@@ -126,14 +134,14 @@ export function WinterThemeControl() {
         signal: AbortSignal.timeout(15000),
       });
       const next = response.ok && parseAppearance(await response.json());
-      if (next) confirm(next);
-      else {
-        setFailure(response.status);
-        await refresh();
+      if (next && next.revision > saved.revision && next.winter_enabled !== saved.winter_enabled) {
+        confirm(next);
+        setFeedback({ tone: 'success', message: 'Winter theme saved.' });
+      } else {
+        setFeedback(modFailure(response));
       }
     } catch {
-      setFailure(503);
-      await refresh();
+      setFeedback(modFailure());
     } finally {
       setSaving(false);
     }
@@ -143,7 +151,7 @@ export function WinterThemeControl() {
     <section className="rounded-2xl border border-night-border bg-night-elevated p-4">
       <h3 className="text-sm font-bold">Appearance</h3>
       <button type="button" role="switch" aria-checked={saved?.winter_enabled ?? false}
-        aria-describedby="winter-caption" disabled={!saved || saving || readFailed || signIn}
+        aria-describedby="winter-caption" disabled={!saved || saving || readFailed || Boolean(feedback?.recovery)}
         onClick={toggle}
         className="mt-1 flex min-h-[44px] w-full items-center gap-2 rounded-lg text-sm font-semibold focus-visible:ring-2 focus-visible:ring-status-amber disabled:opacity-60">
         <Snowflake aria-hidden="true" className="h-5 w-5 text-status-amber" />
@@ -155,16 +163,10 @@ export function WinterThemeControl() {
       <p id="winter-caption" className="text-xs leading-relaxed text-cream-secondary">
         Applies to everyone on the website and installed app.
       </p>
-      <div role="status" className="text-xs text-status-amber">
-        {saving ? 'Saving…' : signIn ? (
-          <a className="inline-flex min-h-[44px] items-center underline" href="/api/auth/discord?prompt=consent">Sign in again with Discord</a>
-        ) : readFailed ? (
-          <>Couldn’t refresh appearance. <button type="button" className="min-h-[44px] underline" onClick={() => void refresh()}>Retry</button></>
-        ) : !saved ? 'Loading appearance…'
-          : failure === 409 ? 'The theme changed elsewhere. Review the saved setting.'
-          : failure === 403 ? 'Owner access is required.'
-          : failure ? 'Couldn’t confirm the change. Check the switch and try again.' : null}
-      </div>
+      {saving || (!saved && !readFailed) ? <p role="status">{saving ? 'Please wait…' : 'Loading appearance…'}</p>
+        : (feedback || readFailed) && <ActionFeedback feedback={readFailed && feedback?.recovery !== 'signIn'
+          ? { tone: 'warning', message: 'Could not verify the theme setting.', recovery: 'retry' } : feedback!}
+          actions={{ refresh: check, checkStatus: check, retry: check }} signInHref="/api/auth/discord?prompt=consent" />}
     </section>
   );
 }

@@ -1,3 +1,4 @@
+import { modRoute } from '@/lib/modResponse';
 import { NextResponse } from 'next/server';
 import { verifyModeratorSession, isSameOriginMutation, requireRecentStaffSignIn } from '@/lib/auth';
 import { staffIdentity, staffWriteError } from '@/lib/moderation';
@@ -16,7 +17,7 @@ import {
  * @param request - Incoming HTTP request with a linked Discord session
  * @returns JSON response with configuration status and masked webhook URL
  */
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   try {
     const auth = await verifyModeratorSession(request);
     if (!auth.authorized) return NextResponse.json({ error: auth.error }, { status: auth.status });
@@ -50,7 +51,7 @@ export async function GET(request: Request) {
  * @param request - Incoming HTTP request with the webhook action
  * @returns JSON response confirming webhook action result
  */
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   try {
     if (!isSameOriginMutation(request)) {
       return NextResponse.json({ error: 'Use a same-origin request.' }, { status: 403 });
@@ -137,3 +138,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
+
+export const GET = modRoute(handleGET);
+export const POST = modRoute(handlePOST);

@@ -3,7 +3,9 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { DateTime } from 'luxon';
 import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react';
-import { PUNISHMENT_ROLLOUT_CLOSED } from '@/lib/punishmentAvailability';
+import { ActionFeedback } from './ActionFeedback';
+import { modFailure } from '@/lib/modFeedback';
+import type { Feedback } from '@/lib/errorMessages';
 
 interface StrikeSource {
   source_id: string;
@@ -39,13 +41,13 @@ export function ModeratorStrikeReview({ memberId, memberName, onClose, onChanged
   const [review, setReview] = useState<StrikeMonth | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [readError, setReadError] = useState<{ message: string; retry: boolean } | null>(null);
+  const [readError, setReadError] = useState<Feedback | null>(null);
   const [cycleDate, setCycleDate] = useState('');
   const [reason, setReason] = useState('');
   const [removal, setRemoval] = useState<StrikeSource | null>(null);
   const [saving, setSaving] = useState(false);
   const [uncertain, setUncertain] = useState(false);
-  const [writeError, setWriteError] = useState('');
+  const [writeError, setWriteError] = useState<Feedback | null>(null);
   const [notice, setNotice] = useState('');
   const draft = useRef<{ payload: string; id: string } | null>(null);
 
@@ -60,19 +62,18 @@ export function ModeratorStrikeReview({ memberId, memberName, onClose, onChanged
     async function load() {
       try {
         const response = await fetch('/api/mod?' + params, { cache: 'no-store', signal: controller.signal });
-        const data = await response.json();
+        const data = await response.json().catch(() => null);
         if (controller.signal.aborted) return;
         if (response.status === 401 || response.status === 403) onAccessChanged?.();
-        if (response.ok) {
+        if (response.ok && Array.isArray(data?.verified_strikes) && data.month && (!month || data.month === month)) {
           setReview(data);
+          setWriteError(null);
+          setUncertain(false);
           return;
         }
-        setReadError({
-          message: data.error || 'Could not load strikes.',
-          retry: data.code !== PUNISHMENT_ROLLOUT_CLOSED && response.status >= 500,
-        });
+        setReadError(modFailure(response, data, false));
       } catch {
-        if (!controller.signal.aborted) setReadError({ message: 'Could not load strikes. Try again.', retry: true });
+        if (!controller.signal.aborted) setReadError(modFailure(undefined, null, false));
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -85,7 +86,7 @@ export function ModeratorStrikeReview({ memberId, memberName, onClose, onChanged
     setCycleDate('');
     setReason('');
     setRemoval(null);
-    setWriteError('');
+    setWriteError(null);
     setUncertain(false);
     draft.current = null;
   }
@@ -101,7 +102,7 @@ export function ModeratorStrikeReview({ memberId, memberName, onClose, onChanged
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!review || loading || readError || saving) return;
+    if (!review || loading || readError || saving || uncertain) return;
     const payload = {
       action: removal ? 'remove_strike' : 'add_strike',
       member_id: memberId,
@@ -110,7 +111,7 @@ export function ModeratorStrikeReview({ memberId, memberName, onClose, onChanged
       reason: reason.trim(),
     };
     if (!payload.cycle_date || !payload.reason) {
-      setWriteError('Enter a cycle date and a reason.');
+      setWriteError({ tone: 'error', message: 'Enter a cycle date and a reason.' });
       return;
     }
     const serialized = JSON.stringify(payload);
@@ -118,7 +119,7 @@ export function ModeratorStrikeReview({ memberId, memberName, onClose, onChanged
       draft.current = { payload: serialized, id: crypto.randomUUID() };
     }
     setSaving(true);
-    setWriteError('');
+    setWriteError(null);
     setNotice('');
     try {
       const response = await fetch('/api/mod', {
@@ -126,11 +127,12 @@ export function ModeratorStrikeReview({ memberId, memberName, onClose, onChanged
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...payload, request_id: draft.current.id }),
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => null);
       if (response.status === 401 || response.status === 403) onAccessChanged?.();
-      if (!response.ok) {
-        setUncertain(response.status >= 500 && data.code !== PUNISHMENT_ROLLOUT_CLOSED);
-        setWriteError(data.error || 'Could not save the correction.');
+      if (!response.ok || data?.success !== true || !data.correction_id || !Array.isArray(data.verified_strikes)) {
+        const failure = modFailure(response, data);
+        setUncertain(Boolean(failure.recovery));
+        setWriteError(failure);
         return;
       }
       setReview(data);
@@ -139,12 +141,18 @@ export function ModeratorStrikeReview({ memberId, memberName, onClose, onChanged
       onChanged();
     } catch {
       setUncertain(true);
-      setWriteError('The save could not be confirmed. Retry the same correction.');
+      setWriteError(modFailure());
     } finally {
       setSaving(false);
     }
   }
 
+  const reloadMonth = () => {
+    if (review) setMonth(review.month);
+    setReadError(null);
+    setLoading(true);
+    setLoadAttempt(attempt => attempt + 1);
+  };
   const locked = saving || uncertain;
   const selectedMonth = review ? monthDate(review.month) : null;
   const latestDate = review && selectedMonth && review.month !== review.current_month
@@ -170,16 +178,8 @@ export function ModeratorStrikeReview({ memberId, memberName, onClose, onChanged
         </div>
       )}
       {loading && <p role="status" className="text-sm text-cream-secondary">Loading dated strikes…</p>}
-      {readError && (
-        <div className="space-y-2">
-          <p role="alert" className="text-sm text-cream-secondary">{readError.message}</p>
-          {readError.retry && <button type="button" className={control} onClick={() => {
-            setReadError(null);
-            setLoading(true);
-            setLoadAttempt(attempt => attempt + 1);
-          }}>Retry</button>}
-        </div>
-      )}
+      {readError && <ActionFeedback feedback={readError} actions={{ retry: reloadMonth, refresh: reloadMonth }}
+        signInHref="/api/auth/discord?prompt=consent" />}
       {review && !loading && !readError && (
         <>
           <p className="text-sm text-cream-secondary">{review.strikes_used} verified {review.strikes_used === 1 ? 'strike' : 'strikes'} this month
@@ -226,14 +226,15 @@ export function ModeratorStrikeReview({ memberId, memberName, onClose, onChanged
               <textarea id={headingId + '-reason'} required maxLength={500} rows={2} value={reason} disabled={locked}
                 onChange={event => setReason(event.target.value)} className={control + ' block w-full resize-y py-2'} />
             </label>
-            {writeError && <p role="alert" className="break-words text-sm text-status-coral">{writeError}</p>}
+            {writeError && <ActionFeedback feedback={writeError} actions={{ checkStatus: reloadMonth, refresh: reloadMonth }}
+              signInHref="/api/auth/discord?prompt=consent" />}
             {notice && <p role="status" className="text-sm text-status-sage">{notice}</p>}
             {notice && review.balance_reconciliation_required && (
               <p role="alert" className="text-sm text-status-amber">The legacy strike balance needs reconciliation.</p>
             )}
             <div className="flex flex-wrap gap-2">
-              <button type="submit" disabled={saving} className="min-h-[44px] rounded-lg bg-status-amber px-3 text-sm font-bold text-night-bg disabled:opacity-50">
-                {saving ? 'Saving…' : uncertain ? 'Retry save' : removal ? 'Remove strike' : 'Add strike'}
+              <button type="submit" disabled={locked} className="min-h-[44px] rounded-lg bg-status-amber px-3 text-sm font-bold text-night-bg disabled:opacity-50">
+                {saving ? 'Saving…' : uncertain ? 'Review required' : removal ? 'Remove strike' : 'Add strike'}
               </button>
               {removal && !locked && <button type="button" className={control} onClick={resetForm}>Cancel removal</button>}
             </div>

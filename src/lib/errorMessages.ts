@@ -9,6 +9,18 @@ export type Feedback = {
 
 export function errorFeedback(issue: ActionError): Feedback {
   switch (issue.code) {
+    case 'REAUTH_REQUIRED':
+      return { tone: 'warning', message: 'Confirm your Discord account before continuing.', recovery: 'signIn' };
+    case 'INVALID_DEADLINE':
+      return { tone: 'error', message: 'Enter a valid completion deadline with a timezone.' };
+    case 'INVALID_MOD_ACTION':
+      return { tone: 'error', message: 'Check the selected record and required fields before submitting.' };
+    case 'MOD_TARGET_MISSING':
+      return { tone: 'warning', message: 'This record is no longer available. Refresh to review the latest details.', recovery: 'refresh' };
+    case 'PUNISHMENT_ROLLOUT_CLOSED':
+      return { tone: 'info', message: 'Punishment tools are closed for now.' };
+    case 'PUNISHMENT_SERVICE_UNAVAILABLE':
+      return { tone: 'error', message: 'Could not reach the punishment service. Try again.', recovery: 'retry' };
     case 'UNAUTHORIZED':
       return { tone: 'warning', message: 'Sign in with Discord to continue.', recovery: 'signIn' };
     case 'FORBIDDEN':
