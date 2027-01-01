@@ -256,6 +256,8 @@ export async function GET(request: Request) {
       logs: sleepLogs.map((l) => ({
         cycle_date: l.cycle_date,
         ...(isOwnProfile && {
+          in_bed_at: l.in_bed_at,
+          woke_up_at: l.woke_up_at,
           in_bed_local_time: l.in_bed_local_time,
           woke_up_local_time: l.woke_up_local_time,
           target_bedtime: l.target_bedtime,
