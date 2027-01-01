@@ -1,5 +1,5 @@
+import { memberResponse } from '@/lib/memberResponse';
 import { POST as logWake } from '../wake-up/route';
-import { NextResponse } from 'next/server';
 import {
   supabaseAdmin,
   getMemberSleepLogs,
@@ -21,6 +21,8 @@ import {
 import { toValidLuxonZone } from '@/lib/timezone';
 
 
+const respond = memberResponse('INVALID_SLEEP');
+
 /**
  * GET: Retrieve member's in-bed status and current sleep streak for their active sleep cycle date.
  *
@@ -33,7 +35,7 @@ export async function GET(request: Request) {
     const memberId = searchParams.get('memberId');
 
     if (!memberId) {
-      return NextResponse.json({ error: 'Missing memberId query parameter' }, { status: 400 });
+      return respond({ error: 'Missing memberId query parameter' }, { status: 400 });
     }
 
     const { data: rawMember, error: memberErr } = await supabaseAdmin
@@ -43,7 +45,7 @@ export async function GET(request: Request) {
       .single();
 
     if (memberErr || !rawMember) {
-      return NextResponse.json({ error: 'Member not found' }, { status: 404 });
+      return respond({ error: 'Member not found' }, { status: 404 });
     }
 
     const nowUtc = DateTime.utc();
@@ -80,16 +82,15 @@ export async function GET(request: Request) {
     const isWokeUp = wokeUpDates.includes(cycleDate);
     const streakDays = calculateSleepStreak(checkinDates, sleeperNow);
 
-    return NextResponse.json({
+    return respond({
       member_id: member.id,
       is_in_bed: isInBed && !isWokeUp,
       is_woke_up: isWokeUp,
       streak_days: streakDays,
       local_date: cycleDate,
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch {
+    return respond({}, { status: 500 });
   }
 }
 
@@ -107,18 +108,20 @@ export async function POST(request: Request) {
     const { memberId, action = 'check_in' } = body;
 
     if (!memberId) {
-      return NextResponse.json({ error: 'Missing required field: memberId' }, { status: 400 });
+      return respond({ error: 'Missing required field: memberId' }, { status: 400 });
     }
 
     const { data: rawMember, error: memberErr } = await getMemberByIdSafe(memberId, { requireFresh: true });
 
     if (memberErr || !rawMember) {
-      return NextResponse.json({ error: 'Member not found' }, { status: 404 });
+      return respond({ error: 'Member not found' }, { status: 404 });
     }
 
     const explicitStaffAction = body.staff_action === true;
     const staff = await authorizeProfileAction(request, rawMember, explicitStaffAction);
-    if (staff instanceof Response) return staff;
+    if (staff instanceof Response) {
+      return explicitStaffAction ? staff : respond({}, { status: staff.status });
+    }
 
     const nowUtc = DateTime.utc();
     const member = checkCooldownPromotion(rawMember, nowUtc).activeMember;
@@ -138,14 +141,14 @@ export async function POST(request: Request) {
         : activeCheckinWindow.cycleAnchorDate;
 
     if (!localDate) {
-      return NextResponse.json({ error: 'Failed to compute local date' }, { status: 500 });
+      return respond({ error: 'Failed to compute local date' }, { status: 500 });
     }
 
     if (staff) {
       const reason = staffCorrectionReason(body.reason);
       if (reason instanceof Response) return reason;
       if (!['cancel', 'wake_up', 'check_in'].includes(action)) {
-        return NextResponse.json({ error: 'Unknown check-in action.' }, { status: 400 });
+        return respond({ error: 'Unknown check-in action.' }, { status: 400 });
       }
       const isInBed = action === 'check_in';
       const isWokeUp = action === 'wake_up';
@@ -176,7 +179,7 @@ export async function POST(request: Request) {
       const { data: logs } = await supabaseAdmin.from('notification_logs')
         .select('local_date').eq('member_id', member.id).eq('notification_type', 'IN_BED_EARLY')
         .order('local_date', { ascending: false }).limit(60);
-      return NextResponse.json({
+      return respond({
         success: true, action, local_date: localDate, is_in_bed: isInBed, is_woke_up: isWokeUp,
         streak_days: calculateSleepStreak((logs ?? []).map(log => log.local_date), sleeperNow),
         message: 'Sleep status updated.',
@@ -209,8 +212,8 @@ export async function POST(request: Request) {
         });
 
         if (updateRes.error || !updateRes.data) {
-          return NextResponse.json(
-            { error: updateRes.error?.message || 'Failed to update member state.' },
+          return respond(
+            { error: 'Failed to update member state.' },
             { status: 500 }
           );
         }
@@ -232,7 +235,7 @@ export async function POST(request: Request) {
       }
       const streakDays = calculateSleepStreak(checkinDates, sleeperNow);
 
-      return NextResponse.json({
+      return respond({
         success: true,
         action: 'cancel',
         is_in_bed: false,
@@ -249,7 +252,7 @@ export async function POST(request: Request) {
         method: 'POST', headers: request.headers, body: JSON.stringify({ memberId, mode: 'button' }),
       }));
     }
-    if (action !== 'check_in') return NextResponse.json({ error: 'Unknown action.' }, { status: 400 });
+    if (action !== 'check_in') return respond({ error: 'Unknown action.' }, { status: 400 });
 
     const entry = {
       member_id: member.id,
@@ -282,7 +285,7 @@ export async function POST(request: Request) {
       });
       if (error || !data?.in_bed_at) {
         const conflict = error?.code === 'PT409';
-        return NextResponse.json({ error: conflict ? 'Sleep status changed. Refresh and try again.'
+        return respond({ error: conflict ? 'Sleep status changed. Refresh and try again.'
           : 'Check-in could not be confirmed. Please try again.' }, { status: conflict ? 409 : 503 });
       }
       inBedAt = data.in_bed_at;
@@ -301,7 +304,7 @@ export async function POST(request: Request) {
     const checkinDates = (logs || []).map((l: { local_date: string }) => l.local_date);
     const streakDays = calculateSleepStreak(checkinDates, sleeperNow);
 
-    return NextResponse.json({
+    return respond({
       success: true,
       action: 'check_in',
       in_bed_at: inBedAt,
@@ -311,8 +314,7 @@ export async function POST(request: Request) {
       streak_days: streakDays,
       message: 'Sweet dreams! You are checked in and community nag alerts are suppressed for tonight.',
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch {
+    return respond({}, { status: 500 });
   }
 }

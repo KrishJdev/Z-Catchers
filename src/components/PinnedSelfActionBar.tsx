@@ -15,12 +15,14 @@ export interface PinnedSelfActionBarProps {
   ) => Promise<boolean>;
   onCancelInBed: (memberId: string) => Promise<boolean>;
   isCheckingIn: boolean;
+  feedback?: React.ReactNode;
+  blocked?: boolean;
 }
 
 const secondary = 'flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-night-border bg-night-elevated px-2 py-2 text-sm font-semibold text-cream-primary hover:bg-night-border focus-visible:ring-2 focus-visible:ring-status-amber disabled:opacity-50';
 const primary = 'flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-status-amber px-3 py-2 text-sm font-bold text-night-bg hover:bg-fox-amber focus-visible:ring-2 focus-visible:ring-cream-primary disabled:opacity-50';
 
-export function PinnedSelfActionBar({ currentUser, onCheckIn, onWakeUp, onCancelInBed, isCheckingIn }: PinnedSelfActionBarProps) {
+export function PinnedSelfActionBar({ currentUser, onCheckIn, onWakeUp, onCancelInBed, isCheckingIn, feedback, blocked }: PinnedSelfActionBarProps) {
   const [draft, setDraft] = useState<{ time: string; checkedInAt: string | null } | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const focusStatus = useRef(false);
@@ -77,11 +79,12 @@ export function PinnedSelfActionBar({ currentUser, onCheckIn, onWakeUp, onCancel
         ) : canCheckIn && (
           <button type="button" className={primary} disabled={isCheckingIn} onClick={() => void onCheckIn(currentUser.id)}>
             <BedDouble className="h-4 w-4" aria-hidden="true" />
-            {isCheckingIn ? 'Saving...' : state.hasLoggedWakeUp && state.bucket === 'AWAKE' ? 'Back to bed' : 'I’m in bed'}
+            {isCheckingIn && !blocked ? 'Saving...' : state.hasLoggedWakeUp && state.bucket === 'AWAKE' ? 'Back to bed' : 'I’m in bed'}
           </button>
         )}
       </div>
 
+      {!draft && feedback}
       {draft && (
         <ResponsiveDialog labelledBy="manual-wake-title" onClose={() => closeWakeDialog()}
           className="p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] md:max-w-sm">
@@ -97,14 +100,14 @@ export function PinnedSelfActionBar({ currentUser, onCheckIn, onWakeUp, onCancel
               <input type="time" autoFocus required value={draft.time} onChange={event => setDraft({ ...draft, time: event.target.value })}
                 className="mt-1 block min-h-[44px] w-full rounded-xl border border-night-border bg-night-elevated px-3 text-cream-primary" />
             </label>
-            {!draftMatches && !isCheckingIn ? (
+            {feedback || (!draftMatches && !isCheckingIn ? (
               <p role="status" className="text-sm text-status-amber">This check-in changed. Close the form and reopen it from the current check-in.</p>
-            ) : wakeError && (
+            ) : wakeError && feedback === undefined && (
               <p role="alert" className="text-sm text-status-coral">Could not log your wake time. Check the time and retry.</p>
-            )}
+            ))}
             <div className="flex gap-2">
-              <button type="submit" disabled={isCheckingIn || !draftMatches} className={primary}>{isCheckingIn ? 'Saving…' : 'Save wake time'}</button>
-              <button type="button" disabled={isCheckingIn} className={secondary} onClick={() => closeWakeDialog()}>Cancel</button>
+              <button type="submit" disabled={isCheckingIn || !draftMatches} className={primary}>{isCheckingIn && !blocked ? 'Saving…' : 'Save wake time'}</button>
+              <button type="button" disabled={isCheckingIn && !blocked} className={secondary} onClick={() => closeWakeDialog()}>Cancel</button>
             </div>
           </form>
         </ResponsiveDialog>

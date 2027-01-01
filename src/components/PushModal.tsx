@@ -1,6 +1,9 @@
 'use client';
 
 import { ResponsiveDialog } from '@/components/ResponsiveDialog';
+import { ActionFeedback } from './ActionFeedback';
+import { responseError } from '@/lib/errors';
+import { errorFeedback, type Recovery } from '@/lib/errorMessages';
 import React, { useState, useEffect } from 'react';
 import { FoxMascot } from './FoxMascot';
 import { Member } from '@/lib/db';
@@ -8,7 +11,6 @@ import {
   X,
   Bell,
   BellOff,
-  CheckCircle2,
   AlertTriangle,
   Send,
   ShieldCheck,
@@ -62,7 +64,7 @@ export function PushModal({
   const [preferenceEdits, setPreferenceEdits] = useState<{ notifyPersonal?: boolean; notifyCommunity?: boolean }>({});
   const [loading, setLoading] = useState<boolean>(false);
   const [testLoading, setTestLoading] = useState<boolean>(false);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string; recovery?: Recovery } | null>(
     null
   );
   const [isBrave, setIsBrave] = useState<boolean>(false);
@@ -138,6 +140,7 @@ export function PushModal({
     } else {
       setFeedback({
         type: 'error',
+        recovery: 'checkStatus',
         message: result.error || 'Failed to enable push notifications.',
       });
     }
@@ -169,6 +172,7 @@ export function PushModal({
     setRepair(result.success ? undefined : repairReason || 'retry');
     setFeedback(result.success ? { type: 'success', message: 'Device alerts repaired.' } : {
       type: 'error',
+      recovery: repairReason === 'sign_in' ? 'signIn' : 'checkStatus',
       message: repairReason === 'sign_in'
         ? 'Sign in again with the Discord account that linked this device.'
         : result.error || 'Could not repair device alerts. Try again when online.',
@@ -192,11 +196,34 @@ export function PushModal({
     } else {
       setFeedback({
         type: 'error',
+        recovery: 'checkStatus',
         message: result.error || 'Failed to disable notifications.',
       });
     }
   };
 
+  const checkDevice = async () => {
+    setLoading(true);
+    try {
+      const status = await getPushDeviceStatus();
+      if (status.repair === 'sign_in' || (status.memberId && status.memberId !== memberId)) {
+        setRepair('sign_in');
+        setFeedback({ type: 'error', message: 'Sign in with the account linked to this device.', recovery: 'signIn' });
+      } else if (status.repair === 'retry' && !status.memberId && status.disabled === undefined) {
+        setFeedback({ type: 'error', message: 'Device status is unavailable. Reconnect and check again.', recovery: 'checkStatus' });
+      } else {
+        setRepair(status.repair);
+        const enabled = Boolean(status.memberId && !status.disabled && !status.repair);
+        onPushStateChanged(enabled);
+        setFeedback({ type: 'success', message: enabled
+          ? 'Device alerts are enabled. Check your notification tray for delivery.'
+          : 'This device has no confirmed active alerts.' });
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+  const needsCheck = feedback?.recovery === 'checkStatus';
   const handleSendTestPush = async () => {
     setTestLoading(true);
     setFeedback(null);
@@ -211,22 +238,21 @@ export function PushModal({
         headers,
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
 
-      if (res.ok && data.success) {
-        setFeedback({
-          type: 'success',
-          message: 'Test notification sent! Check your device notifications.',
-        });
+      if (res.ok && data?.success === true) {
+        setFeedback({ type: 'success', message: 'Test notification sent. Check your device notifications.' });
+      } else if (res.status === 404) {
+        setRepair('retry');
+        setFeedback({ type: 'error', message: errorFeedback({ code: 'NO_PUSH_DEVICE' }).message });
+      } else if (res.status === 401 || res.status === 403 || res.status === 429) {
+        const issue = errorFeedback(responseError(res.status, data, { retryAfter: res.headers.get('Retry-After') }));
+        setFeedback({ type: 'error', message: issue.message, recovery: issue.recovery });
       } else {
-        setFeedback({
-          type: 'error',
-          message: data.error || 'No active device received the notification. Make sure alerts are on.',
-        });
+        setFeedback({ type: 'error', message: 'Could not confirm delivery. Check this device and your notifications.', recovery: 'checkStatus' });
       }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to send test push';
-      setFeedback({ type: 'error', message: msg });
+    } catch {
+      setFeedback({ type: 'error', message: 'Could not confirm delivery. Check this device and your notifications.', recovery: 'checkStatus' });
     } finally {
       setTestLoading(false);
     }
@@ -260,21 +286,9 @@ export function PushModal({
 
         {/* Feedback Alert */}
         {feedback && (
-          <div
-            className={`mb-4 flex flex-col gap-2 rounded-xl border p-3.5 text-xs leading-relaxed ${
-              feedback.type === 'success'
-                ? 'border-status-sage/40 bg-status-sage/10 text-status-sage'
-                : 'border-status-coral/40 bg-status-coral/10 text-status-coral'
-            }`}
-          >
-            <div className="flex items-start gap-2.5">
-              {feedback.type === 'success' ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
-              ) : (
-                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-              )}
-              <span className="font-medium">{feedback.message}</span>
-            </div>
+          <div className="mb-4 space-y-2">
+            <ActionFeedback feedback={{ tone: feedback.type, message: feedback.message, recovery: feedback.recovery }}
+              busy={loading} actions={{ checkStatus: checkDevice }} />
             {feedback.type === 'error' && (feedback.message.includes('brave://') || isBrave) && (
               <div className="mt-1 rounded-lg border border-night-border bg-night-bg/90 p-2.5 text-cream-secondary">
                 <p className="font-semibold text-cream-primary mb-1">To fix this in Brave:</p>
@@ -306,7 +320,7 @@ export function PushModal({
         {repair && (
           <div role="status" className="mb-4 rounded-xl border border-status-amber/40 bg-status-amber/10 p-3.5 text-xs text-cream-secondary">
             <p>Device alerts need repair. {repair === 'sign_in' ? 'Sign out and sign back in with the Discord account that linked this device.' : permission === 'denied' ? 'Allow notifications in your browser settings, then retry.' : 'Retry when you’re online.'}</p>
-            <button type="button" disabled={loading} onClick={handleRepairPush} className="min-h-[44px] text-status-amber font-semibold disabled:opacity-50">
+            <button type="button" disabled={loading || testLoading || needsCheck} onClick={handleRepairPush} className="min-h-[44px] text-status-amber font-semibold disabled:opacity-50">
               {!currentUser ? 'Sign in with Discord' : repair === 'sign_in' ? 'Sign out' : permission === 'default' ? 'Allow notifications and retry' : 'Retry alert sync'}
             </button>
           </div>
@@ -457,7 +471,7 @@ export function PushModal({
               <button
                 type="button"
                 onClick={handleSendTestPush}
-                disabled={testLoading}
+                disabled={loading || testLoading || needsCheck}
                 className="flex-1 flex items-center justify-center gap-2 rounded-xl border border-night-border bg-night-elevated px-3 text-xs font-semibold text-cream-primary hover:bg-night-border transition-colors disabled:opacity-50 min-h-[44px] py-2"
               >
                 <Send className="h-3.5 w-3.5 text-status-amber" />
@@ -467,7 +481,7 @@ export function PushModal({
               <button
                 type="button"
                 onClick={handleDisablePush}
-                disabled={loading}
+                disabled={loading || testLoading || needsCheck}
                 className="flex items-center justify-center gap-1.5 rounded-xl border border-status-coral/40 bg-status-coral/10 px-4 text-xs font-semibold text-status-coral hover:bg-status-coral/20 transition-colors disabled:opacity-50 min-h-[44px] py-2"
               >
                 <BellOff className="h-3.5 w-3.5" />
@@ -478,7 +492,7 @@ export function PushModal({
             <button
               type="button"
               onClick={handleEnablePush}
-              disabled={loading || !supported || Boolean(repair)}
+              disabled={loading || needsCheck || !supported || Boolean(repair)}
               className="w-full flex items-center justify-center gap-2 rounded-xl bg-status-amber px-4 text-xs font-bold text-night-bg shadow-lg hover:bg-status-amber/90 transition-all disabled:opacity-50 active:scale-95 min-h-[44px] py-2"
             >
               <Bell className="h-4 w-4" />

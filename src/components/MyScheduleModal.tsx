@@ -1,5 +1,8 @@
 'use client';
 
+import { ActionFeedback } from './ActionFeedback';
+import { memberWriteError, type ActionError } from '@/lib/errors';
+import { errorFeedback } from '@/lib/errorMessages';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { ResponsiveDialog } from '@/components/ResponsiveDialog';
 import { computeMemberState } from '@/lib/sleepEngine';
@@ -14,7 +17,6 @@ import {
   Clock,
   Calendar,
   ExternalLink,
-  AlertTriangle,
   CheckCircle2,
   Sparkles,
   Shield,
@@ -49,7 +51,7 @@ interface MyScheduleModalProps {
   isOpen: boolean;
   onClose: () => void;
   viewerTimezone: string;
-  onRefreshRoster: () => Promise<void>;
+  onRefreshRoster: () => Promise<boolean | undefined>;
   currentUser: Member;
   onLogout: () => void;
   initialView?: 'profile' | 'schedule';
@@ -106,6 +108,25 @@ export function MyScheduleModal({
   // UI state
   const [loading, setLoading] = useState<boolean>(false);
   const [cancelLoading, setCancelLoading] = useState<boolean>(false);
+  const [statusChecked, setStatusChecked] = useState(false);
+  const [issue, setIssue] = useState<ActionError | null>(null);
+  const [checking, setChecking] = useState(false);
+  const feedback = issue && errorFeedback(issue);
+  const blocked = loading || cancelLoading || checking || Boolean(feedback?.recovery);
+  const checkSettings = async () => {
+    setErrorMessage(null);
+    setChecking(true);
+    try {
+      if (await onRefreshRoster()) {
+        setIssue(null);
+        setStatusChecked(true);
+      } else {
+        setErrorMessage('Could not refresh your account. Check your connection and try again.');
+      }
+    } finally {
+      setChecking(false);
+    }
+  };
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -255,6 +276,9 @@ export function MyScheduleModal({
   // Handle Schedule & Profile Update Submission
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (blocked) return;
+    setIssue(null);
+    setStatusChecked(false);
     setErrorMessage(null);
     setSuccessMessage(null);
 
@@ -306,18 +330,15 @@ export function MyScheduleModal({
         }),
       });
 
-      const data = await res.json();
-
-      if (!res.ok) {
-        setErrorMessage(data.error || 'Failed to update schedule.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success !== true || data.member?.id !== activeMember.id) {
+        setIssue(memberWriteError(res, data, 'INVALID_SETTINGS'));
         return;
       }
-
-      setSuccessMessage(data.message);
+      setSuccessMessage(data.cooldown_applied ? 'Schedule change pending. It takes effect in 48 hours.' : 'Profile updated.');
       await onRefreshRoster();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Network error';
-      setErrorMessage(msg);
+    } catch {
+      setIssue(memberWriteError());
     } finally {
       setLoading(false);
     }
@@ -325,7 +346,10 @@ export function MyScheduleModal({
 
   // Handle Cancel Pending Cooldown
   const handleCancelPending = async () => {
-    if (!activeMember) return;
+    if (!activeMember || blocked) return;
+    setIssue(null);
+    setStatusChecked(false);
+    setSuccessMessage(null);
     setCancelLoading(true);
     setErrorMessage(null);
 
@@ -340,19 +364,15 @@ export function MyScheduleModal({
         }),
       });
 
-      const data = await res.json();
-
-      if (!res.ok) {
-        if (res.status === 409) await onRefreshRoster();
-        setErrorMessage(data.error || 'Failed to cancel pending schedule change.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success !== true || data.member?.id !== activeMember.id) {
+        setIssue(memberWriteError(res, data, 'INVALID_SETTINGS'));
         return;
       }
-
-      setSuccessMessage(data.message);
+      setSuccessMessage('Pending schedule change cancelled.');
       await onRefreshRoster();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Network error';
-      setErrorMessage(msg);
+    } catch {
+      setIssue(memberWriteError());
     } finally {
       setCancelLoading(false);
     }
@@ -364,6 +384,7 @@ export function MyScheduleModal({
   const openView = (next: typeof view) => {
     setErrorMessage(null);
     setSuccessMessage(null);
+    setStatusChecked(false);
     setView(next);
   };
 
@@ -465,19 +486,14 @@ export function MyScheduleModal({
             )}
 
         {/* Feedback alerts */}
-        {errorMessage && (
-          <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-status-coral/40 bg-status-coral/10 p-3 text-xs text-status-coral">
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-            <p className="flex-1">{errorMessage}</p>
-          </div>
-        )}
-
-        {successMessage && (
-          <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-status-sage/40 bg-status-sage/10 p-3 text-xs text-status-sage">
-            <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
-            <p className="flex-1">{successMessage}</p>
-          </div>
-        )}
+        {statusChecked && <ActionFeedback feedback={{ tone: 'info', message: view === 'edit'
+          ? `Saved profile: ${currentUser.discord_username} · ${currentUser.discord_handle || 'No handle'} · ${currentUser.journal_url}. Your draft is unchanged.`
+          : pendingCooldownNotice ? 'A schedule change is pending. Review it below before saving again.'
+          : 'No schedule change is pending. Your draft is unchanged.' }} />}
+        {feedback && <ActionFeedback feedback={feedback} busy={checking}
+          actions={{ refresh: checkSettings, checkStatus: checkSettings }} />}
+        {errorMessage && <ActionFeedback feedback={{ tone: 'error', message: errorMessage }} />}
+        {successMessage && <ActionFeedback feedback={{ tone: 'success', message: successMessage }} />}
 
             {/* Active pending cooldown alert banner (if exists) */}
             {view === 'schedule' && pendingCooldownNotice && (
@@ -504,7 +520,7 @@ export function MyScheduleModal({
                   <button
                     type="button"
                     onClick={handleCancelPending}
-                    disabled={cancelLoading}
+                    disabled={blocked}
                     className="shrink-0 min-h-[44px] rounded-lg border border-night-border bg-night-surface px-3 py-1.5 text-[11px] font-semibold text-cream-muted hover:text-status-coral hover:border-status-coral/40 transition-colors whitespace-nowrap"
                   >
                     {cancelLoading ? 'Cancelling...' : 'Cancel Shift'}
@@ -1071,7 +1087,7 @@ export function MyScheduleModal({
                 <div className="flex gap-2 pt-2">
                   <button
                     type="submit"
-                    disabled={loading || (view === 'edit' && !isJournalValid)}
+                    disabled={blocked || (view === 'edit' && !isJournalValid)}
                     className="flex-1 h-11 min-h-[44px] rounded-xl bg-status-amber font-semibold text-xs text-night-bg hover:bg-status-amber/90 disabled:opacity-50 transition-colors flex items-center justify-center gap-2 px-4 whitespace-nowrap"
                   >
                     {loading ? (

@@ -1,5 +1,5 @@
+import { memberResponse } from '@/lib/memberResponse';
 import { manualWakeOptions } from '@/lib/manualWake';
-import { NextResponse } from 'next/server';
 import {
   supabaseAdmin,
   Member,
@@ -21,6 +21,8 @@ import { toValidLuxonZone } from '@/lib/timezone';
 
 const TIME_FORMAT_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DATE_FORMAT_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+const respond = memberResponse('INVALID_SLEEP');
 
 /**
  * POST /api/members/wake-up
@@ -48,7 +50,7 @@ export async function POST(request: Request) {
     const targetMemberId = requestedMemberId || sessionMemberId;
 
     if (!targetMemberId) {
-      return NextResponse.json(
+      return respond(
         { error: 'Missing memberId and no active session found.', code: 'UNAUTHORIZED' },
         { status: 401 }
       );
@@ -57,19 +59,21 @@ export async function POST(request: Request) {
     const { data: rawMember, error: memberErr } = await getMemberByIdSafe(targetMemberId, { requireFresh: true });
 
     if (memberErr || !rawMember) {
-      return NextResponse.json({ error: 'Member not found' }, { status: 404 });
+      return respond({ error: 'Member not found' }, { status: 404 });
     }
 
     const explicitStaffAction = body.staff_action === true;
     const staff = await authorizeProfileAction(request, rawMember, explicitStaffAction);
-    if (staff instanceof Response) return staff;
+    if (staff instanceof Response) {
+      return explicitStaffAction ? staff : respond({}, { status: staff.status });
+    }
 
     const guardedWake = expectedInBedAt !== undefined;
     const expectedCheckIn = typeof expectedInBedAt === 'string'
       ? DateTime.fromISO(expectedInBedAt, { zone: 'utc' })
       : null;
     if (guardedWake && (cycleDate != null || (expectedInBedAt !== null && !expectedCheckIn?.isValid))) {
-      return NextResponse.json({ error: 'Provide the active check-in timestamp without a historical date.' }, { status: 400 });
+      return respond({ error: 'Provide the active check-in timestamp without a historical date.' }, { status: 400 });
     }
 
     const nowUtc = DateTime.utc();
@@ -81,7 +85,7 @@ export async function POST(request: Request) {
     const sleeperZone = toValidLuxonZone(member.timezone);
     const sleeperNow = nowUtc.setZone(sleeperZone);
 
-    const unavailable = () => NextResponse.json(
+    const unavailable = () => respond(
       { error: 'Wake logging is temporarily unavailable. Try again.' }, { status: 503 }
     );
 
@@ -92,19 +96,19 @@ export async function POST(request: Request) {
       if (staff || guardedWake || !['manual', 'review'].includes(mode) ||
           typeof wakeDate !== 'string' || !DATE_FORMAT_REGEX.test(wakeDate) ||
           typeof wokeUpTime !== 'string' || !TIME_FORMAT_REGEX.test(wokeUpTime)) {
-        return NextResponse.json({ error: 'Choose a wake date and time.' }, { status: 400 });
+        return respond({ error: 'Choose a wake date and time.' }, { status: 400 });
       }
       datedWake = DateTime.fromISO(wakeDate + 'T' + wokeUpTime, { zone: sleeperZone });
       if (!datedWake.isValid || datedWake.toFormat('yyyy-MM-dd HH:mm') !== wakeDate + ' ' + wokeUpTime ||
           datedWake.getPossibleOffsets().length !== 1) {
-        return NextResponse.json({ error: 'Choose a valid, unambiguous local time outside the clock change.' }, { status: 400 });
+        return respond({ code: 'WAKE_CLOCK_CHANGE', error: 'Choose a valid, unambiguous local time outside the clock change.' }, { status: 400 });
       }
       if (datedWake > sleeperNow) {
-        return NextResponse.json({ error: 'It is ' + sleeperNow.toFormat('MMM d, h:mm a') +
+        return respond({ code: 'WAKE_FUTURE', error: 'It is ' + sleeperNow.toFormat('MMM d, h:mm a') +
           ' in ' + member.timezone + '. Choose an earlier wake time.' }, { status: 400 });
       }
       if (datedWake < sleeperNow.startOf('day').minus({ days: 7 })) {
-        return NextResponse.json({ error: 'You can only edit nights within the last 7 days.' }, { status: 400 });
+        return respond({ error: 'You can only edit nights within the last 7 days.' }, { status: 400 });
       }
       const start = datedWake.minus({ days: 2 }).toISODate()!;
       const logs = await getMemberSleepLogs(member.id, start, wakeDate);
@@ -119,10 +123,10 @@ export async function POST(request: Request) {
       }
       const { options, conflict } = manualWakeOptions(member, datedWake, sleeperNow,
         logs.data ?? [], receipts, body.editCycle);
-      if (!options.length) return NextResponse.json({ error: conflict }, { status: 400 });
-      if (mode === 'review') return NextResponse.json({ options });
+      if (!options.length) return respond({ error: conflict }, { status: 400 });
+      if (mode === 'review') return respond({ options });
       const choice = options.find(item => item.version === body.wakeVersion && item.cycle === cycleDate);
-      if (!choice) return NextResponse.json({ error: 'Sleep details changed. Review the night again.' }, { status: 409 });
+      if (!choice) return respond({ error: 'Sleep details changed. Review the night again.' }, { status: 409 });
       reviewedBed = receipts.get(choice.cycle) ?? null;
       reviewedLog = logs.data?.find(row => row.cycle_date === choice.cycle) ?? null;
     }
@@ -223,20 +227,20 @@ export async function POST(request: Request) {
 
     if (cycleDate) {
       if (!DATE_FORMAT_REGEX.test(cycleDate)) {
-        return NextResponse.json({ error: 'Invalid cycleDate format. Expected YYYY-MM-DD.' }, { status: 400 });
+        return respond({ error: 'Invalid cycleDate format. Expected YYYY-MM-DD.' }, { status: 400 });
       }
       const requestedDate = DateTime.fromISO(cycleDate, { zone: sleeperZone });
       if (!requestedDate.isValid) {
-        return NextResponse.json({ error: 'Invalid cycleDate value.' }, { status: 400 });
+        return respond({ error: 'Invalid cycleDate value.' }, { status: 400 });
       }
       // Must not be in the future
       if (requestedDate.startOf('day') > sleeperNow.startOf('day')) {
-        return NextResponse.json({ error: 'Cannot log wake-up for a future date.' }, { status: 400 });
+        return respond({ error: 'Cannot log wake-up for a future date.' }, { status: 400 });
       }
       // Must be within past 7 days
       const daysDiff = sleeperNow.startOf('day').diff(requestedDate.startOf('day'), 'days').days;
       if (daysDiff > 7) {
-        return NextResponse.json({ error: 'Cannot log wake-up for cycles older than 7 days.' }, { status: 400 });
+        return respond({ error: 'Cannot log wake-up for cycles older than 7 days.' }, { status: 400 });
       }
       targetCycleDate = cycleDate;
     } else {
@@ -286,7 +290,7 @@ export async function POST(request: Request) {
         (member.last_notified_stage === 'IN_BED_EARLY' && member.last_notified_cycle_date === targetCycleDate));
       if (!hasCheckIn || member.last_wake_cycle_date === targetCycleDate || existingLog?.woke_up_at ||
           (actualCheckIn?.toMillis() ?? null) !== (expectedCheckIn?.toMillis() ?? null)) {
-        return NextResponse.json({ error: 'This check-in changed. Refresh and try again.' }, { status: 409 });
+        return respond({ error: 'This check-in changed. Refresh and try again.' }, { status: 409 });
       }
       if (actualCheckIn && !existingInBedLocalTime) {
         existingInBedLocalTime = actualCheckIn.setZone(sleeperZone).toFormat('HH:mm');
@@ -319,11 +323,11 @@ export async function POST(request: Request) {
     let wokeUpDateTime: DateTime;
 
     if (mode !== 'button' && mode !== 'manual') {
-      return NextResponse.json({ error: 'Invalid wake-up mode.' }, { status: 400 });
+      return respond({ error: 'Invalid wake-up mode.' }, { status: 400 });
     }
 
     if (mode === 'button' && cycleDate && cycleDate !== activeCycleDate) {
-      return NextResponse.json(
+      return respond(
         { error: 'Historical wake-up entries require manual mode with a specified wake time.' },
         { status: 400 }
       );
@@ -336,7 +340,7 @@ export async function POST(request: Request) {
       wakeSource = 'manual';
     } else if (mode === 'manual') {
       if (!wokeUpTime || typeof wokeUpTime !== 'string' || !TIME_FORMAT_REGEX.test(wokeUpTime.trim())) {
-        return NextResponse.json(
+        return respond(
           { error: 'Invalid wokeUpTime. Please provide a 24-hour time in HH:mm format (e.g. 07:30).' },
           { status: 400 }
         );
@@ -361,19 +365,19 @@ export async function POST(request: Request) {
       if (!validCandidate) {
         const anyFuture = candidates.some((c) => refBedtime ? (c > refBedtime && c > sleeperNow) : c > sleeperNow);
         if (anyFuture) {
-          return NextResponse.json(
-            { error: 'Wake-up time cannot be in the future.' },
+          return respond(
+            { code: 'WAKE_FUTURE', error: 'Wake-up time cannot be in the future.' },
             { status: 400 }
           );
         }
         if (refBedtime && candidates.every((c) => c <= refBedtime)) {
-          return NextResponse.json(
-            { error: 'Wake-up time must be after check-in bedtime.' },
+          return respond(
+            { code: 'WAKE_BEFORE_BED', error: 'Wake-up time must be after check-in bedtime.' },
             { status: 400 }
           );
         }
-        return NextResponse.json(
-          { error: 'Wake-up time cannot be in the future.' },
+        return respond(
+          { code: 'WAKE_FUTURE', error: 'Wake-up time cannot be in the future.' },
           { status: 400 }
         );
       }
@@ -451,11 +455,11 @@ export async function POST(request: Request) {
             p_entry: sleepEntry,
           });
       if (error?.code === 'PT409' || error?.code === 'PT403') {
-        return NextResponse.json({ error: error.message }, { status: Number(error.code.slice(2)) });
+        return respond({ error: 'Could not complete this action.' }, { status: Number(error.code.slice(2)) });
       }
       if (error || !data?.member || !data?.sleep_log) {
         console.error('[wake-up] Guarded wake request failed:', error?.code);
-        return NextResponse.json({ error: 'Wake logging is temporarily unavailable. Try again.' }, { status: 503 });
+        return respond({ error: 'Wake logging is temporarily unavailable. Try again.' }, { status: 503 });
       }
       updatedSleepLog = data.sleep_log;
       updatedMember = data.member;
@@ -469,7 +473,7 @@ export async function POST(request: Request) {
       ({ data: updatedSleepLog, isDurable } = log);
       if (!updatedSleepLog) {
         console.error('[wake-up] Error during sleep_logs upsert:', log.error);
-        return NextResponse.json(
+        return respond(
           { error: 'Failed to record sleep log.' },
           { status: 500 }
         );
@@ -505,7 +509,7 @@ export async function POST(request: Request) {
     responseMember.in_bed_at = newerOpen ? activeStart
       : responseMember.last_wake_cycle_date === targetCycleDate ? existingInBedAt : null;
 
-    return NextResponse.json({
+    return respond({
       success: true,
       message: formattedDuration
         ? `Good morning! Logged ${formattedDuration} of sleep.`
@@ -516,8 +520,7 @@ export async function POST(request: Request) {
       duration_minutes: durationMinutes,
       formatted_duration: formattedDuration,
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch {
+    return respond({}, { status: 500 });
   }
 }

@@ -1,5 +1,5 @@
+import { memberResponse } from '@/lib/memberResponse';
 import { effectivePushFlags } from '@/lib/pushActionSettings';
-import { NextResponse } from 'next/server';
 import { supabaseAdmin, Member } from '@/lib/db';
 import { getRequestSessionMemberId } from '@/lib/auth';
 import { getDiscordJournalUrl } from '@/lib/discordJournal';
@@ -48,6 +48,8 @@ async function readSleepEvidence(memberId: string, cycle: string) {
   };
 }
 
+const respond = memberResponse('INVALID_REMINDER');
+
 /**
  * POST /api/members/nag-notif
  *
@@ -71,7 +73,7 @@ export async function POST(request: Request) {
     const isWakeUpNag = type === 'wake_up';
 
     if (!target_member_id || typeof target_member_id !== 'string') {
-      return NextResponse.json(
+      return respond(
         { error: 'Missing or invalid required field: target_member_id' },
         { status: 400 }
       );
@@ -79,7 +81,7 @@ export async function POST(request: Request) {
 
     const sessionMemberId = await getRequestSessionMemberId(request);
     if (!sessionMemberId) {
-      return NextResponse.json({ error: 'Sign in to send a push reminder.' }, { status: 401 });
+      return respond({ error: 'Sign in to send a push reminder.' }, { status: 401 });
     }
 
     // 1. Fetch target member from database
@@ -91,7 +93,7 @@ export async function POST(request: Request) {
       .single();
 
     if (targetErr || !rawTarget) {
-      return NextResponse.json(
+      return respond(
         { error: 'Target member not found or is currently inactive.' },
         { status: 404 }
       );
@@ -102,7 +104,7 @@ export async function POST(request: Request) {
 
     // 2. Identify sender and prevent self-nagging
     if (sessionMemberId === targetMember.id) {
-      return NextResponse.json(
+      return respond(
         { error: 'You cannot send a nag notification to yourself.' },
         { status: 400 }
       );
@@ -111,9 +113,9 @@ export async function POST(request: Request) {
     const { data: senderMember, error: senderError } = await supabaseAdmin.from('members')
       .select('discord_username').eq('id', sessionMemberId).eq('is_active', true).maybeSingle();
     if (senderError) {
-      return NextResponse.json({ error: 'Could not verify the sender.' }, { status: 503 });
+      return respond({ error: 'Could not verify the sender.' }, { status: 503 });
     }
-    if (!senderMember) return NextResponse.json({ error: 'An active member account is required.' }, { status: 403 });
+    if (!senderMember) return respond({ error: 'An active member account is required.' }, { status: 403 });
     const senderName = senderMember.discord_username || 'A friend in Z Catchers';
     const helperKey = `user_${sessionMemberId}`;
     const nagLogType = `MANUAL_NAG:${helperKey}`;
@@ -130,7 +132,7 @@ export async function POST(request: Request) {
       const yesterdayDate = sleeperNow.minus({ days: 1 }).toISODate()!;
       if (evidence && cycleDate !== yesterdayDate && !evidence.checkedIn && !evidence.wokeUp) {
         const previous = await readSleepEvidence(targetMember.id, yesterdayDate);
-        if (!previous) return NextResponse.json({ error: 'Could not verify the member’s sleep status.' }, { status: 503 });
+        if (!previous) return respond({ error: 'Could not verify the member’s sleep status.' }, { status: 503 });
         const wokeUp = previous.wokeUp || targetMember.last_wake_cycle_date === yesterdayDate;
         const memberWithHistory = {
           ...targetMember,
@@ -146,14 +148,14 @@ export async function POST(request: Request) {
     }
 
     if (!evidence) {
-      return NextResponse.json({ error: 'Could not verify the member’s sleep status.' }, { status: 503 });
+      return respond({ error: 'Could not verify the member’s sleep status.' }, { status: 503 });
     }
     // The last receipt keeps its original cycle when a new timezone takes effect.
     let openStoredCheckIn = false;
     const storedCycle = targetMember.last_notified_stage === 'IN_BED_EARLY' ? targetMember.last_notified_cycle_date : null;
     if (!isWakeUpNag && storedCycle && storedCycle !== cycleDate && targetMember.last_wake_cycle_date !== storedCycle) {
       const stored = await readSleepEvidence(targetMember.id, storedCycle);
-      if (!stored) return NextResponse.json({ error: 'Could not verify the member’s sleep status.' }, { status: 503 });
+      if (!stored) return respond({ error: 'Could not verify the member’s sleep status.' }, { status: 503 });
       const checkedInAt = stored.inBedAt ?? targetMember.in_bed_at;
       const checkedInTime = checkedInAt ? DateTime.fromISO(checkedInAt, { zone: 'utc' }) : null;
       openStoredCheckIn = Boolean(stored.checkedIn && !stored.wokeUp && checkedInTime &&
@@ -176,7 +178,7 @@ export async function POST(request: Request) {
       .eq('record_type', 'metastrike')
       .maybeSingle();
 
-    if (passError) return NextResponse.json({ error: 'Could not verify the Metastrike pass.' }, { status: 503 });
+    if (passError) return respond({ error: 'Could not verify the Metastrike pass.' }, { status: 503 });
     const isMetastrikeActive = Boolean(metastrikeLog);
 
     let pushTitle = '';
@@ -194,7 +196,7 @@ export async function POST(request: Request) {
       );
 
       if (hasLoggedWakeUp) {
-        return NextResponse.json(
+        return respond(
           { success: false, error: `${targetMember.discord_username} is already awake!` },
           { status: 400 }
         );
@@ -202,7 +204,7 @@ export async function POST(request: Request) {
 
       // B. Excused Metastrike pass strictly suppresses community nag reminders
       if (isMetastrikeActive) {
-        return NextResponse.json({
+        return respond({
           success: false,
           shieldActive: true,
           message: `${targetMember.discord_username} has an active Metastrike pass. Nag notifications are muted.`,
@@ -217,7 +219,7 @@ export async function POST(request: Request) {
       const isPastWakeTimeForCycle = sleeperNow >= selectedNightSchedule.wakeDateTime;
 
       if (!isPastWakeTimeForCycle) {
-        return NextResponse.json({
+        return respond({
           success: false,
           shieldActive: true,
           message: `${targetMember.discord_username}'s Sleep Shield is active until their wake time (${selectedNightSchedule.wakeTimeStr || '07:00'}). Nag notifications are muted.`,
@@ -231,7 +233,7 @@ export async function POST(request: Request) {
       // BEDTIME NAG LOGIC:
       // 4A. Target member has already completed their sleep cycle and woken up for tonight's cycle:
       if (wokeUpThisCycle) {
-        return NextResponse.json(
+        return respond(
           {
             success: false,
             shieldActive: false,
@@ -251,7 +253,7 @@ export async function POST(request: Request) {
       );
 
       if (isShieldOn) {
-        return NextResponse.json({
+        return respond({
           success: false,
           shieldActive: true,
           message: `${targetMember.discord_username} has turned on their Sleep Shield. Nag notifications are muted.`,
@@ -259,7 +261,7 @@ export async function POST(request: Request) {
       }
 
       if (!isManualBedtimeNagWindow(activeCycle.diffMinutes)) {
-        return NextResponse.json(
+        return respond(
           {
             success: false,
             shieldActive: false,
@@ -285,7 +287,7 @@ export async function POST(request: Request) {
     });
     if (!claimErr && cooldownSeconds > 0) {
       const cooldownMinutes = Math.ceil(cooldownSeconds / 60);
-      return NextResponse.json({
+      return respond({
         success: false, rateLimited: true, cooldownSeconds, cooldownMinutes,
         message: `You can send another reminder in ${cooldownMinutes}m.`,
       }, { status: 429, headers: { 'Retry-After': String(cooldownSeconds) } });
@@ -293,7 +295,7 @@ export async function POST(request: Request) {
 
     if (claimErr) {
       console.error('[NagNotif] Failed to claim cooldown log:', claimErr.message);
-      return NextResponse.json(
+      return respond(
         { success: false, error: 'Could not claim cooldown lock. Please try again.' },
         { status: 500 }
       );
@@ -370,8 +372,8 @@ export async function POST(request: Request) {
             .select('dispatched_at').maybeSingle();
           if (!error) {
             if (released) {
-              return NextResponse.json({
-                success: false, hasPushDevices, error: 'Could not deliver the reminder. Please retry.',
+              return respond({
+                success: false, hasPushDevices, code: 'REMINDER_FAILED',
               }, { status: 503 });
             }
             break;
@@ -390,7 +392,7 @@ export async function POST(request: Request) {
       const message = uncertain ? 'Could not deliver the reminder or verify the cooldown.' : cooldownSeconds > 0
         ? `Could not deliver the reminder. Your cooldown is active for ${cooldownMinutes}m.`
         : 'Could not deliver the reminder. Please retry.';
-      return NextResponse.json({
+      return respond({
         success: false, hasPushDevices, error: message, message, rateLimited: cooldownSeconds > 0, cooldownSeconds, cooldownMinutes,
       }, { status: 503, headers: cooldownSeconds > 0 ? { 'Retry-After': String(cooldownSeconds) } : undefined });
     }
@@ -428,7 +430,7 @@ export async function POST(request: Request) {
       ? `Bedtime reminder dispatched to ${targetMember.discord_username}'s devices.`
       : `Reminder recorded! (${targetMember.discord_username} hasn't enabled browser push notifications yet).`;
 
-    return NextResponse.json({
+    return respond({
       success: true,
       shieldActive: false,
       deliveredCount: delivered,
@@ -438,9 +440,7 @@ export async function POST(request: Request) {
       cooldownSeconds: remainingCooldownSeconds(nowUtc),
       message: defaultSuccessMessage,
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Internal error processing nag notification';
-    console.error('[NagNotif] Error:', err);
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch {
+    return respond({}, { status: 500 });
   }
 }

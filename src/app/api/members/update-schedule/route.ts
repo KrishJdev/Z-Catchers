@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { memberResponse } from '@/lib/memberResponse';
 import { isSupabaseConfigured, isTestMemberFixture, supabaseAdmin, Member, updateMemberSafe } from '@/lib/db';
 import { ownsDiscordProfile, sanitizeMember, getRequestSession } from '@/lib/auth';
 import { isValidTimezone, formatGmtOffset, DAY_KEYS, type DayKey, type WeeklySchedule, type DailySchedule } from '@/lib/timezone';
@@ -8,6 +8,8 @@ import { DateTime } from 'luxon';
 
 const DISCORD_JOURNAL_REGEX = /^https:\/\/(ptb\.|canary\.)?discord\.com\/channels\/\d+\/\d+(\/\d+)?$/;
 const TIME_FORMAT_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+const respond = memberResponse('INVALID_SETTINGS');
 
 /**
  * POST: Update a member's bedtime schedule with 48-hour cooldown protection.
@@ -36,7 +38,7 @@ export async function POST(request: Request) {
     } = body;
 
     if (!member_id) {
-      return NextResponse.json({ error: 'Missing member_id' }, { status: 400 });
+      return respond({ error: 'Missing member_id' }, { status: 400 });
     }
 
     // 1. Fetch current member from database
@@ -47,14 +49,14 @@ export async function POST(request: Request) {
       .single();
 
     if (fetchError || !memberData) {
-      return NextResponse.json({ error: 'Member not found' }, { status: 404 });
+      return respond({ error: 'Member not found' }, { status: 404 });
     }
 
     const nowUtc = DateTime.utc();
     const { activeMember: currentMember, promoted: scheduleDue } = checkCooldownPromotion(memberData as Member, nowUtc);
     const session = await getRequestSession(request);
     if (!ownsDiscordProfile(session, currentMember)) {
-      return NextResponse.json(
+      return respond(
         { error: 'Sign in with the Discord account linked to this profile.' },
         { status: session?.memberId ? 403 : 401 }
       );
@@ -62,7 +64,7 @@ export async function POST(request: Request) {
     // 3. Validate Journal URL
     if (journal_url) {
       if (!DISCORD_JOURNAL_REGEX.test(journal_url.trim())) {
-        return NextResponse.json(
+        return respond(
           {
             error:
               'Invalid Discord Journal URL. Format must match: https://discord.com/channels/{guild}/{thread}',
@@ -75,8 +77,8 @@ export async function POST(request: Request) {
     // 4. Validate Timezone (Must be a valid IANA timezone or supported offset)
     if (timezone) {
       if (!isValidTimezone(timezone)) {
-        return NextResponse.json(
-          { error: `Invalid timezone "${timezone}". Please select a valid IANA timezone (e.g. "Europe/Athens", "America/New_York", "Asia/Kolkata").` },
+        return respond(
+          { error: `Invalid timezone. Please select a valid IANA timezone (e.g. "Europe/Athens", "America/New_York", "Asia/Kolkata").` },
           { status: 400 }
         );
       }
@@ -92,7 +94,7 @@ export async function POST(request: Request) {
 
     if (weekly_schedule !== undefined && weekly_schedule !== null) {
       if (typeof weekly_schedule !== 'object' || Array.isArray(weekly_schedule)) {
-        return NextResponse.json(
+        return respond(
           { error: 'weekly_schedule must be a valid 7-day schedule object.' },
           { status: 400 }
         );
@@ -101,25 +103,25 @@ export async function POST(request: Request) {
       for (const day of DAY_KEYS) {
         const daySched = weekly_schedule[day];
         if (!daySched || typeof daySched !== 'object') {
-          return NextResponse.json(
+          return respond(
             { error: `Missing daily schedule for day "${day}". All 7 days (mon through sun) must be provided.` },
             { status: 400 }
           );
         }
         if (!daySched.bedtime || typeof daySched.bedtime !== 'string' || !TIME_FORMAT_REGEX.test(daySched.bedtime.trim())) {
-          return NextResponse.json(
+          return respond(
             { error: `Invalid bedtime format for "${day}". Must be 24-hour "HH:mm" format (e.g. "23:30").` },
             { status: 400 }
           );
         }
         if (!daySched.wake_time || typeof daySched.wake_time !== 'string' || !TIME_FORMAT_REGEX.test(daySched.wake_time.trim())) {
-          return NextResponse.json(
+          return respond(
             { error: `Invalid wake_time format for "${day}". Must be 24-hour "HH:mm" format (e.g. "07:00").` },
             { status: 400 }
           );
         }
         if (daySched.bedtime.trim() === daySched.wake_time.trim()) {
-          return NextResponse.json(
+          return respond(
             { error: `Invalid schedule for "${day}": Bedtime and wake time cannot be identical.` },
             { status: 400 }
           );
@@ -138,13 +140,13 @@ export async function POST(request: Request) {
     } else {
       // Legacy payload validation & automatic 7-day schedule construction
       if (effectiveBedtime && !TIME_FORMAT_REGEX.test(effectiveBedtime.trim())) {
-        return NextResponse.json(
+        return respond(
           { error: 'Bedtime must be in 24-hour "HH:mm" format (e.g. "23:30").' },
           { status: 400 }
         );
       }
       if (effectiveWakeTime && !TIME_FORMAT_REGEX.test(effectiveWakeTime.trim())) {
-        return NextResponse.json(
+        return respond(
           { error: 'Wake time must be in 24-hour "HH:mm" format (e.g. "07:00").' },
           { status: 400 }
         );
@@ -154,7 +156,7 @@ export async function POST(request: Request) {
         effectiveWeekendBedtime.trim() !== '' &&
         !TIME_FORMAT_REGEX.test(effectiveWeekendBedtime.trim())
       ) {
-        return NextResponse.json(
+        return respond(
           { error: 'Weekend bedtime must be in 24-hour "HH:mm" format (e.g. "00:30").' },
           { status: 400 }
         );
@@ -164,7 +166,7 @@ export async function POST(request: Request) {
         effectiveWeekendWakeTime.trim() !== '' &&
         !TIME_FORMAT_REGEX.test(effectiveWeekendWakeTime.trim())
       ) {
-        return NextResponse.json(
+        return respond(
           { error: 'Weekend wake time must be in 24-hour "HH:mm" format (e.g. "09:00").' },
           { status: 400 }
         );
@@ -232,7 +234,7 @@ export async function POST(request: Request) {
     for (const day of DAY_KEYS) {
       const daySched = targetWeeklySchedule[day];
       if (daySched.bedtime.trim() === daySched.wake_time.trim()) {
-        return NextResponse.json(
+        return respond(
           { error: `Invalid schedule for "${day}": Bedtime and wake time cannot be identical.` },
           { status: 400 }
         );
@@ -320,15 +322,15 @@ export async function POST(request: Request) {
 
     if (updateError) {
       if (updateError.code === 'PT403' || updateError.code === 'PT409') {
-        return NextResponse.json({ error: updateError.message }, { status: Number(updateError.code.slice(2)) });
+        return respond({ error: 'Could not update settings.' }, { status: Number(updateError.code.slice(2)) });
       }
-      return NextResponse.json({ error: 'Failed to update member.' }, { status: 500 });
+      return respond({ error: 'Failed to update member.' }, { status: 500 });
     }
     if (!updatedMember) {
-      return NextResponse.json({ error: 'The profile changed. Reload and try again.' }, { status: 409 });
+      return respond({ error: 'The profile changed. Reload and try again.' }, { status: 409 });
     }
 
-    return NextResponse.json({
+    return respond({
       success: true,
       cooldown_applied: cooldownApplied,
       pending_effective_at: cooldownApplied ? updatedMember.pending_effective_at : null,
@@ -337,9 +339,8 @@ export async function POST(request: Request) {
         ? 'Accountability Cooldown Active: Your new bedtime will take effect in 48 hours. Profile links updated immediately.'
         : 'Profile updated successfully!',
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unknown server error';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch {
+    return respond({}, { status: 500 });
   }
 }
 

@@ -231,8 +231,9 @@ assert(
 );
 assert(
   memberCardContent.includes('nag_cooldown_v2_') &&
-    memberCardContent.includes('startNagCooldown(data.cooldownSeconds);') &&
-    memberCardContent.match(/disabled=\{isSendingNagNotif \|\| nagCooldownSeconds > 0\}/g)?.length === 3,
+    memberCardContent.includes('const cooldown = retrySeconds(data.cooldownSeconds)') &&
+    memberCardContent.includes('if (data.rateLimited && cooldown) startNagCooldown(cooldown);') &&
+    memberCardContent.match(/disabled=\{reminderBlocked \|\| isSendingNagNotif \|\| nagCooldownSeconds > 0\}/g)?.length === 3,
   'Both bedtime actions and wake-up must use the same versioned timer and apply exact server retry seconds'
 );
 console.log('✅ PASSED: All reminder actions share the five-minute cooldown countdown.');

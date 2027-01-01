@@ -756,8 +756,11 @@ testAssert(
   pageSource.includes('handleCancelInBed = useCallback(async (memberId: string): Promise<boolean>'),
   'page.tsx handleCancelInBed returns Promise<boolean> reflecting cancellation outcome'
 );
+const cancelSource = pageSource.slice(pageSource.indexOf('const handleCancelInBed ='), pageSource.indexOf('const action = launch.current'));
 testAssert(
-  /res\.status === 401[\s\S]*?router\.push\('\/join'\)[\s\S]*?res\.status === 403[\s\S]*?else\s*\{[\s\S]*?await fetchRoster\(\)/.test(pageSource),
+  cancelSource.includes('const issue = memberWriteError(res, data)') &&
+  cancelSource.includes("if (issue.code === 'SAVE_UNCONFIRMED' || issue.code === 'STATUS_CHANGED') await fetchRoster()") &&
+  cancelSource.includes('setSleepIssue(issue)'),
   'page.tsx handleCancelInBed failure branch refreshes authoritative roster on partial-cancellation server error while distinguishing auth rejections'
 );
 

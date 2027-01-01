@@ -1,8 +1,15 @@
+import { apiError } from '@/lib/errorMessages';
 import { getRequestSession, isSameOriginMutation } from '@/lib/auth';
 import { getMemberByIdSafe, MemberNotFoundError, supabaseAdmin } from '@/lib/db';
 import { punishmentResponse, UUID_PATTERN } from '@/lib/punishments';
 import { loadRosterSleepEvidence, resolveRosterSleep } from '@/lib/rosterSleep';
 import { DateTime } from 'luxon';
+
+function assistError(code: 'UNAUTHORIZED' | 'FORBIDDEN' | 'MEMBER_UNAVAILABLE' | 'INVALID_REMINDER' |
+  'SERVICE_UNAVAILABLE' | 'SAVE_UNCONFIRMED') {
+  const failure = apiError({ code });
+  return punishmentResponse(failure.body, failure.status);
+}
 
 async function findSleeper(memberId: string | null) {
   if (!memberId || !UUID_PATTERN.test(memberId)) return null;
@@ -13,15 +20,15 @@ async function findSleeper(memberId: string | null) {
 
 export async function POST(request: Request) {
   try {
-    if (!isSameOriginMutation(request)) return punishmentResponse({ error: 'Use a same-origin request.' }, 403);
+    if (!isSameOriginMutation(request)) return assistError('FORBIDDEN');
     const session = await getRequestSession(request);
-    if (!session) return punishmentResponse({ error: 'Sign in with Discord.' }, 401);
+    if (!session) return assistError('UNAUTHORIZED');
     const body = await request.json().catch(() => null);
     if (typeof body?.sleeper_id !== 'string' || !UUID_PATTERN.test(body.sleeper_id)) {
-      return punishmentResponse({ error: 'Choose a member.' }, 400);
+      return assistError('INVALID_REMINDER');
     }
     const sleeper = await findSleeper(body.sleeper_id);
-    if (!sleeper) return punishmentResponse({ error: 'Member not found.' }, 404);
+    if (!sleeper) return assistError('MEMBER_UNAVAILABLE');
     const now = DateTime.utc();
     const evidence = await loadRosterSleepEvidence(now, sleeper.id);
     const { cycleDate: cycle } = resolveRosterSleep(sleeper, now, evidence.get(sleeper.id));
@@ -30,22 +37,23 @@ export async function POST(request: Request) {
       p_target_id: sleeper.id, p_cycle_date: cycle,
     });
     if (error && /^PT(400|401|404)$/.test(error.code)) {
-      return punishmentResponse({ error: error.message }, Number(error.code.slice(2)));
+      return assistError(error.code === 'PT401' ? 'UNAUTHORIZED'
+        : error.code === 'PT404' ? 'MEMBER_UNAVAILABLE' : 'INVALID_REMINDER');
     }
     if (error || !data) throw error;
     return punishmentResponse({ success: true, sleeper_id: sleeper.id, local_date: cycle, ...data });
   } catch {
-    return punishmentResponse({ error: 'Could not record the assist. Try again.' }, 503);
+    return assistError('SAVE_UNCONFIRMED');
   }
 }
 
 export async function GET(request: Request) {
   try {
-    if (!await getRequestSession(request)) return punishmentResponse({ error: 'Sign in with Discord.' }, 401);
+    if (!await getRequestSession(request)) return assistError('UNAUTHORIZED');
     const sleeperId = new URL(request.url).searchParams.get('sleeper_id');
-    if (!sleeperId || !UUID_PATTERN.test(sleeperId)) return punishmentResponse({ error: 'Choose a member.' }, 400);
+    if (!sleeperId || !UUID_PATTERN.test(sleeperId)) return assistError('INVALID_REMINDER');
     const sleeper = await findSleeper(sleeperId);
-    if (!sleeper) return punishmentResponse({ error: 'Member not found.' }, 404);
+    if (!sleeper) return assistError('MEMBER_UNAVAILABLE');
     const now = DateTime.utc();
     const evidence = await loadRosterSleepEvidence(now, sleeper.id);
     const { cycleDate: cycle } = resolveRosterSleep(sleeper, now, evidence.get(sleeper.id));
@@ -54,6 +62,6 @@ export async function GET(request: Request) {
     if (error) throw error;
     return punishmentResponse({ sleeper_id: sleeper.id, local_date: cycle, totalAssists: count ?? 0 });
   } catch {
-    return punishmentResponse({ error: 'Could not read the assist count. Try again.' }, 503);
+    return assistError('SERVICE_UNAVAILABLE');
   }
 }

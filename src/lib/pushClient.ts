@@ -265,13 +265,13 @@ export async function subscribeToPush(
       });
     }
     const result = await requestPushDevice('sync', { ...options, memberId, enable: true });
-    if (!result.success) return { success: false, error: result.error || 'Could not enable alerts. Try again.' };
+    if (!result.success) return { success: false, error: result.repair === 'sign_in' ? 'Sign in with the account linked to this device.' : 'Could not confirm device registration.' };
     localStorage.setItem(STORAGE_KEY_PUSH_ENABLED, 'true');
     setStoredNotificationPreferences(memberId, result);
     return { success: true };
   } catch (err: unknown) {
     const rawMessage = err instanceof Error ? err.message : 'Unknown push subscription error';
-    let userFriendlyError = rawMessage;
+    let userFriendlyError = 'Could not confirm device registration. Check your notification settings.';
 
     const isBrave = await isBraveBrowser();
     if (
@@ -301,12 +301,11 @@ export async function unsubscribeFromPush(): Promise<{ success: boolean; error?:
     const memberId = getStoredMemberId();
     if (!memberId) return { success: false, error: 'Sign in with Discord to unlink this device.' };
     const result = await requestPushDevice('unlink', { memberId });
-    if (!result.success) return { success: false, error: result.error || 'Could not unlink this device. Try again.' };
+    if (!result.success) return { success: false, error: result.repair === 'sign_in' ? 'Sign in with the account linked to this device.' : 'Could not confirm that this device was unlinked.' };
     localStorage.removeItem(STORAGE_KEY_PUSH_ENABLED);
     return { success: true };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unsubscribe error';
-    return { success: false, error: message };
+    return { success: false, error: 'Could not confirm that this device was unlinked.' };
   }
 }
 

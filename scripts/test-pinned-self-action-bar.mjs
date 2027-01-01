@@ -3,6 +3,8 @@ import { createRequire } from 'node:module';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DateTime, Settings } from 'luxon';
+import { ActionFeedback } from '../src/components/ActionFeedback.tsx';
+import { errorFeedback } from '../src/lib/errorMessages.ts';
 import { PinnedSelfActionBar } from '../src/components/PinnedSelfActionBar.tsx';
 
 const require = createRequire(import.meta.url);
@@ -19,7 +21,7 @@ const member = {
 };
 const action = async () => true;
 
-function render(at, updates = {}, isCheckingIn = false) {
+function render(at, updates = {}, isCheckingIn = false, feedback) {
   const now = DateTime.fromISO(at, { setZone: true }).toMillis();
   Settings.now = cjsSettings.now = () => now;
   return renderToStaticMarkup(createElement(PinnedSelfActionBar, {
@@ -27,7 +29,7 @@ function render(at, updates = {}, isCheckingIn = false) {
     onCheckIn: action,
     onWakeUp: action,
     onCancelInBed: action,
-    isCheckingIn,
+    isCheckingIn, feedback, blocked: Boolean(feedback),
   }));
 }
 
@@ -45,6 +47,15 @@ try {
   assert.match(pending, /Saving\.\.\./);
   assert.match(pending, / disabled=""/);
   assert.doesNotMatch(pending, /Checked in for the night|I woke up|Undo check-in/);
+
+  const uncertain = render('2026-12-31T22:24:00+05:30', {}, true, createElement(ActionFeedback, {
+    feedback: errorFeedback({ code: 'SAVE_UNCONFIRMED' }), actions: { checkStatus: action },
+  }));
+  assert.match(uncertain, /role="alert"/);
+  assert.match(uncertain, /Check status/);
+  assert.doesNotMatch(uncertain, /Saving|Retry/);
+  assert.equal((uncertain.match(/ disabled=""/g) ?? []).length, 1);
+  assert.equal((uncertain.match(/<button/g) ?? []).length, 2);
 
   const windDown = render('2026-11-21T22:30:00+05:30');
   assert.match(windDown, /Bedtime in 30m/);

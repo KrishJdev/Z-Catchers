@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { memberResponse } from '@/lib/memberResponse';
 import {
   supabaseAdmin,
   Member,
@@ -13,6 +13,8 @@ import { authorizeProfileAction, cancelOwnSleepCheckIn, checkStaffSleepVersion, 
 import { calculateSleepStreak, checkCooldownPromotion, resolveActiveSleepCycleWindow } from '@/lib/sleepEngine';
 import { toValidLuxonZone } from '@/lib/timezone';
 import { DateTime } from 'luxon';
+
+const respond = memberResponse('INVALID_SETTINGS');
 
 /**
  * POST: Cancel a member's pending schedule changes during the 48-hour cooldown window,
@@ -29,7 +31,7 @@ export async function POST(request: Request) {
     const targetMemberId = member_id || memberId;
 
     if (!targetMemberId) {
-      return NextResponse.json({ error: 'Missing member_id' }, { status: 400 });
+      return respond({ error: 'Missing member_id' }, { status: 400 });
     }
 
     const { data: memberData, error: fetchError } = await supabaseAdmin
@@ -39,13 +41,15 @@ export async function POST(request: Request) {
       .single();
 
     if (fetchError || !memberData) {
-      return NextResponse.json({ error: 'Member not found' }, { status: 404 });
+      return respond({ error: 'Member not found' }, { status: 404 });
     }
 
     const member = memberData as Member;
     const explicitStaffAction = body.staff_action === true;
     const staff = await authorizeProfileAction(request, member, explicitStaffAction);
-    if (staff instanceof Response) return staff;
+    if (staff instanceof Response) {
+      return explicitStaffAction ? staff : respond({}, { status: staff.status });
+    }
 
     const nowUtc = DateTime.utc();
     const { activeMember } = checkCooldownPromotion(member, nowUtc);
@@ -70,10 +74,10 @@ export async function POST(request: Request) {
     const shouldCancelInBed = isCancelInBedRequested;
     const reviewedPending = isPendingScheduleSnapshot(body.expected_pending) ? body.expected_pending : null;
     if (body.expected_pending === undefined && member.pending_effective_at) {
-      return NextResponse.json({ error: 'Reload the page, review the pending schedule, and try again.' }, { status: 409 });
+      return respond({ code: 'PENDING_REVIEW' }, { status: 409 });
     }
     if (!reviewedPending && (body.expected_pending != null || member.pending_effective_at)) {
-      return NextResponse.json({ error: 'The pending schedule changed. Refresh and review it again.' }, { status: 409 });
+      return respond({ error: 'The pending schedule changed. Refresh and review it again.' }, { status: 409 });
     }
     if (staff && shouldCancelInBed) {
       const stale = checkStaffSleepVersion(member, body.expected_updated_at);
@@ -81,7 +85,7 @@ export async function POST(request: Request) {
     }
     const pending = pendingScheduleSnapshot(reviewedPending ?? member);
     if (!shouldCancelInBed && !pending.pending_effective_at && !member.pending_effective_at) {
-      return NextResponse.json({ success: true, message: 'There is no pending schedule change.', member: sanitizeMember(activeMember) });
+      return respond({ success: true, message: 'There is no pending schedule change.', member: sanitizeMember(activeMember) });
     }
 
     const updateFields: Record<string, unknown> = {
@@ -138,13 +142,13 @@ export async function POST(request: Request) {
         p_cycle: shouldCancelInBed ? localDate : null, p_expected_updated_at: member.updated_at,
       });
       if (error?.code === 'PT403' || error?.code === 'PT409') return staffWriteError(error);
-      if (error || !data) return NextResponse.json({ error: 'Failed to cancel pending change.' }, { status: 500 });
+      if (error || !data) return respond({ error: 'Failed to cancel pending change.' }, { status: 500 });
       if (shouldCancelInBed) removeInMemorySleepLog(member.id, localDate);
       updatedMember = shouldCancelInBed ? { ...data, is_in_bed: false, in_bed_at: null, is_woke_up: false } : data;
     } else {
       const due = activeMember !== member;
       if (JSON.stringify(pendingScheduleSnapshot(member)) !== JSON.stringify(pending) || (due && !shouldCancelInBed)) {
-        return NextResponse.json({ error: 'The pending schedule changed. Refresh and review it again.' }, { status: 409 });
+        return respond({ error: 'The pending schedule changed. Refresh and review it again.' }, { status: 409 });
       }
       if (due) {
         for (const field of Object.keys(pending)) delete updateFields[field];
@@ -153,7 +157,7 @@ export async function POST(request: Request) {
         conditions: { is_active: true, discord_id: member.discord_id, updated_at: member.updated_at },
       });
       if (error || !data) {
-        return NextResponse.json({ error: error?.message || 'The pending schedule changed. Refresh and try again.' },
+        return respond({ error: 'The pending schedule changed. Refresh and try again.' },
           { status: error ? 500 : 409 });
       }
       updatedMember = data;
@@ -185,7 +189,7 @@ export async function POST(request: Request) {
     const resolvedIsInBed = Boolean(updatedMember.is_in_bed);
     const resolvedIsWokeUp = Boolean(updatedMember.is_woke_up);
 
-    return NextResponse.json({
+    return respond({
       success: true,
       message,
       member: sanitizeMember({
@@ -198,8 +202,7 @@ export async function POST(request: Request) {
       is_in_bed: resolvedIsInBed,
       is_woke_up: resolvedIsWokeUp,
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unknown server error';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch {
+    return respond({}, { status: 500 });
   }
 }

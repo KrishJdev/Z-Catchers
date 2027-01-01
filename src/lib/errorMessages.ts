@@ -15,8 +15,26 @@ export function errorFeedback(issue: ActionError): Feedback {
       return { tone: 'error', message: 'You do not have permission to do this.' };
     case 'MEMBER_REQUIRED':
       return { tone: 'error', message: 'Choose a member to view their sleep history.' };
+    case 'NO_PUSH_DEVICE':
+      return { tone: 'warning', message: 'No active device is registered. Enable or repair alerts on this device.' };
     case 'MEMBER_UNAVAILABLE':
       return { tone: 'warning', message: 'This profile is unavailable. Return to the roster and select a member.' };
+    case 'INVALID_SLEEP':
+      return { tone: 'error', message: 'Check the selected night and wake time. You can edit nights from the last seven days.' };
+    case 'WAKE_FUTURE':
+      return { tone: 'error', message: 'Choose a wake time that has already passed in your profile time zone.' };
+    case 'WAKE_BEFORE_BED':
+      return { tone: 'error', message: 'Choose a wake time after your check-in.' };
+    case 'WAKE_CLOCK_CHANGE':
+      return { tone: 'error', message: 'Choose an unambiguous local time outside the clock change.' };
+    case 'INVALID_SETTINGS':
+      return { tone: 'error', message: 'Check your journal link, time zone and daily sleep times.' };
+    case 'REMINDER_FAILED':
+      return { tone: 'error', message: 'Could not deliver the reminder. Please retry.' };
+    case 'PENDING_REVIEW':
+      return { tone: 'warning', message: 'Reload the page, review the pending schedule, and try again.', recovery: 'refresh' };
+    case 'INVALID_REMINDER':
+      return { tone: 'warning', message: 'A reminder is unavailable for this member right now.' };
     case 'INVALID_MONTH':
       return { tone: 'error', message: 'Choose a valid month in the calendar.' };
     case 'STATUS_CHANGED':

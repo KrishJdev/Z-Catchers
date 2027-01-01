@@ -4,6 +4,15 @@ export const errorStatus = {
   FORBIDDEN: 403,
   MEMBER_REQUIRED: 400,
   MEMBER_UNAVAILABLE: 404,
+  NO_PUSH_DEVICE: 404,
+  INVALID_SLEEP: 400,
+  INVALID_SETTINGS: 400,
+  REMINDER_FAILED: 503,
+  PENDING_REVIEW: 409,
+  INVALID_REMINDER: 400,
+  WAKE_FUTURE: 400,
+  WAKE_BEFORE_BED: 400,
+  WAKE_CLOCK_CHANGE: 400,
   INVALID_MONTH: 400,
   STATUS_CHANGED: 409,
   RATE_LIMITED: 429,
@@ -51,4 +60,16 @@ export function responseError(status: number, payload: unknown, options: {
   if (status === 403) return { code: 'FORBIDDEN' };
   if (status === 409) return { code: 'STATUS_CHANGED' };
   return { code: options.fallback ?? 'SERVICE_UNAVAILABLE' };
+}
+
+// A malformed acknowledgement is just as uncertain as losing the response.
+export function memberWriteError(response?: Response, body?: unknown, invalid: ErrorCode = 'INVALID_SLEEP'): ActionError {
+  // Only the reminder route can confirm a failed delivery and released claim.
+  if (invalid === 'INVALID_REMINDER' && response?.status === 503 &&
+      responseError(503, body).code === 'REMINDER_FAILED') return { code: 'REMINDER_FAILED' };
+  return responseError(response?.ok ? 0 : response?.status ?? 0, body, {
+    write: true, retryAfter: response?.headers.get('Retry-After'),
+    fallback: response?.status === 400 ? invalid
+      : response?.status === 404 ? 'MEMBER_UNAVAILABLE' : 'STATUS_CHANGED',
+  });
 }
