@@ -270,7 +270,7 @@ try {
     fri: { bedtime: '00:15', wake_time: '08:30' },
   };
   await db.query(`UPDATE public.members SET weekly_schedule = $2, weekend_bedtime_local = '00:15',
-    pending_bedtime_local = '22:05', pending_weekly_schedule = NULL, pending_effective_at = '2027-01-01T12:00Z'
+    pending_bedtime_local = '22:05', pending_weekly_schedule = NULL, pending_effective_at = date_trunc('second', clock_timestamp()) + interval '1 day'
     WHERE id = $1`, [member.id, legacyWeekly]);
   const legacy = await getMember(member.id);
   const approvedLegacy = await expect(modRoute, 200, modSession, {
