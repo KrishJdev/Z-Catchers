@@ -15,6 +15,21 @@
 
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
 
+> **Last Updated:** 2027-01-01T19:31:00Z
+> **Active working branch:** `fix/manual-wake-date` from `dev` at `5187eb6`. GitHub implementation `99033c6`, fixture follow-up `a98c343`.
+> **Verification:** TypeScript, Next.js production build and diff checks passed. All 71 offline suites passed across runs including reruns of the push endpoint with locked dependencies and moderation with the corrected pending date. Edge exited during launch, so the mobile check remains manual.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Phase 1 manual wake dates | DONE | Review on mobile and verify cross-month navigation before release. |
+
+- Added `src/lib/manualWake.ts` and updated `src/app/api/members/wake-up/route.ts` for member-local review, explicit selection and validation on save. Date-based entries leave duration empty without check-in evidence. The existing correction transaction still protects newer check-ins.
+- Updated `src/components/SleepCalendarModal.tsx` and `src/app/api/members/sleep-history/route.ts` for the date picker, private timestamps, replacement warning and View night action. No schema or rollout changes.
+- Expanded `scripts/test-wake-up-durability-and-times.mjs` and corrected an expired future timestamp in `scripts/test-moderation-live-roles.mjs`.
+- Check Jan 1 at 09:15 with a 02:00 Athens schedule and no check-in. Review should suggest Dec 31. Confirm, then open View night. Verify that editing an existing wake keeps its night.
+
+## Previous handoff
+
 > **Last Updated:** 2026-12-30T20:55:13Z
 > **Active working branch:** `codex/dispatcher-url-warning` at `4d534e0` from `dev` at `e80397d`.
 > **Verification:** Typecheck, production build, 71/71 unit suites and diff checks passed. Node 26 traced DEP0169 to web-push 3.6.7 in the bundled dispatcher. The updated build completed the same offline push without that warning. The new endpoint test passed on Node 22, 24 and 26.
