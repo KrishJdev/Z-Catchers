@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState, type ReactNode } from 'react';
 import { DateTime } from 'luxon';
+import { ActionFeedback } from './ActionFeedback';
 import { FoxMascot } from '@/components/FoxMascot';
 import { ModerationMemberName } from './ModerationMemberName';
 import { readPunishmentFailure, type PunishmentReadFailure } from '@/lib/punishmentAvailability';
@@ -113,14 +114,10 @@ export function PunishmentReadNotice({ failure, onRetry }: {
   failure: PunishmentReadFailure;
   onRetry: () => void;
 }) {
-  return (
-    <div className="rounded-xl border border-night-border p-4" role={failure === 'unavailable' ? 'alert' : 'status'}>
-      <p className="text-sm text-cream-secondary">{readFailureMessages[failure]}</p>
-      {failure === 'unavailable' && (
-        <button type="button" className="min-h-[44px] font-semibold text-status-amber" onClick={onRetry}>Retry</button>
-      )}
-    </div>
-  );
+  return <ActionFeedback feedback={{
+    tone: failure === 'closed' ? 'info' : 'error', message: readFailureMessages[failure],
+    recovery: failure === 'sign-in' ? 'signIn' : failure === 'unavailable' ? 'retry' : undefined,
+  }} actions={{ retry: onRetry }} />;
 }
 
 export function EmptyPunishments({ children }: { children: ReactNode }) {

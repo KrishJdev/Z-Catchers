@@ -1,3 +1,6 @@
+import { ActionFeedback } from './ActionFeedback';
+import { errorFeedback } from '@/lib/errorMessages';
+import type { ActionError } from '@/lib/errors';
 import React from 'react';
 import { DateTime } from 'luxon';
 import { toValidLuxonZone } from '@/lib/timezone';
@@ -31,11 +34,12 @@ const STATUS_LABELS: Record<StrikeHistoryEntry['status'], string> = {
   reversed: 'Metastrike reversed',
 };
 
-export function StrikeHistoryList({ days, selectedDate, loading, failed, onRetry, onSelectDay }: {
+export function StrikeHistoryList({ days, selectedDate, loading, failed, issue, onRetry, onSelectDay }: {
   days: ReadonlyMap<string, StrikeHistoryEntry[]>;
   selectedDate: string;
   loading: boolean;
   failed: boolean;
+  issue?: ActionError;
   onRetry: () => void;
   onSelectDay: (date: string) => void;
 }) {
@@ -44,12 +48,9 @@ export function StrikeHistoryList({ days, selectedDate, loading, failed, onRetry
       <h3 id="strike-history-title" className="text-sm font-bold text-cream-primary">Strike history</h3>
       {loading ? <p role="status" className="mt-2 text-sm text-cream-secondary">Loading strike history…</p>
         : failed ? (
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 text-sm">
-            <p role="status" className="text-cream-secondary">Strike history is unavailable.</p>
-            <button type="button" onClick={onRetry} className="min-h-[44px] font-semibold text-status-amber underline">
-              Retry strike history
-            </button>
-          </div>
+          <ActionFeedback feedback={issue ? errorFeedback(issue)
+            : { tone: 'error', message: 'Strike history is unavailable.', recovery: 'retry' }}
+            actions={{ retry: onRetry, refresh: onRetry }} />
         ) : days.size === 0 ? (
           <p className="mt-2 text-sm text-cream-secondary">No recorded strikes or Metastrikes this month.</p>
         ) : (

@@ -1,6 +1,6 @@
 'use client';
 import { ActionFeedback } from './ActionFeedback';
-import { checkModRecord, modFailure } from '@/lib/modFeedback';
+import { checkModRecord, matchesTaskResult, modFailure } from '@/lib/modFeedback';
 import type { Feedback } from '@/lib/errorMessages';
 
 import { getPunishmentDeadlineOptions, punishmentDeadlineInputValue } from '@/lib/sleepEngine';
@@ -180,7 +180,7 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
       });
       const data = await response.json().catch(() => null);
       if (response.status === 401 || response.status === 403) onAccessChanged?.();
-      if (!response.ok || data?.item?.id !== item.id || !Number.isSafeInteger(data.open_count)) {
+      if (!response.ok || !matchesTaskResult(data, item, action)) {
         setActionError(modFailure(response, data));
         return;
       }
@@ -214,7 +214,7 @@ export function ModeratorPunishmentQueue({ memberHandles, actorId, onTaskChanged
       const latest = 'item' in result ? result.item : null;
       if (!latest || latest.status !== item.status || latest.title !== item.title ||
           latest.instructions !== item.instructions || latest.due_at !== item.due_at ||
-          latest.metastrike_hold !== item.metastrike_hold) {
+          latest.member_timezone !== item.member_timezone || latest.metastrike_hold !== item.metastrike_hold) {
         setEditor(null);
         setActionError({ tone: 'info', message: 'The task changed. Review the refreshed queue before taking another action.' });
         refreshQueue();

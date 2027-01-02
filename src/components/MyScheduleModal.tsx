@@ -112,7 +112,8 @@ export function MyScheduleModal({
   const [issue, setIssue] = useState<ActionError | null>(null);
   const [checking, setChecking] = useState(false);
   const feedback = issue && errorFeedback(issue);
-  const blocked = loading || cancelLoading || checking || Boolean(feedback?.recovery);
+  const [refreshRequired, setRefreshRequired] = useState(false);
+  const blocked = refreshRequired || loading || cancelLoading || checking || Boolean(feedback?.recovery);
   const checkSettings = async () => {
     setErrorMessage(null);
     setChecking(true);
@@ -120,9 +121,12 @@ export function MyScheduleModal({
       if (await onRefreshRoster()) {
         setIssue(null);
         setStatusChecked(true);
+        setRefreshRequired(false);
       } else {
         setErrorMessage('Could not refresh your account. Check your connection and try again.');
       }
+    } catch {
+      setErrorMessage('Could not refresh your account. Check your connection and try again.');
     } finally {
       setChecking(false);
     }
@@ -331,12 +335,15 @@ export function MyScheduleModal({
       });
 
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.success !== true || data.member?.id !== activeMember.id) {
+      if (!res.ok || data?.success !== true || data.member?.id !== activeMember.id ||
+          typeof data.cooldown_applied !== 'boolean') {
         setIssue(memberWriteError(res, data, 'INVALID_SETTINGS'));
         return;
       }
       setSuccessMessage(data.cooldown_applied ? 'Schedule change pending. It takes effect in 48 hours.' : 'Profile updated.');
-      await onRefreshRoster();
+      if (!await onRefreshRoster().catch(() => false)) {
+        setRefreshRequired(true);
+      }
     } catch {
       setIssue(memberWriteError());
     } finally {
@@ -365,12 +372,14 @@ export function MyScheduleModal({
       });
 
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.success !== true || data.member?.id !== activeMember.id) {
+      if (!res.ok || data?.success !== true || data.member?.id !== activeMember.id || data.member.pending_effective_at) {
         setIssue(memberWriteError(res, data, 'INVALID_SETTINGS'));
         return;
       }
       setSuccessMessage('Pending schedule change cancelled.');
-      await onRefreshRoster();
+      if (!await onRefreshRoster().catch(() => false)) {
+        setRefreshRequired(true);
+      }
     } catch {
       setIssue(memberWriteError());
     } finally {
@@ -490,10 +499,13 @@ export function MyScheduleModal({
           ? `Saved profile: ${currentUser.discord_username} · ${currentUser.discord_handle || 'No handle'} · ${currentUser.journal_url}. Your draft is unchanged.`
           : pendingCooldownNotice ? 'A schedule change is pending. Review it below before saving again.'
           : 'No schedule change is pending. Your draft is unchanged.' }} />}
+        {refreshRequired && <ActionFeedback feedback={{ tone: 'warning', recovery: 'refresh',
+          message: 'Your changes were saved. Refresh to see the latest account details.' }}
+          busy={checking} actions={{ refresh: checkSettings }} />}
         {feedback && <ActionFeedback feedback={feedback} busy={checking}
           actions={{ refresh: checkSettings, checkStatus: checkSettings }} />}
         {errorMessage && <ActionFeedback feedback={{ tone: 'error', message: errorMessage }} />}
-        {successMessage && <ActionFeedback feedback={{ tone: 'success', message: successMessage }} />}
+        {successMessage && !refreshRequired && <ActionFeedback feedback={{ tone: 'success', message: successMessage }} />}
 
             {/* Active pending cooldown alert banner (if exists) */}
             {view === 'schedule' && pendingCooldownNotice && (

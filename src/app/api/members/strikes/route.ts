@@ -1,3 +1,4 @@
+import { accountRoute } from '@/lib/memberResponse';
 import { NextResponse } from 'next/server';
 import { getMemberByIdSafe, isSupabaseConfigured, safeDatabaseErrorCode, supabaseAdmin } from '@/lib/db';
 import { resolveMemberStrikeCounts, getNightlyStrikeLog, activeStrikeLog } from '@/lib/strikes';
@@ -9,7 +10,7 @@ import { punishmentResponse, UUID_PATTERN } from '@/lib/punishments';
 const MONTH_PATTERN = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 
 /** Monthly self or profile history, otherwise the signed-in member’s current cycle and counters. */
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   try {
     const session = await getRequestSession(request);
     if (!session?.discordId) return punishmentResponse({ error: 'Sign in with Discord.' }, 401);
@@ -29,7 +30,7 @@ export async function GET(request: Request) {
         return punishmentResponse({ error: 'Choose a month in YYYY-MM format.' }, 400);
       }
       if (!isSupabaseConfigured) {
-        return punishmentResponse({ error: 'Strike history is currently unavailable.' }, 503);
+        return punishmentResponse({ code: 'STRIKE_HISTORY_UNAVAILABLE' }, 503);
       }
       const monthStart = `${month}-01`;
       const { data, error } = profileView
@@ -50,7 +51,7 @@ export async function GET(request: Request) {
       if (error?.code === 'PT404') return punishmentResponse({ error: 'Member not found.' }, 404);
       if (error || !data) {
         console.error('[strikes] Monthly history read failed', { databaseCode: safeDatabaseErrorCode(error?.code) });
-        return punishmentResponse({ error: 'Strike history is currently unavailable.' }, 503);
+        return punishmentResponse({ code: 'STRIKE_HISTORY_UNAVAILABLE' }, 503);
       }
       return punishmentResponse(data);
     }
@@ -107,8 +108,9 @@ export async function POST(request: Request) {
       },
       { status: 403 }
     );
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unknown server error';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch {
+    return punishmentResponse({ success: false, code: 'SERVICE_UNAVAILABLE', error: 'Strike data is unavailable.' }, 500);
   }
 }
+
+export const GET = accountRoute(handleGET, 'INVALID_MONTH');

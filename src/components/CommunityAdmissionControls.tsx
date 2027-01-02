@@ -60,7 +60,10 @@ export function CommunityAdmissionControls({ onChanged }: { onChanged: () => Pro
         body: JSON.stringify({ action: 'set_community_admission', discord_id: review.id, decision }),
       });
       const body = await result.json().catch(() => null);
-      if (!result.ok || !valid(body?.admission)) {
+      const admission = body?.admission;
+      const matches = valid(admission) && (decision === 'block' || decision === 'lift'
+        ? admission.blocked === (decision === 'block') : admission.approved === (decision === 'approve'));
+      if (!result.ok || !matches) {
         setReview(null);
         setDecision(null);
         setFeedback(modFailure(result, body));
@@ -69,7 +72,8 @@ export function CommunityAdmissionControls({ onChanged }: { onChanged: () => Pro
       setReview({ id: review.id, admission: body.admission });
       setDecision(null);
       setFeedback({ tone: 'success', message: 'Admission updated.' });
-      await onChanged();
+      await onChanged().catch(() => setFeedback({ tone: 'warning',
+        message: 'Admission updated. Refresh the roster to see the latest account status.' }));
     } catch {
       setReview(null);
       setDecision(null);

@@ -13,6 +13,10 @@ export function errorFeedback(issue: ActionError): Feedback {
       return { tone: 'warning', message: 'Confirm your Discord account before continuing.', recovery: 'signIn' };
     case 'INVALID_DEADLINE':
       return { tone: 'error', message: 'Enter a valid completion deadline with a timezone.' };
+    case 'INVALID_METASTRIKE':
+      return { tone: 'error', message: 'Choose an available sleep cycle and enter a reason of 1–500 characters.' };
+    case 'METASTRIKE_MISSING':
+      return { tone: 'warning', message: 'This request is no longer available. Refresh your Metastrike history.', recovery: 'refresh' };
     case 'INVALID_MOD_ACTION':
       return { tone: 'error', message: 'Check the selected record and required fields before submitting.' };
     case 'MOD_TARGET_MISSING':
@@ -63,6 +67,8 @@ export function errorFeedback(issue: ActionError): Feedback {
       return { tone: 'warning', message: 'We could not confirm your changes. Check your status before retrying.', recovery: 'checkStatus' };
     case 'OFFLINE':
       return { tone: 'warning', message: 'You are offline. Reconnect and try again.', recovery: 'retry' };
+    case 'STRIKE_HISTORY_UNAVAILABLE':
+      return { tone: 'error', message: 'Strike history is currently unavailable.', recovery: 'retry' };
     case 'HISTORY_UNAVAILABLE':
       return { tone: 'error', message: 'Could not load sleep history. Please try again.', recovery: 'retry' };
     case 'SERVICE_UNAVAILABLE':

@@ -705,6 +705,7 @@ async function handlePOST(request: Request) {
 
       return NextResponse.json({
         success: true,
+        cleared: result.cleared === true,
         message: result.cleared ? 'Nightly Metastrike cleared.' : 'No Metastrike was recorded for this cycle.',
         sleep_cycle_date: cycleDate,
       });

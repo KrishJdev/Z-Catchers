@@ -480,7 +480,7 @@ export default function HomePage() {
       const data = await res.json().catch(() => ({}));
       if (signedInId.current !== memberId) return false;
 
-      if (!res.ok || data.success !== true || !data.in_bed_at) {
+      if (!res.ok || data.success !== true || data.action !== 'check_in' || data.is_in_bed !== true || !data.in_bed_at) {
         setSleepIssue(memberWriteError(res, data));
         return false;
       }
@@ -520,7 +520,9 @@ export default function HomePage() {
         });
         const data = await res.json().catch(() => ({}));
         if (signedInId.current !== memberId) return false;
-        if (res.ok && data.success === true && data.isDurable === true) {
+        if (res.ok && data.success === true && data.isDurable === true &&
+            data.member?.id === memberId && data.sleep_log?.member_id === memberId &&
+            data.sleep_log.cycle_date && data.sleep_log.woke_up_at) {
           const updatedWakeCycleDate = data.member?.last_wake_cycle_date || data.sleep_log?.cycle_date;
           setCurrentUser((prev) =>
             prev && prev.id === memberId
@@ -566,7 +568,7 @@ export default function HomePage() {
       });
       const data = await res.json().catch(() => ({}));
       if (signedInId.current !== memberId) return false;
-      if (res.ok && data.success === true) {
+      if (res.ok && data.success === true && data.action === 'cancel' && data.is_in_bed === false && data.is_woke_up === false) {
         setCurrentUser((prev) =>
           prev && prev.id === memberId
             ? {

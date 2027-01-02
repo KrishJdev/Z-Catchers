@@ -3,6 +3,8 @@ export const errorStatus = {
   UNAUTHORIZED: 401,
   REAUTH_REQUIRED: 428,
   INVALID_DEADLINE: 400,
+  INVALID_METASTRIKE: 400,
+  METASTRIKE_MISSING: 404,
   INVALID_MOD_ACTION: 400,
   MOD_TARGET_MISSING: 404,
   PUNISHMENT_ROLLOUT_CLOSED: 503,
@@ -22,6 +24,7 @@ export const errorStatus = {
   INVALID_MONTH: 400,
   STATUS_CHANGED: 409,
   RATE_LIMITED: 429,
+  STRIKE_HISTORY_UNAVAILABLE: 503,
   HISTORY_UNAVAILABLE: 503,
   SERVICE_UNAVAILABLE: 503,
   SAVE_UNCONFIRMED: 503,
@@ -63,6 +66,7 @@ export function responseError(status: number, payload: unknown, options: {
   if (typeof code === 'string' && Object.hasOwn(errorStatus, code)
       && errorStatus[code as ErrorCode] === status) return { code: code as ErrorCode };
   if (status === 401) return { code: 'UNAUTHORIZED' };
+  if (status === 428) return { code: 'REAUTH_REQUIRED' };
   if (status === 403) return { code: 'FORBIDDEN' };
   if (status === 409) return { code: 'STATUS_CHANGED' };
   return { code: options.fallback ?? 'SERVICE_UNAVAILABLE' };

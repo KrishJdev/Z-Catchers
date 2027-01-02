@@ -1,3 +1,4 @@
+import { modRoute } from '@/lib/modResponse';
 import { NextResponse } from 'next/server';
 import { Member, getMemberByIdSafe } from '@/lib/db';
 import { authorizeProfileAction } from '@/lib/moderation';
@@ -20,7 +21,7 @@ import { DateTime } from 'luxon';
  * @param request - Incoming HTTP request with member ID, action, reason, and auth credentials
  * @returns JSON response containing action result and updated strike counts
  */
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   try {
     const body = await request.json().catch(() => ({}));
     const {
@@ -112,3 +113,5 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
+
+export const POST = modRoute(handlePOST);

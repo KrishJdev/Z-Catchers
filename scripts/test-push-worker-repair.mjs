@@ -59,6 +59,8 @@ runInNewContext(readFileSync('public/sw.js', 'utf8'), {
       init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
     });
     if (nextResponse === 'missing' && body.old_endpoint) return Response.json({ code: 'binding_missing' }, { status: 409 });
+    if (nextResponse === 'malformed') return Response.json({ success: 'yes', error: 'private' });
+    if (nextResponse === 'incomplete') return Response.json({ success: true });
     if (nextResponse === 'offline') throw new TypeError('Network unavailable');
     if (nextResponse === 'unauthorized') return Response.json({}, { status: 401 });
     if (nextResponse === 'server_error') return Response.json({}, { status: 503 });
@@ -169,8 +171,23 @@ assert.equal(device.repair, 'retry');
 assert.equal(broadcasts.at(-1).active, false);
 browserSubscription = later;
 
-nextResponse = 'server_error';
-assert.equal((await action('unlink')).success, false);
+for (const invalid of ['malformed', 'incomplete']) {
+  nextResponse = invalid;
+  const failed = await action('sync');
+  assert.equal(failed.success, false);
+  assert.doesNotMatch(failed.error, /private/);
+  assert.equal(device.endpoint, later.endpoint);
+  assert.equal(device.notifyPersonal, false);
+  assert.equal(device.repair, 'retry');
+}
+for (const failure of ['server_error', 'malformed', 'unauthorized']) {
+  nextResponse = failure;
+  const failed = await action('unlink');
+  assert.equal(failed.success, false);
+  assert.equal(failed.repair, failure === 'unauthorized' ? 'sign_in' : 'retry');
+  assert.equal(device.endpoint, later.endpoint);
+  assert.equal(device.credential, credential);
+}
 assert.equal(device.credential, credential);
 nextResponse = 'ok';
 browserSubscription.unsubscribe = async () => { browserSubscription = undefined; };

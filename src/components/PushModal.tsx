@@ -78,6 +78,7 @@ export function PushModal({
 
   useEffect(() => {
     setRepair(undefined);
+    setFeedback(null);
     setSavedPreferences({});
     setPreferenceEdits({});
     if (!isOpen || !isPushSupported()) return;
@@ -131,16 +132,18 @@ export function PushModal({
     setLoading(false);
 
     if (result.success) {
+      setSavedPreferences(previous => ({ ...previous, ...preferenceEdits }));
+      setPreferenceEdits({});
       onPushStateChanged(true);
       setRepair(undefined);
       setFeedback({
         type: 'success',
-        message: 'Push notifications enabled! Your Sleep Shield and alarms are now active.',
+        message: isPushEnabled ? 'Notification preferences saved.' : 'Push notifications enabled on this device.',
       });
     } else {
       setFeedback({
         type: 'error',
-        recovery: 'checkStatus',
+        recovery: result.repair === 'sign_in' ? 'signIn' : 'checkStatus',
         message: result.error || 'Failed to enable push notifications.',
       });
     }
@@ -196,7 +199,7 @@ export function PushModal({
     } else {
       setFeedback({
         type: 'error',
-        recovery: 'checkStatus',
+        recovery: result.repair === 'sign_in' ? 'signIn' : 'checkStatus',
         message: result.error || 'Failed to disable notifications.',
       });
     }
@@ -214,16 +217,20 @@ export function PushModal({
       } else {
         setRepair(status.repair);
         const enabled = Boolean(status.memberId && !status.disabled && !status.repair);
+        if (enabled) setSavedPreferences({ notifyPersonal: status.notifyPersonal, notifyCommunity: status.notifyCommunity });
         onPushStateChanged(enabled);
-        setFeedback({ type: 'success', message: enabled
-          ? 'Device alerts are enabled. Check your notification tray for delivery.'
+        setFeedback({ type: status.repair ? 'error' : 'success', message: enabled
+          ? 'This device has a saved registration. Check your notifications for delivery.'
+          : status.repair ? 'This device needs repair. Review your settings and repair alerts.'
           : 'This device has no confirmed active alerts.' });
       }
     } finally {
       setLoading(false);
     }
   };
-  const needsCheck = feedback?.recovery === 'checkStatus';
+  const needsCheck = feedback?.recovery === 'checkStatus' || feedback?.recovery === 'signIn';
+  const preferencesChanged = (['notifyPersonal', 'notifyCommunity'] as const).some(key =>
+    preferenceEdits[key] !== undefined && preferenceEdits[key] !== savedPreferences[key]);
   const handleSendTestPush = async () => {
     setTestLoading(true);
     setFeedback(null);
@@ -240,7 +247,7 @@ export function PushModal({
 
       const data = await res.json().catch(() => null);
 
-      if (res.ok && data?.success === true) {
+      if (res.ok && data?.success === true && Number.isSafeInteger(data.delivered) && data.delivered > 0) {
         setFeedback({ type: 'success', message: 'Test notification sent. Check your device notifications.' });
       } else if (res.status === 404) {
         setRepair('retry');
@@ -320,7 +327,7 @@ export function PushModal({
         {repair && (
           <div role="status" className="mb-4 rounded-xl border border-status-amber/40 bg-status-amber/10 p-3.5 text-xs text-cream-secondary">
             <p>Device alerts need repair. {repair === 'sign_in' ? 'Sign out and sign back in with the Discord account that linked this device.' : permission === 'denied' ? 'Allow notifications in your browser settings, then retry.' : 'Retry when you’re online.'}</p>
-            <button type="button" disabled={loading || testLoading || needsCheck} onClick={handleRepairPush} className="min-h-[44px] text-status-amber font-semibold disabled:opacity-50">
+            <button type="button" disabled={loading || testLoading || (needsCheck && repair !== 'sign_in')} onClick={handleRepairPush} className="min-h-[44px] text-status-amber font-semibold disabled:opacity-50">
               {!currentUser ? 'Sign in with Discord' : repair === 'sign_in' ? 'Sign out' : permission === 'default' ? 'Allow notifications and retry' : 'Retry alert sync'}
             </button>
           </div>
@@ -410,7 +417,7 @@ export function PushModal({
 
           <label className="flex items-start gap-3 rounded-xl border border-night-border bg-night-bg/60 p-3 cursor-pointer hover:bg-night-bg transition-colors min-h-[44px]">
             <input
-              type="checkbox"
+              type="checkbox" disabled={loading || testLoading || needsCheck}
               checked={preferenceEdits.notifyPersonal ?? savedPreferences.notifyPersonal ?? true}
               onChange={(e) => {
                 const checked = e.target.checked;
@@ -431,7 +438,7 @@ export function PushModal({
 
           <label className="flex items-start gap-3 rounded-xl border border-night-border bg-night-bg/60 p-3 cursor-pointer hover:bg-night-bg transition-colors min-h-[44px]">
             <input
-              type="checkbox"
+              type="checkbox" disabled={loading || testLoading || needsCheck}
               checked={preferenceEdits.notifyCommunity ?? savedPreferences.notifyCommunity ?? true}
               onChange={(e) => {
                 const checked = e.target.checked;
@@ -468,6 +475,13 @@ export function PushModal({
         <div className="flex flex-col gap-2.5 mt-auto">
           {isPushEnabled ? (
             <div className="flex flex-wrap gap-2">
+              {preferencesChanged && (
+                <button type="button" onClick={handleEnablePush}
+                  disabled={loading || testLoading || needsCheck || Boolean(repair)}
+                  className="min-h-[44px] w-full rounded-xl bg-status-amber px-4 text-sm font-bold text-night-bg disabled:opacity-50">
+                  Save notification preferences
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleSendTestPush}

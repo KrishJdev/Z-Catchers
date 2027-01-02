@@ -66,6 +66,12 @@ export function ModeratorStrikeReview({ memberId, memberName, onClose, onChanged
         if (controller.signal.aborted) return;
         if (response.status === 401 || response.status === 403) onAccessChanged?.();
         if (response.ok && Array.isArray(data?.verified_strikes) && data.month && (!month || data.month === month)) {
+          if (uncertain) {
+            const removed = removal && !data.verified_strikes.some((source: StrikeSource) => source.source_id === removal.source_id);
+            if (removed) resetForm();
+            setNotice(removed ? 'This strike is no longer listed.' : 'Review the refreshed strikes before submitting again.');
+            onChanged();
+          }
           setReview(data);
           setWriteError(null);
           setUncertain(false);
@@ -129,7 +135,8 @@ export function ModeratorStrikeReview({ memberId, memberName, onClose, onChanged
       });
       const data = await response.json().catch(() => null);
       if (response.status === 401 || response.status === 403) onAccessChanged?.();
-      if (!response.ok || data?.success !== true || !data.correction_id || !Array.isArray(data.verified_strikes)) {
+      if (!response.ok || data?.success !== true || !data.correction_id ||
+          data.month !== review.month || !Array.isArray(data.verified_strikes)) {
         const failure = modFailure(response, data);
         setUncertain(Boolean(failure.recovery));
         setWriteError(failure);
@@ -148,7 +155,7 @@ export function ModeratorStrikeReview({ memberId, memberName, onClose, onChanged
   }
 
   const reloadMonth = () => {
-    if (review) setMonth(review.month);
+    if (review && uncertain) setMonth(review.month);
     setReadError(null);
     setLoading(true);
     setLoadAttempt(attempt => attempt + 1);

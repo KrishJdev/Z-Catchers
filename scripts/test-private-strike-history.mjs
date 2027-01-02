@@ -319,7 +319,9 @@ try {
   const diagnostics = [];
   console.error = (...args) => diagnostics.push(args);
   try {
-    assert.deepEqual(await expectHistory(request(member), 503), { error: 'Strike history is currently unavailable.' });
+    assert.deepEqual(await expectHistory(request(member), 503), {
+      success: false, code: 'STRIKE_HISTORY_UNAVAILABLE', error: 'Strike history is currently unavailable.',
+    });
   } finally {
     console.error = originalError;
   }

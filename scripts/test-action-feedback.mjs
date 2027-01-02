@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { checkModRecord, modFailure, modIssue } from '../src/lib/modFeedback.ts';
+import { fetchMetastrikes, memberMetastrikesEndpoint, moderatorMetastrikesEndpoint, metastrikeFailure } from '../src/lib/metastrikeScreens.ts';
+import { staffWriteError } from '../src/lib/moderation.ts';
+import { checkModRecord, matchesTaskResult, modFailure, modIssue } from '../src/lib/modFeedback.ts';
 import { modRoute } from '../src/lib/modResponse.ts';
 import { memberResponse } from '../src/lib/memberResponse.ts';
 import { memberWriteError, responseError, errorStatus } from '../src/lib/errors.ts';
@@ -61,7 +63,10 @@ const rejected = reminder({ code: 'REMINDER_FAILED' }, { status: 503 });
 assert.equal(memberWriteError(rejected, await rejected.json(), 'INVALID_REMINDER').code, 'REMINDER_FAILED');
 assert.equal(memberWriteError(rejected, { code: 'REMINDER_FAILED' }).code, 'SAVE_UNCONFIRMED');
 const limited = reminder({ cooldownSeconds: 30 }, { status: 429, headers: { 'Retry-After': '15' } });
-assert.equal(memberWriteError(limited, await limited.json()).retryAfterSeconds, 15);
+const limitedBody = await limited.json();
+assert.equal(limitedBody.retryAfterSeconds, 15);
+assert.equal(limited.headers.get('Cache-Control'), 'private, no-store');
+assert.equal(memberWriteError(limited, limitedBody).retryAfterSeconds, 15);
 // Exercise each route without a session or database access.
 for (const [route, code] of [
   ['in-bed', 'INVALID_SLEEP'], ['quick-sleep', 'INVALID_SLEEP'], ['wake-up', 'UNAUTHORIZED'],
@@ -135,7 +140,7 @@ try {
     };
     assert.deepEqual(await checkModRecord(kind, item), { item });
     assert.deepEqual(calls, [[`/api/mod/${kind}?${key}=record`, 'GET', 'no-store']]);
-    for (const invalid of [null, { ...item, id: 'other' }, { ...item, member_id: 'other' }]) {
+    for (const invalid of [null, { ...item, status: 'unknown' }, { ...item, id: 'other' }, { ...item, member_id: 'other' }]) {
       globalThis.fetch = async () => Response.json({ item: invalid });
       assert.equal((await checkModRecord(kind, item)).failure.recovery, 'retry');
     }
@@ -150,3 +155,69 @@ try {
   globalThis.fetch = originalFetch;
 }
 console.log('Moderator response sanitization, consent, and read-only queue recovery passed.');
+
+for (const path of ['members/punishments', 'members/strikes', 'members/strikes/metastrike/requests']) {
+  const { GET } = await import(`../src/app/api/${path}/route.ts`);
+  const res = await GET(new Request('http://localhost:3000/api/' + path));
+  assert.equal(res.status, 401);
+  assert.equal((await res.json()).code, 'UNAUTHORIZED');
+  assert.equal(res.headers.get('cache-control'), 'private, no-store');
+}
+for (const status of [400, 403, 409, 428]) {
+  const response = staffWriteError({ code: 'PT' + status, message: 'private database details' });
+  assert.equal(response.status, status);
+  const data = await response.json();
+  assert.equal(data.code, modIssue(status).code);
+  assert.doesNotMatch(data.error, /private/);
+}
+const task = { id: 'task', member_id: 'member', status: 'assigned' };
+const saved = { success: true, item: task, open_count: 1 };
+assert.equal(matchesTaskResult(saved, task, 'edit'), true);
+assert.equal(matchesTaskResult(saved, task, 'complete'), false);
+assert.equal(matchesTaskResult({ ...saved, item: { ...task, member_id: 'other' } }, task, 'edit'), false);
+assert.equal(matchesTaskResult({ ...saved, success: false }, task, 'edit'), false);
+assert.equal(matchesTaskResult({ ...saved, open_count: -1 }, task, 'edit'), false);
+
+const draft = { request_id: 'test-id', cycle_date: '2026-12-31', reason: 'travel', action: 'submit' };
+const pending = { id: draft.request_id, cycle_date: draft.cycle_date, reason: draft.reason, status: 'pending' };
+const quota = { month: '2026-12', used: 0, reserved: 1, remaining: 2 };
+const windowData = { current_cycle: '2027-01-01', timezone: 'Europe/Athens', choices: [],
+  submissions_open: true, items: [pending], quota };
+try {
+  const read = memberMetastrikesEndpoint + '?month=2026-12';
+  const withdraw = { action: 'withdraw', request_id: draft.request_id };
+  for (const invalid of [null, {}, { success: true }, { success: false, item: pending },
+    { success: true, item: { ...pending, id: 'other' } },
+    { success: true, item: { ...pending, cycle_date: '2027-01-01' } }]) {
+    globalThis.fetch = async () => Response.json(invalid);
+    await assert.rejects(fetchMetastrikes(memberMetastrikesEndpoint, { body: draft }),
+      error => metastrikeFailure(error, true).recovery === 'checkStatus');
+  }
+  globalThis.fetch = async () => Response.json({ success: true, item: pending });
+  await assert.rejects(fetchMetastrikes(memberMetastrikesEndpoint, { body: withdraw }),
+    error => metastrikeFailure(error, true).recovery === 'checkStatus');
+  globalThis.fetch = async () => Response.json({ success: true, item: { ...pending, status: 'declined' } });
+  await assert.rejects(fetchMetastrikes(moderatorMetastrikesEndpoint, { body: { ...draft, action: 'approve' } }),
+    error => metastrikeFailure(error, true).recovery === 'checkStatus');
+  for (const [status, recovery] of [[401, 'signIn'], [409, 'refresh'], [428, 'signIn'], [503, 'checkStatus']]) {
+    globalThis.fetch = async () => Response.json({ error: 'private' }, { status });
+    await assert.rejects(fetchMetastrikes(memberMetastrikesEndpoint, { body: draft }),
+      error => metastrikeFailure(error, true).recovery === recovery && !error.message.includes('private'));
+  }
+  globalThis.fetch = async () => Response.json({}, { status: 429, headers: { 'Retry-After': '87' } });
+  await assert.rejects(fetchMetastrikes(moderatorMetastrikesEndpoint), /1m 27s/);
+  for (const invalid of [{}, { ...windowData, items: [null] }, { ...windowData, quota: { ...quota, month: '2027-01' } }]) {
+    globalThis.fetch = async () => Response.json(invalid);
+    await assert.rejects(fetchMetastrikes(read), error => metastrikeFailure(error).recovery === 'retry');
+  }
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, read);
+    assert.equal(init.method ?? 'GET', 'GET');
+    assert.equal(init.cache, 'no-store');
+    return Response.json(windowData);
+  };
+  assert.deepEqual(await fetchMetastrikes(read), windowData);
+} finally {
+  globalThis.fetch = originalFetch;
+}
+console.log('Member and moderator recovery checks passed.');

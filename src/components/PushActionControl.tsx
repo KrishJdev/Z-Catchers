@@ -43,7 +43,7 @@ export function PushActionControl() {
       setUnverified(false);
       setStatus(current => {
         if (next.needsSignIn) return 428;
-        return current === 200 || current === 401 || current === 428 ? null : current;
+        return current === 200 || current === 401 || current === 403 || current === 428 ? null : current;
       });
     } catch {
       if (id === request.current) setUnverified(true);

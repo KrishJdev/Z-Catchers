@@ -209,13 +209,13 @@ export async function syncPushSubscriptionHealth(): Promise<boolean> {
   try {
     if (!await retryPendingUnsubscribe()) return false;
     const result = await requestPushDevice('sync', { memberId });
-    if (result.success) {
+    if (result.success === true) {
       localStorage.setItem(STORAGE_KEY_PUSH_ENABLED, 'true');
       setStoredNotificationPreferences(memberId, result);
     } else {
       localStorage.removeItem(STORAGE_KEY_PUSH_ENABLED);
     }
-    return Boolean(result.success);
+    return result.success === true;
   } catch {
     return false;
   }
@@ -233,7 +233,7 @@ export interface SubscribePushOptions {
  */
 export async function subscribeToPush(
   options: SubscribePushOptions = {}
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; error?: string; repair?: PushDeviceStatus['repair'] }> {
   if (!isPushSupported()) {
     return { success: false, error: 'Push notifications are not supported by this browser.' };
   }
@@ -252,7 +252,7 @@ export async function subscribeToPush(
     }
 
     const memberId = options.memberId || getStoredMemberId();
-    if (!memberId) return { success: false, error: 'Sign in with Discord to enable alerts.' };
+    if (!memberId) return { success: false, repair: 'sign_in', error: 'Sign in with Discord to enable alerts.' };
     if (!await retryPendingUnsubscribe()) {
       return { success: false, error: 'Could not finish unlinking the previous device subscription. Try again.' };
     }
@@ -265,7 +265,12 @@ export async function subscribeToPush(
       });
     }
     const result = await requestPushDevice('sync', { ...options, memberId, enable: true });
-    if (!result.success) return { success: false, error: result.repair === 'sign_in' ? 'Sign in with the account linked to this device.' : 'Could not confirm device registration.' };
+    if (result.success !== true || typeof result.notifyPersonal !== 'boolean' || typeof result.notifyCommunity !== 'boolean' ||
+        (options.notifyPersonal !== undefined && result.notifyPersonal !== options.notifyPersonal) ||
+        (options.notifyCommunity !== undefined && result.notifyCommunity !== options.notifyCommunity)) {
+      return { success: false, repair: result.repair, error: result.repair === 'sign_in'
+        ? 'Sign in with the account linked to this device.' : 'Could not confirm your notification settings.' };
+    }
     localStorage.setItem(STORAGE_KEY_PUSH_ENABLED, 'true');
     setStoredNotificationPreferences(memberId, result);
     return { success: true };
@@ -294,14 +299,14 @@ export async function subscribeToPush(
 /**
  * Unsubscribes the current device from push notifications
  */
-export async function unsubscribeFromPush(): Promise<{ success: boolean; error?: string }> {
+export async function unsubscribeFromPush(): Promise<{ success: boolean; error?: string; repair?: PushDeviceStatus['repair'] }> {
   if (!isPushSupported()) return { success: true };
 
   try {
     const memberId = getStoredMemberId();
-    if (!memberId) return { success: false, error: 'Sign in with Discord to unlink this device.' };
+    if (!memberId) return { success: false, repair: 'sign_in', error: 'Sign in with Discord to unlink this device.' };
     const result = await requestPushDevice('unlink', { memberId });
-    if (!result.success) return { success: false, error: result.repair === 'sign_in' ? 'Sign in with the account linked to this device.' : 'Could not confirm that this device was unlinked.' };
+    if (result.success !== true) return { success: false, repair: result.repair, error: result.repair === 'sign_in' ? 'Sign in with the account linked to this device.' : 'Could not confirm that this device was unlinked.' };
     localStorage.removeItem(STORAGE_KEY_PUSH_ENABLED);
     return { success: true };
   } catch (err: unknown) {
@@ -391,7 +396,7 @@ export async function retryPendingUnsubscribe(): Promise<boolean> {
       body: JSON.stringify({ endpoint: pendingEndpoint }),
     });
 
-    if (res.ok) {
+    if (res.ok && (await res.json())?.success === true) {
       setStoredPendingUnsubscribeEndpoint(null);
       return true;
     }

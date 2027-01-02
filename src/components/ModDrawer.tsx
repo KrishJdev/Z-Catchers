@@ -177,9 +177,12 @@ export function ModDrawer({
   const canManage = useCallback((member: Member) => isModUser && (member.id === actorId
     ? isOwner && member.is_active
     : member.role === 'member' || (isOwner && member.role === 'moderator')), [isModUser, actorId, isOwner]);
-  async function readActionResponse(response: Response) {
+  async function readActionResponse(response: Response, matches: (data: {
+    member?: Member; member_id?: string; role?: string; action?: string; is_in_bed?: boolean; is_woke_up?: boolean;
+    sleep_cycle_date?: string; cleared?: boolean; purged?: unknown[]; metastrikes_used?: number;
+  }) => boolean) {
     const data = await response.json().catch(() => null);
-    if (!response.ok || data?.success !== true) {
+    if (!response.ok || data?.success !== true || !matches(data)) {
       setIssue(modFailure(response, data));
       return null;
     }
@@ -352,7 +355,8 @@ export function ModDrawer({
         body: JSON.stringify({ action: 'set_moderator', ...change }),
       });
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
-      const data = await readActionResponse(res);
+      const data = await readActionResponse(res, result =>
+        result.member_id === member.id && result.role === change.new_role);
       if (!data) {
         if ([401, 403, 404, 409].includes(res.status)) await fetchModRoster(true);
         return;
@@ -450,7 +454,8 @@ export function ModDrawer({
         }),
       });
 
-      const data = await readActionResponse(res);
+      const data = await readActionResponse(res, result =>
+        result.member?.id === memberId && !result.member.pending_effective_at);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
       if (!data) {
@@ -488,7 +493,8 @@ export function ModDrawer({
         }),
       });
 
-      const data = await readActionResponse(res);
+      const data = await readActionResponse(res, result =>
+        result.member?.id === memberId && !result.member.pending_effective_at);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
       if (!data) {
@@ -636,7 +642,8 @@ export function ModDrawer({
         }),
       });
 
-      const data = await readActionResponse(res);
+      const data = await readActionResponse(res, result =>
+        result.member?.id === editingMember.id);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404].includes(res.status)) await fetchModRoster(true);
       if (res.status === 409) {
@@ -680,17 +687,14 @@ export function ModDrawer({
         }),
       });
 
-      const data = await readActionResponse(res);
+      const data = await readActionResponse(res, result =>
+        Number.isSafeInteger(result.metastrikes_used));
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
       if (!data) {
         return;
       }
 
-      if (!Number.isInteger(data.metastrikes_used)) {
-        setIssue(modFailure());
-        return;
-      }
       setSuccessMessage(`${member.discord_username} has used ${data.metastrikes_used} of 3 Metastrikes.`);
       await fetchModRoster(true);
       await onRosterChanged().catch(() => setRosterRefreshFailed(true));
@@ -719,14 +723,15 @@ export function ModDrawer({
         }),
       });
 
-      const data = await readActionResponse(res);
+      const data = await readActionResponse(res, result =>
+        typeof result.sleep_cycle_date === 'string' && typeof result.cleared === 'boolean');
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
       if (!data) {
         return;
       }
 
-      setSuccessMessage('Metastrike cleared.');
+      setSuccessMessage(data.cleared ? 'Metastrike cleared.' : 'No Metastrike was recorded for this cycle.');
       await fetchModRoster(true);
       await onRosterChanged().catch(() => setRosterRefreshFailed(true));
     } catch {
@@ -758,7 +763,8 @@ export function ModDrawer({
         }),
       });
 
-      const data = await readActionResponse(res);
+      const data = await readActionResponse(res, result =>
+        result.member?.id === member.id && result.member.is_active === nextStatus);
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
       if (!data) {
@@ -797,11 +803,12 @@ export function ModDrawer({
           reason,
         }),
       });
-      const data = await readActionResponse(res);
+      const data = await readActionResponse(res, result =>
+        Array.isArray(result.purged));
       if (res.status === 401 || res.status === 403) onAccessChanged?.();
       if ([403, 404, 409].includes(res.status)) await fetchModRoster(true);
       if (data) {
-        setSuccessMessage('Demo profiles removed.');
+        setSuccessMessage(data.purged.length ? 'Demo profiles removed.' : 'No demo profiles found.');
         await fetchModRoster(true);
         await onRosterChanged().catch(() => setRosterRefreshFailed(true));
       }
@@ -884,7 +891,8 @@ export function ModDrawer({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ memberId: member.id, action: 'cancel', staff_action: true, expected_updated_at: member.updated_at, reason }),
       });
-      const data = await readActionResponse(res);
+      const data = await readActionResponse(res, result =>
+        result.action === 'cancel' && result.is_in_bed === false && result.is_woke_up === false);
       if (!data) {
         if (res.status === 401 || res.status === 403) handleDrawerAccessChanged();
         if (res.status === 409 || res.status === 404) await fetchModRoster(true);
@@ -1462,7 +1470,7 @@ export function ModDrawer({
                   : 'Could not load the moderation roster.' }} />
             )}
             {issue && <ActionFeedback feedback={issue} busy={loadingMembers}
-              actions={{ refresh: checkRoster, checkStatus: checkRoster }} signInHref="/api/auth/discord?prompt=consent" />}
+              actions={{ refresh: checkRoster, checkStatus: checkRoster, retry: checkRoster }} signInHref="/api/auth/discord?prompt=consent" />}
             {!issue && errorMessage && <ActionFeedback feedback={{ tone: 'error', message: errorMessage }} />}
             {!issue && successMessage && <ActionFeedback feedback={{ tone: 'success', message: successMessage }} />}
           </div>
@@ -1563,7 +1571,7 @@ export function ModDrawer({
                             className="mt-1 min-h-[44px] w-full rounded-lg border border-night-border bg-night-bg px-3 py-2 text-base focus-visible:outline focus-visible:outline-status-amber" />
                         </label>
                         <div className="flex flex-wrap gap-2">
-                          <button type="button" className={secondaryButton} disabled={!purgeReason.trim() || Boolean(actionLoadingId)}
+                          <button type="button" className={secondaryButton} disabled={!purgeReason.trim() || busy || rosterRefreshFailed}
                             onClick={() => void handlePurgeDemoMembers()}>Confirm purge</button>
                           <button type="button" className={secondaryButton} onClick={() => setPurgeReason(null)}>Cancel</button>
                         </div>

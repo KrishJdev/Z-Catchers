@@ -1,8 +1,9 @@
+import { accountRoute } from '@/lib/memberResponse';
 import { getRequestSession, SessionUnavailableError } from '@/lib/auth';
 import { isSupabaseConfigured, supabaseAdmin } from '@/lib/db';
 import { punishmentDependencyResponse, punishmentResponse, punishmentRpcResponse } from '@/lib/punishments';
 
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   let session;
   try {
     session = await getRequestSession(request);
@@ -24,3 +25,5 @@ export async function GET(request: Request) {
   });
   return punishmentRpcResponse('member read', data, error);
 }
+
+export const GET = accountRoute(handleGET, 'MEMBER_REQUIRED');

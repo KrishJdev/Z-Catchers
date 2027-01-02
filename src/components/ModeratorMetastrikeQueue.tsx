@@ -1,7 +1,7 @@
 'use client';
 import { ActionFeedback } from './ActionFeedback';
-import { checkModRecord, modIssue } from '@/lib/modFeedback';
-import { errorFeedback, type Feedback } from '@/lib/errorMessages';
+import { checkModRecord } from '@/lib/modFeedback';
+import { type Feedback } from '@/lib/errorMessages';
 
 import React, { useEffect, useRef, useState } from 'react';
 import { EmptyPunishments } from './PunishmentList';
@@ -9,7 +9,7 @@ import { queueNotice } from './ModeratorQueueState';
 import { ModerationMemberName } from './ModerationMemberName';
 import {
   fetchMetastrikes, moderatorMetastrikesEndpoint as endpoint, metastrikeDate, metastrikeQuotaLabel,
-  metastrikeReasonError, metastrikeOutcome, metastrikeTime,
+  metastrikeReasonError, metastrikeFailure, metastrikeOutcome, metastrikeTime,
   type MetastrikePage, type MetastrikeRequestError, type StaffMetastrikeRequest,
 } from '@/lib/metastrikeScreens';
 
@@ -66,7 +66,7 @@ export function ModeratorMetastrikeQueue({ memberHandles, actorId, onReviewed, o
       setPages({ pending, decided });
     }).catch((error: MetastrikeRequestError) => {
       if (controller.signal.aborted) return;
-      setReadError(errorFeedback(modIssue(error.status || 0)));
+      setReadError(metastrikeFailure(error));
       if (error.status === 401 || error.status === 403) onAccessChanged?.();
     });
     return () => controller.abort();
@@ -80,7 +80,7 @@ export function ModeratorMetastrikeQueue({ memberHandles, actorId, onReviewed, o
     setActionError(null);
     setUnconfirmed(null);
     setEditor(null);
-    setReadError(errorFeedback(modIssue(error.status || 0)));
+    setReadError(metastrikeFailure(error));
     setNotice('');
     onAccessChanged?.();
     return true;
@@ -107,7 +107,7 @@ export function ModeratorMetastrikeQueue({ memberHandles, actorId, onReviewed, o
     } catch (error) {
       if (controller.signal.aborted) return;
       const failure = error as MetastrikeRequestError;
-      if (!handleAccessFailure(failure)) setActionError(errorFeedback(modIssue(failure.status)));
+      if (!handleAccessFailure(failure)) setActionError(metastrikeFailure(failure));
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
@@ -122,7 +122,7 @@ export function ModeratorMetastrikeQueue({ memberHandles, actorId, onReviewed, o
   };
 
   const decide = async (item: StaffMetastrikeRequest, action: ReviewAction) => {
-    if (busy || unconfirmed) return;
+    if (busy || unconfirmed || readError) return;
     if (action === 'decline') {
       const invalidReason = metastrikeReasonError(reason);
       setReasonError(invalidReason);
@@ -139,7 +139,7 @@ export function ModeratorMetastrikeQueue({ memberHandles, actorId, onReviewed, o
           ...(action === 'approve' ? { expected_source_id: item.strike_source_id } : { reason: reason.trim() }),
         },
       });
-      if (decided?.id !== item.id || !['approved', 'declined', 'checking', 'closed'].includes(decided.status)) {
+      if (decided.member_id !== item.member_id || decided.cycle_date !== item.cycle_date) {
         throw new Error();
       }
       setNotice(metastrikeOutcome(decided));
@@ -149,7 +149,7 @@ export function ModeratorMetastrikeQueue({ memberHandles, actorId, onReviewed, o
     } catch (error) {
       const failure = error as MetastrikeRequestError;
       if (!handleAccessFailure(failure)) {
-        const issue = errorFeedback(modIssue(failure.status || 0, null, null, true));
+        const issue = metastrikeFailure(failure, true);
         if (issue.recovery) setUnconfirmed(item);
         setActionError(issue);
       }
@@ -173,13 +173,15 @@ export function ModeratorMetastrikeQueue({ memberHandles, actorId, onReviewed, o
         return;
       }
       const item = 'item' in result ? result.item : null;
-      if (item?.status === 'pending' && item.strike_source_id === unconfirmed.strike_source_id) {
+      if (item?.status === 'pending' && item.strike_source_id === unconfirmed.strike_source_id &&
+          item.member_active === unconfirmed.member_active && item.nightly_type === unconfirmed.nightly_type &&
+          item.no_strike_confirmed === unconfirmed.no_strike_confirmed) {
         setUnconfirmed(null);
         setActionError({ tone: 'info', message: 'This request is still pending. Review it before deciding.' });
       } else {
         setEditor(null);
         setNotice(!item ? 'This request is no longer available.' : item.status === 'pending'
-          ? 'The nightly strike changed. Review the request again.' : metastrikeOutcome(item));
+          ? 'The request details changed. Review them again.' : metastrikeOutcome(item));
         refresh();
         onReviewed();
       }

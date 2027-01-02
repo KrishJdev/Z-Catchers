@@ -1,9 +1,10 @@
+import { accountRoute } from '@/lib/memberResponse';
 import { getRequestSession, isSameOriginMutation } from '@/lib/auth';
 import { isSupabaseConfigured, supabaseAdmin } from '@/lib/db';
 import { isMetastrikeCycle, loadMetastrikeCycleContext, METASTRIKE_MONTH, metastrikeResponse } from '@/lib/metastrikes';
 import { punishmentResponse, UUID_PATTERN } from '@/lib/punishments';
 
-export async function GET(request: Request) {
+async function handleGET(request: Request) {
   const session = await getRequestSession(request).catch(() => undefined);
   if (session === undefined) return punishmentResponse({ error: 'Could not verify your session. Try again.' }, 503);
   if (!session?.discordId) return punishmentResponse({ error: 'Sign in with Discord.' }, 401);
@@ -23,7 +24,7 @@ export async function GET(request: Request) {
   return metastrikeResponse(data, error);
 }
 
-export async function POST(request: Request) {
+async function handlePOST(request: Request) {
   if (!isSameOriginMutation(request)) return punishmentResponse({ error: 'Use a same-origin request.' }, 403);
   const session = await getRequestSession(request).catch(() => undefined);
   if (session === undefined) return punishmentResponse({ error: 'Could not verify your session. Try again.' }, 503);
@@ -51,3 +52,7 @@ export async function POST(request: Request) {
   const { data, error } = await supabaseAdmin.rpc('member_metastrikes', args);
   return metastrikeResponse(data, error);
 }
+
+export const GET = accountRoute(handleGET, 'INVALID_MONTH');
+
+export const POST = accountRoute(handlePOST, 'INVALID_METASTRIKE');

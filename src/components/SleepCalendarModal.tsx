@@ -188,6 +188,7 @@ export function SleepCalendarModal({
     view: string;
     viewerId?: string;
     data: StrikeHistoryMonth | null;
+    issue?: ActionError;
   } | null>(null);
   const [strikeHistoryRetry, setStrikeHistoryRetry] = useState(0);
   const dayDetailsRef = useRef<HTMLElement>(null);
@@ -433,8 +434,14 @@ export function SleepCalendarModal({
     async function loadHistory() {
       try {
         const response = await fetch(`/api/members/strikes?${params}`, { signal: controller.signal, cache: 'no-store' });
-        if (!response.ok) throw new Error('Strike history is unavailable');
-        const result: StrikeHistoryMonth = await response.json();
+        const result = await response.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          setStrikeHistory({ ...query, data: null, issue: responseError(response.status, result,
+            { retryAfter: response.headers.get('Retry-After') }) });
+          return;
+        }
+        if (result?.month !== query.month || !Array.isArray(result.entries)) throw new Error();
         if (!controller.signal.aborted) setStrikeHistory({ ...query, data: result });
       } catch {
         if (!controller.signal.aborted) setStrikeHistory({ ...query, data: null });
@@ -607,12 +614,15 @@ export function SleepCalendarModal({
       }
       if (!choice) {
         if (!visible) return;
-        if (!json.options?.length) throw new Error();
+        if (!Array.isArray(json?.options) || !json.options.length || !json.options.every((option: WakeOption) =>
+          typeof option?.cycle === 'string' && typeof option.version === 'string' && option.version)) throw new Error();
         setChoices(json.options);
         setWakeVersion(json.options.length === 1 ? json.options[0].version : '');
         return;
       }
-      if (json.success !== true || json.isDurable !== true) throw new Error();
+      if (json.success !== true || json.isDurable !== true || json.member?.id !== currentUser.id ||
+          json.sleep_log?.member_id !== currentUser.id || json.sleep_log.cycle_date !== choice.cycle ||
+          !json.sleep_log.woke_up_at) throw new Error();
       if (view.isOpen && view.memberId === currentUser.id) {
         if (visible) {
           setSavedNight(choice.cycle);
@@ -1024,7 +1034,7 @@ export function SleepCalendarModal({
 
             {calendarHistory && (
               <StrikeHistoryList days={strikeDays} selectedDate={displayedDate} loading={!historyForView}
-                failed={historyForView?.data === null} onRetry={() => {
+                failed={historyForView?.data === null} issue={historyForView?.issue} onRetry={() => {
                   setStrikeHistory(null);
                   setStrikeHistoryRetry(value => value + 1);
                 }} onSelectDay={selectDay} />

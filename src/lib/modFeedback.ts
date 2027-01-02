@@ -20,18 +20,31 @@ export function modFailure(response?: Response, body?: unknown, write = true): F
   return errorFeedback(modIssue(response?.status ?? 0, body, response?.headers.get('Retry-After'), write));
 }
 
+type RecordIdentity = { id: string; member_id: string };
+
+export function matchesTaskResult(data: { success?: boolean; item?: RecordIdentity & { status: string }; open_count?: number } | null,
+  expected: RecordIdentity, action: 'assign' | 'edit' | 'complete' | 'pardon') {
+  const status = action === 'complete' ? 'completed' : action === 'pardon' ? 'pardoned' : 'assigned';
+  return data?.success === true && data.item?.id === expected.id && data.item.member_id === expected.member_id &&
+    data.item.status === status && typeof data.open_count === 'number' && Number.isSafeInteger(data.open_count) && data.open_count >= 0;
+}
+
 // An item may have moved to another page or left its queue after a lost acknowledgement.
-export async function checkModRecord<T extends { id: string; member_id: string }>(
+export async function checkModRecord<T extends RecordIdentity>(
   kind: 'punishments' | 'metastrikes', expected: T, signal?: AbortSignal,
 ): Promise<{ item: T } | { missing: true } | { failure: Feedback; denied: boolean }> {
   const key = kind === 'punishments' ? 'punishment_id' : 'request_id';
   try {
     const res = await fetch('/api/mod/' + kind + '?' + key + '=' + encodeURIComponent(expected.id),
-      { method: 'GET', cache: 'no-store', signal });
+      { method: 'GET', cache: 'no-store', signal: signal ?? AbortSignal.timeout(15000) });
     if (res.status === 404) return { missing: true };
     const body = await res.json().catch(() => null);
-    if (res.ok && body?.item?.id === expected.id && body.item.member_id === expected.member_id &&
-        typeof body.item.status === 'string') return { item: body.item };
+    const item = body?.item;
+    const valid = kind === 'punishments'
+      ? ['pending', 'awaiting_assignment', 'assigned', 'completed', 'pardoned', 'canceled'].includes(item?.status)
+      : ['pending', 'checking', 'approved', 'declined', 'withdrawn', 'closed'].includes(item?.status);
+    if (res.ok && valid && item.id === expected.id && item.member_id === expected.member_id &&
+        (!('cycle_date' in expected) || item.cycle_date === expected.cycle_date)) return { item };
     const failure = modFailure(res, body, false);
     return { failure: { ...failure, recovery: failure.recovery ?? 'checkStatus' },
       denied: res.status === 401 || res.status === 403 };

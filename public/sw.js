@@ -449,12 +449,13 @@ async function sendPushBinding(subscription, binding, details) {
         user_agent: self.navigator.userAgent,
       }),
     }, true);
-    if (!response.ok || !data.success) {
+    if (!response.ok || data?.success !== true ||
+        typeof data.notifyPersonal !== 'boolean' || typeof data.notifyCommunity !== 'boolean') {
       return {
         success: false,
-        code: data.code,
-        confirmedEndpoint: data.confirmedEndpoint,
-        error: data.error || 'Could not sync device alerts. Try again.',
+        code: response.status === 409 ? data?.code : undefined,
+        confirmedEndpoint: response.status === 409 ? data?.confirmedEndpoint : undefined,
+        error: 'Could not sync device alerts. Try again.',
         repair: response.status === 401 || response.status === 403 ? 'sign_in' : 'retry',
       };
     }
@@ -481,13 +482,14 @@ self.addEventListener('message', event => {
     if (action === 'unlink') {
       const endpoint = binding.endpoint || subscription?.endpoint;
       if (endpoint || binding.credential) {
-        const { response } = await requestPushApi('/api/push/unsubscribe', {
+        const { response, data } = await requestPushApi('/api/push/unsubscribe', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ endpoint, rotation_credential: binding.credential, member_id: memberId }),
-        });
-        if (!response.ok) {
-          return { success: false, error: 'Could not unlink this device. Check your sign-in and try again.' };
+        }, true);
+        if (!response.ok || data?.success !== true) {
+          return { success: false, repair: response.status === 401 || response.status === 403 ? 'sign_in' : 'retry',
+            error: 'Could not unlink this device. Check your sign-in and try again.' };
         }
       }
       await save({ disabled: true });
