@@ -1,3 +1,18 @@
+# Phase 6 action feedback release preparation
+
+Last updated 2027-01-02T10:53:33Z on `feature/action-feedback-release`. Latest implementation commit `61ca0dc` follows `e00075c`. Base `origin/dev` at `5187eb6`.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Phases 1–5 integration and Phase 6 local verification | DONE | See [the six-phase release plan](ACTION_FEEDBACK_RELEASE.md) for scope, checks and rollback. |
+| Publish branch and open a combined PR into dev | TODO | Await the owner's push request. The branch includes #186 and #187 and fixes their three review findings locally. |
+| Hosted verification and installed PWA | TODO | Check CI, signed-in Discord consent, live role changes and device preference persistence before promoting dev. |
+
+- `src/lib/modFeedback.ts` keeps drafts when a status check returns an unverified 404 or contradictory data. `src/components/SleepCalendarModal.tsx` isolates editor sessions. `src/app/api/members/wake-up/route.ts` fills missing local times from timestamp evidence. `src/components/ActionFeedback.tsx` uses status amber for warnings.
+- Updated `scripts/test-action-feedback.mjs`, `scripts/test-action-feedback-dom.cjs` and `scripts/test-wake-up-durability-and-times.mjs`. Added `ACTION_FEEDBACK_RELEASE.md` and updated this handoff. No deletions, migrations or environment changes.
+- Clean dependency install, TypeScript, production build, all 73 offline suites and CRLF-aware diff checks passed. The final full run used Node 24 with a local DNS guard for the placeholder database. Seven focused suites on Node 22 passed after the final edits, including all 13 React scenarios. Use the unit runner's test environment for the wake fixtures.
+- Local Edge at 390 and 1280 px verified cross-month wake review, check-in recovery, consent navigation targets and the webhook resend guard with simulated responses. No live messages, real staff actions, remote changes or deployments.
+
 # Phase 5 action feedback integration and regression tests
 
 Last updated 2027-01-02T10:26:30Z on `feature/action-feedback-regression`. Implementation commit `de0ab72` follows Phase 4 at `6302bb2`.
