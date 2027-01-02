@@ -1,3 +1,21 @@
+# Phase 3 and 4 action feedback follow-up
+
+Last updated 2027-01-02T10:18:49Z on `feature/moderator-action-feedback`. Implementation commit `6455b75` follows `b402dbe`.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Phase 3 member feedback | DONE | Check notification preferences on an installed device before release. |
+| Phase 4 moderator and owner feedback | DONE | Verify consent and recovery on a signed-in preview before release. |
+| Phase 5 | TODO | Await the next phase request. |
+
+- Member Metastrike submissions and withdrawals check the original month and request ID after an uncertain write. The draft survives failed reads. Private history and staff failures use safe local messages. Desktop wake entries check the reviewed check-in. Enabled devices can save preference edits, and incomplete worker replies preserve the confirmed binding.
+- Staff actions validate the target and expected result. Queue recovery checks the current record. Strike recovery clears a removal when the source has disappeared. Refresh after a confirmed profile save is handled separately from a failed write.
+- Verification passed with `npx tsc --noEmit`, `npm run build`, all 72 offline `npm run test:unit` suites and a CRLF-aware diff check. Reran the action feedback and compact card suites after final edits. Eight local React DOM fixture scenarios covered lost submissions across months, withdrawal, concurrent decisions, Discord consent, preference saves, interrupted profile saves, stale strike removals and stale desktop wake entries.
+- Added `src/lib/actionResponse.ts`. Updated `src/lib/` files errorMessages.ts, errors.ts, memberResponse.ts, metastrikeScreens.ts, modFeedback.ts, modResponse.ts, moderation.ts and pushClient.ts. Updated `public/sw.js`, `src/app/page.tsx` and the route.ts files under `src/app/api/` for members/punishments, members/strikes, members/strikes/metastrike, members/strikes/metastrike/requests and mod.
+- Updated `src/components/` files CommunityAdmissionControls.tsx, MemberCard.tsx, MemberMetastrikeHistory.tsx, MetastrikeModal.tsx, ModDrawer.tsx, ModeratorMetastrikeQueue.tsx, ModeratorPunishmentQueue.tsx, ModeratorStrikeReview.tsx, MyScheduleModal.tsx, PunishmentList.tsx, PushActionControl.tsx, PushModal.tsx, SleepCalendarModal.tsx and StrikeHistory.tsx.
+- Updated `scripts/` files test-action-feedback.mjs, test-compact-member-cards.mjs, test-private-strike-history.mjs, test-punishment-screens.mjs and test-push-worker-repair.mjs, plus this handoff. No deletions or schema changes.
+- Before release, verify PushModal preferences after reopening the installed app, check the 428 consent link from ModDrawer, and confirm delivery in Discord before repeating a webhook send. The tests used fixtures. No live messages, moderation actions or deployment.
+
 # Z Catchers moderator feedback handoff
 
 Updated 2027-01-01T21:23:51Z on `feature/moderator-action-feedback`. Implementation commit `79a1f3e` builds on Phase 3 at `228f9eb`.
