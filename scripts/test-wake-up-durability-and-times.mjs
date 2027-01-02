@@ -395,6 +395,14 @@ async function run() {
     assert.equal(logged.duration_minutes, null);
     await dated(save, 409);
     assert.equal((await dated({ editCycle: night.cycle })).options[0].previous, '09:15');
+    // Timestamp-only evidence, as supplied by a check-in receipt.
+    clearInMemorySleepLogs();
+    await upsertSleepLog({ ...logged.sleep_log, woke_up_at: null, woke_up_local_time: null,
+      in_bed_at: '2027-01-01T00:15:00Z', in_bed_local_time: null });
+    const receiptNight = (await dated()).options[0];
+    const receiptSave = await dated({ ...save, wakeVersion: receiptNight.version });
+    assert.equal(receiptSave.sleep_log.in_bed_local_time, '02:15');
+    assert.equal(receiptSave.duration_minutes, 420);
     clearInMemorySleepLogs();
     setInMemoryMember({ ...athens, bedtime_local: '23:00' });
     assert.equal((await dated()).options[0].cycle, night.cycle);

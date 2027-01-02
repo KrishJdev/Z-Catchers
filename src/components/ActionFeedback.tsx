@@ -5,7 +5,7 @@ import type { Feedback, Recovery } from '../lib/errorMessages';
 const variants = {
   success: [CheckCircle2, 'border-status-sage/40 bg-status-sage/10 text-status-sage'],
   info: [Info, 'border-status-amber/40 bg-status-amber/10 text-status-amber'],
-  warning: [TriangleAlert, 'border-orange-400/40 bg-orange-400/10 text-orange-300'],
+  warning: [TriangleAlert, 'border-status-amber/40 bg-status-amber/10 text-status-amber'],
   error: [AlertCircle, 'border-status-coral/40 bg-status-coral/10 text-status-coral'],
 } as const;
 

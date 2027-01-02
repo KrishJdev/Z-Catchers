@@ -11,6 +11,7 @@ import { apiError, errorFeedback } from '../src/lib/errorMessages.ts';
 import { ActionFeedback } from '../src/components/ActionFeedback.tsx';
 
 const render = (feedback, props = {}) => renderToStaticMarkup(React.createElement(ActionFeedback, { feedback, ...props }));
+assert.match(render(errorFeedback({ code: 'OFFLINE' })), /text-status-amber/);
 for (const code of Object.keys(errorStatus)) {
   if (code === 'OFFLINE') continue;
   const { status, body } = apiError({ code });

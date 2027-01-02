@@ -548,6 +548,11 @@ export function SleepCalendarModal({
   }, [currentUser, resolvedProfile.id, selectedDate, displayedDate, localNow]);
 
   const visibleCalendarRef = useRef({ isOpen, memberId: activeTargetId, month: currentMonth, date: displayedDate });
+  // Reopening the same night starts a new draft, even when the date matches.
+  const editorSession = useRef(0);
+  useLayoutEffect(() => {
+    editorSession.current++;
+  }, [isOpen, activeTargetId, displayedDate, isEditingWakeTime]);
   useLayoutEffect(() => {
     visibleCalendarRef.current = { isOpen, memberId: activeTargetId, month: currentMonth, date: displayedDate };
   }, [isOpen, activeTargetId, currentMonth, displayedDate]);
@@ -555,11 +560,12 @@ export function SleepCalendarModal({
   // Submit manual wake-up time for selected date
   const checkNight = async () => {
     if (!activeTargetId) return;
+    const session = editorSession.current;
     setEditSubmitting(true);
     try {
       const month = unconfirmedNight.slice(0, 7) || currentMonth;
       const snapshot = await fetchHistory(activeTargetId, month, true, month !== currentMonth);
-      if (!snapshot || visibleCalendarRef.current.date !== displayedDate) return;
+      if (!snapshot || session !== editorSession.current || visibleCalendarRef.current.date !== displayedDate) return;
       setEditError(null);
       const night = unconfirmedNight || displayedDate;
       const log = snapshot.logs.find(row => row.cycle_date === night);
@@ -578,6 +584,7 @@ export function SleepCalendarModal({
     setUnconfirmedNight('');
     const choice = choices.find(item => item.version === wakeVersion);
     if (choices.length && !choice) return;
+    const session = editorSession.current;
 
     setEditSubmitting(true);
     setEditError(null);
@@ -601,7 +608,7 @@ export function SleepCalendarModal({
 
       const json = await res.json().catch(() => ({}));
       const view = visibleCalendarRef.current;
-      const visible = view.isOpen && view.memberId === currentUser.id && view.date === selectedDate;
+      const visible = session === editorSession.current && view.isOpen && view.memberId === currentUser.id && view.date === selectedDate;
       if (!res.ok) {
         if (visible) {
           resetReview();
@@ -638,7 +645,7 @@ export function SleepCalendarModal({
       }
     } catch (err: unknown) {
       const view = visibleCalendarRef.current;
-      if (view.isOpen && view.memberId === currentUser.id && view.date === selectedDate) {
+      if (session === editorSession.current && view.isOpen && view.memberId === currentUser.id && view.date === selectedDate) {
         resetReview();
         if (choice) setUnconfirmedNight(choice.cycle);
         setEditError(choice ? memberWriteError() : { code: 'HISTORY_UNAVAILABLE' });

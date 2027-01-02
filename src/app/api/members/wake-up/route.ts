@@ -273,10 +273,7 @@ export async function POST(request: Request) {
         if (inBedNotifsError) return unavailable();
 
         if (inBedNotifs && inBedNotifs.length > 0 && inBedNotifs[0].dispatched_at) {
-          const inBedIso = inBedNotifs[0].dispatched_at;
-          existingInBedAt = inBedIso;
-          const inBedDt = DateTime.fromISO(inBedIso, { zone: sleeperZone });
-          existingInBedLocalTime = inBedDt.toFormat('HH:mm');
+          existingInBedAt = inBedNotifs[0].dispatched_at;
         }
       } catch (err) {
         return unavailable();
@@ -292,9 +289,6 @@ export async function POST(request: Request) {
           (actualCheckIn?.toMillis() ?? null) !== (expectedCheckIn?.toMillis() ?? null)) {
         return respond({ error: 'This check-in changed. Refresh and try again.' }, { status: 409 });
       }
-      if (actualCheckIn && !existingInBedLocalTime) {
-        existingInBedLocalTime = actualCheckIn.setZone(sleeperZone).toFormat('HH:mm');
-      }
     }
 
     // Resolve target bedtime & wake time for the cycle using getNightScheduleDateTime
@@ -304,6 +298,8 @@ export async function POST(request: Request) {
     let inBedReferenceDt: DateTime | null = null;
     if (existingInBedAt) {
       inBedReferenceDt = DateTime.fromISO(existingInBedAt, { zone: sleeperZone });
+      // A notification receipt can be the only evidence of a check-in.
+      if (inBedReferenceDt.isValid) existingInBedLocalTime ??= inBedReferenceDt.toFormat('HH:mm');
     } else if (existingInBedLocalTime) {
       const [bH, bM] = existingInBedLocalTime.split(':').map(Number);
       const isPastMidnight = bH >= 0 && bH < 6;

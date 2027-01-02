@@ -96,6 +96,45 @@ const change = async (el, value) =>
     el.dispatchEvent(new window.Event('input', { bubbles: true }));
   });
 
+test('Reopening the same calendar day ignores a review for the previous wake draft', async (t) => {
+  const { Settings } = require('luxon');
+  const { SleepCalendarModal } = require('../src/components/SleepCalendarModal.tsx');
+  const originalNow = Settings.now;
+  t.after(() => { Settings.now = originalNow; });
+  Settings.now = () => Date.parse('2027-01-02T12:00:00Z');
+  let finishReview;
+  let submitted;
+  global.fetch = async (path, init) => {
+    if (path.startsWith('/api/members/sleep-history')) {
+      return Response.json({ month: '2027-01', member: user, logs: [] });
+    }
+    if (path === '/api/members/wake-up') {
+      submitted = JSON.parse(init.body);
+      return new Promise((resolve) => { finishReview = resolve; });
+    }
+    return Response.json({}, { status: 503 });
+  };
+  await render(SleepCalendarModal, {
+    isOpen: true, memberId: user.id, member: user, currentUser: user, isMySleep: true, onClose() {},
+  });
+  await click('Log Wake-Up Time');
+  const input = () => document.querySelector('#manual-wake-input');
+  await change(input(), '09:15');
+  await click('Review Night');
+  assert.equal(submitted.mode, 'review');
+  assert.equal(submitted.wokeUpTime, '09:15');
+  const days = document.querySelectorAll('button[aria-controls="selected-sleep-night"]');
+  await act(async () => days[1].click());
+  await act(async () => days[0].click());
+  await click('Log Wake-Up Time');
+  await act(async () => {
+    finishReview(Response.json({ options: [{ cycle: '2026-12-31', version: 'old' }] }));
+  });
+  assert.equal(input().value, '07:30');
+  assert.equal(button('Review Night').disabled, false);
+  assert.doesNotMatch(document.body.textContent, /Confirm the night|Save Wake Time/);
+});
+
 test('Lost submission checks the original month and avoids replay through a failed read', async () => {
   let writes = 0,
     success = 0,
