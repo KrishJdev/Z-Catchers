@@ -1,3 +1,16 @@
+# Phase 5 action feedback integration and regression tests
+
+Last updated 2027-01-02T10:26:30Z on `feature/action-feedback-regression`. Implementation commit `de0ab72` follows Phase 4 at `6302bb2`.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Phase 5 member and moderator feedback regression testing | DONE | Include these tests when integrating the Phase 3 and 4 branches. |
+
+- Added `scripts/test-action-feedback-dom.cjs` and registered it in `scripts/run-tests.mjs`. Added jsdom as a dev dependency in `package.json` and `package-lock.json`. Updated this handoff. No application, database or deployment changes.
+- React component tests cover lost replies, draft and request ID preservation, withdrawal, expired sessions, stale history, competing staff decisions, Discord consent, push preferences, profile refresh failures, strike removal and desktop wake entries.
+- All 73 offline suites passed with `npm run test:unit` using the local placeholder DNS guard. The final 11 cases passed separately with the isolated runner environment after adding the stale history case. TypeScript (`npx tsc --noEmit`), production build and staged diff checks passed.
+- Run `node --import tsx scripts/test-action-feedback-dom.cjs` for a focused check. Before release, verify the Discord consent redirect on a signed-in preview and notification preferences after reopening the installed PWA. The suite uses simulated API and worker responses.
+
 # Phase 3 and 4 action feedback follow-up
 
 Last updated 2027-01-02T10:18:49Z on `feature/moderator-action-feedback`. Implementation commit `6455b75` follows `b402dbe`.
