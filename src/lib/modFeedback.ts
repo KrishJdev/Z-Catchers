@@ -37,13 +37,17 @@ export async function checkModRecord<T extends RecordIdentity>(
   try {
     const res = await fetch('/api/mod/' + kind + '?' + key + '=' + encodeURIComponent(expected.id),
       { method: 'GET', cache: 'no-store', signal: signal ?? AbortSignal.timeout(15000) });
-    if (res.status === 404) return { missing: true };
     const body = await res.json().catch(() => null);
+    // Only the API can confirm absence. A proxy's 404 must not discard a draft.
+    if (res.status === 404) {
+      if (body?.success === false && body.code === 'MOD_TARGET_MISSING') return { missing: true };
+      return { failure: errorFeedback({ code: 'SERVICE_UNAVAILABLE' }), denied: false };
+    }
     const item = body?.item;
     const valid = kind === 'punishments'
       ? ['pending', 'awaiting_assignment', 'assigned', 'completed', 'pardoned', 'canceled'].includes(item?.status)
       : ['pending', 'checking', 'approved', 'declined', 'withdrawn', 'closed'].includes(item?.status);
-    if (res.ok && valid && item.id === expected.id && item.member_id === expected.member_id &&
+    if (res.ok && body?.success !== false && valid && item.id === expected.id && item.member_id === expected.member_id &&
         (!('cycle_date' in expected) || item.cycle_date === expected.cycle_date)) return { item };
     const failure = modFailure(res, body, false);
     return { failure: { ...failure, recovery: failure.recovery ?? 'checkStatus' },

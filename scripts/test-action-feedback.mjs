@@ -144,7 +144,15 @@ try {
       globalThis.fetch = async () => Response.json({ item: invalid });
       assert.equal((await checkModRecord(kind, item)).failure.recovery, 'retry');
     }
-    globalThis.fetch = async () => new Response(null, { status: 404 });
+    globalThis.fetch = async () => Response.json({ success: false, item });
+    assert.equal((await checkModRecord(kind, item)).failure.recovery, 'retry');
+    for (const content of [null, '<html>Not found</html>', '{"error":"private detail"}']) {
+      globalThis.fetch = async () => new Response(content, { status: 404 });
+      const result = await checkModRecord(kind, item);
+      assert.equal(result.failure.recovery, 'retry');
+      assert.doesNotMatch(result.failure.message, /private detail|html/);
+    }
+    globalThis.fetch = async () => modRoute(async () => Response.json({ error: 'missing' }, { status: 404 }))(request);
     assert.deepEqual(await checkModRecord(kind, item), { missing: true });
     globalThis.fetch = async () => new Response(null, { status: 401 });
     assert.equal((await checkModRecord(kind, item)).denied, true);

@@ -211,6 +211,39 @@ test('Concurrent staff decision is refreshed without replaying approval', async 
   assert.equal(writes, 1);
 });
 
+test('A proxy 404 keeps the decline draft locked until the API confirms the record', async () => {
+  let writes = 0;
+  let checks = 0;
+  global.fetch = async (path, init) => {
+    if (init.method === 'POST') {
+      writes++;
+      throw new Error('lost reply');
+    }
+    if (path.includes('request_id=')) {
+      checks++;
+      if (checks === 1) return new Response('<html>Proxy error</html>', { status: 404 });
+      return Response.json({ item: staff });
+    }
+    return Response.json({
+      items: path.includes('pending') ? [staff] : [],
+      next_offset: null,
+      pending_count: 1,
+    });
+  };
+  await render(ModeratorMetastrikeQueue, { memberHandles: new Map(), onReviewed() {} });
+  await click('Decline');
+  await change(document.querySelector('textarea'), 'Please verify the date.');
+  await click('Confirm decline');
+  await click('Check status');
+  assert.doesNotMatch(document.body.textContent, /Proxy error|no longer available/);
+  assert.equal(button('Confirm decline').disabled, true);
+  await click('Retry');
+  assert.equal(button('Confirm decline').disabled, false);
+  assert.equal(document.querySelector('textarea').value, 'Please verify the date.');
+  assert.equal(writes, 1);
+  assert.equal(checks, 2);
+});
+
 test('Staff authorization challenge links to Discord consent', async () => {
   global.fetch = async (path, init) =>
     init.method === 'POST'
