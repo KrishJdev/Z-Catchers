@@ -164,7 +164,8 @@ try {
       return Response.json({ error }, { status });
     };
     await assert.rejects(fetchMetastrikes('/fixture', { body: { action: 'approve', expected_source_id: null } }),
-      failure => failure.status === status && (status === 401 ? /expired/.test(failure.message) : failure.message === error));
+      failure => failure.status === status && (status === 401 ? /Sign in with Discord/.test(failure.message)
+        : failure.issue.code === 'STATUS_CHANGED' && failure.message !== error));
   }
 } finally {
   globalThis.fetch = realFetch;
@@ -178,6 +179,7 @@ assert.equal(await readPunishmentFailure(new Response(null, { status: 401 })), '
 assert.equal(await readPunishmentFailure(new Response(null, { status: 403 })), 'forbidden');
 
 const notice = failure => render(PunishmentReadNotice, { failure, onRetry: () => {} });
+assert.match(notice('sign-in'), /href="\/api\/auth\/discord"/);
 assert.match(notice(closed), /Punishments are closed for now/);
 assert.doesNotMatch(notice(closed), /Retry|No punishments/);
 assert.match(notice(temporary), /role="alert".*Could not load punishments.*Retry/);

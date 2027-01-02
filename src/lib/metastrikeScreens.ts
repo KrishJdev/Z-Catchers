@@ -1,3 +1,6 @@
+import { responseError, type ActionError } from './errors';
+import { errorFeedback } from './errorMessages';
+import { modIssue } from './modFeedback';
 import { DateTime } from 'luxon';
 
 export const memberMetastrikesEndpoint = '/api/members/strikes/metastrike/requests';
@@ -105,21 +108,49 @@ export function metastrikeReasonError(reason: string) {
 }
 
 export class MetastrikeRequestError extends Error {
-  constructor(message: string, public status: number) {
-    super(message);
+  constructor(public issue: ActionError, public status: number) {
+    super(errorFeedback(issue).message);
   }
+}
+
+export function metastrikeFailure(error: unknown, write = false) {
+  return errorFeedback(error instanceof MetastrikeRequestError ? error.issue
+    : { code: write ? 'SAVE_UNCONFIRMED' : 'SERVICE_UNAVAILABLE' });
+}
+
+function validRequest(item: MetastrikeRequest) {
+  return typeof item?.id === 'string' && typeof item.cycle_date === 'string' &&
+    typeof item.reason === 'string' && typeof item.status === 'string' && Object.hasOwn(metastrikeStatuses, item.status);
+}
+
+function validQuota(quota: MetastrikeQuota) {
+  return typeof quota?.month === 'string' && [quota.used, quota.reserved, quota.remaining].every(Number.isSafeInteger);
+}
+
+function validList(data: MemberMetastrikes | MetastrikePage, staff: boolean, month: string | null) {
+  if (!Array.isArray(data?.items) || !data.items.every(validRequest)) return false;
+  if (staff) return 'pending_count' in data && Number.isSafeInteger(data.pending_count) &&
+    (data.next_offset === null || Number.isSafeInteger(data.next_offset)) &&
+    data.items.every((item: StaffMetastrikeRequest) => typeof item.member_id === 'string' && validQuota(item.quota));
+  return 'choices' in data && validQuota(data.quota) && (!month || data.quota.month === month) &&
+    typeof data.current_cycle === 'string' && typeof data.submissions_open === 'boolean' &&
+    typeof data.timezone === 'string' && Array.isArray(data.choices) && data.choices.every(choice =>
+      typeof choice?.cycle_date === 'string' && validQuota(choice.quota) &&
+      (choice.unavailable_reason === null || Object.hasOwn(unavailableNights, choice.unavailable_reason)));
 }
 
 export async function fetchMetastrikes<T>(
   path: string,
-  { body, signal }: { body?: object; signal?: AbortSignal } = {},
+  { body, signal }: { body?: { action: string; request_id: string; cycle_date?: string; reason?: string;
+    expected_source_id?: string | null }; signal?: AbortSignal } = {},
 ): Promise<T> {
-  const fallback = 'Could not reach the Metastrike service. Try again.';
+  const [endpoint, query] = path.split('?');
+  const staff = endpoint === moderatorMetastrikesEndpoint;
   let response: Response;
   try {
     response = await fetch(path, {
       cache: 'no-store',
-      signal,
+      signal: signal ?? AbortSignal.timeout(15000),
       ...(body && {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -127,13 +158,29 @@ export async function fetchMetastrikes<T>(
       }),
     });
   } catch {
-    throw new MetastrikeRequestError(fallback, 0);
+    throw new MetastrikeRequestError({ code: body ? 'SAVE_UNCONFIRMED' : 'SERVICE_UNAVAILABLE' }, 0);
   }
   const data = await response.json().catch(() => null);
-  if (!response.ok || data === null) {
-    const message = response.status === 401 ? 'Your session has expired. Sign in with Discord and try again.'
-      : typeof data?.error === 'string' ? data.error : fallback;
-    throw new MetastrikeRequestError(message, response.status);
+  const { status } = response;
+  if (!response.ok) {
+    const retryAfter = response.headers.get('Retry-After');
+    const issue = staff ? modIssue(status, data, retryAfter, Boolean(body)) : responseError(status, data, {
+      write: Boolean(body), retryAfter, fallback: status === 400 ? 'INVALID_METASTRIKE'
+        : status === 404 ? 'METASTRIKE_MISSING' : 'SERVICE_UNAVAILABLE',
+    });
+    throw new MetastrikeRequestError(issue, status);
+  }
+  if (body) {
+    const item = data?.item;
+    const validStatus = body.action === 'approve' ? ['approved', 'checking', 'closed'].includes(item?.status)
+      : body.action === 'decline' ? item?.status === 'declined'
+      : body.action === 'withdraw' ? item?.status === 'withdrawn'
+      : item?.cycle_date === body.cycle_date;
+    if (data?.success !== true || !validRequest(item) || item.id !== body.request_id || !validStatus) {
+      throw new MetastrikeRequestError({ code: 'SAVE_UNCONFIRMED' }, status);
+    }
+  } else if (!validList(data, staff, new URLSearchParams(query).get('month'))) {
+    throw new MetastrikeRequestError({ code: 'SERVICE_UNAVAILABLE' }, status);
   }
   return data;
 }

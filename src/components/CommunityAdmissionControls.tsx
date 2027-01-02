@@ -1,4 +1,7 @@
 'use client';
+import { ActionFeedback } from './ActionFeedback';
+import { modFailure } from '@/lib/modFeedback';
+import type { Feedback } from '@/lib/errorMessages';
 
 import { useState, type FormEvent } from 'react';
 import type { CommunityAdmissionAction } from '@/lib/communityAdmission';
@@ -17,32 +20,30 @@ export function CommunityAdmissionControls({ onChanged }: { onChanged: () => Pro
   const [review, setReview] = useState<{ id: string; admission: Admission } | null>(null);
   const [decision, setDecision] = useState<CommunityAdmissionAction | null>(null);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
-  const [needsSignIn, setNeedsSignIn] = useState(false);
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const valid = (value: Admission) => typeof value?.blocked === 'boolean' && typeof value?.approved === 'boolean';
 
   const button = 'min-h-[44px] rounded-lg border border-night-border px-3 font-semibold hover:bg-night-elevated disabled:opacity-50';
 
-  async function lookup(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function lookup(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
     const id = discordId.trim();
     if (busy) return;
     setBusy(true);
     setReview(null);
     setDecision(null);
-    setMessage('');
-    setNeedsSignIn(false);
+    setFeedback(null);
     try {
       const result = await fetch(`/api/mod?view=community_admission&discord_id=${encodeURIComponent(id)}`,
         { cache: 'no-store' });
-      const body = await result.json();
-      if (!result.ok) {
-        setNeedsSignIn(result.status === 401);
-        setMessage(body.error || 'Could not look up admission.');
+      const body = await result.json().catch(() => null);
+      if (!result.ok || !valid(body?.admission)) {
+        setFeedback(modFailure(result, body, false));
         return;
       }
       setReview({ id, admission: body.admission });
     } catch {
-      setMessage('Could not look up admission. Try again.');
+      setFeedback(modFailure(undefined, null, false));
     } finally {
       setBusy(false);
     }
@@ -51,26 +52,32 @@ export function CommunityAdmissionControls({ onChanged }: { onChanged: () => Pro
   async function applyDecision() {
     if (!review || !decision || busy) return;
     setBusy(true);
-    setMessage('');
-    setNeedsSignIn(false);
+    setFeedback(null);
     try {
       const result = await fetch('/api/mod', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'set_community_admission', discord_id: review.id, decision }),
       });
-      const body = await result.json();
-      if (!result.ok) {
-        setNeedsSignIn(result.status === 401 || result.status === 428);
-        setMessage(body.error || 'Could not update admission.');
+      const body = await result.json().catch(() => null);
+      const admission = body?.admission;
+      const matches = valid(admission) && (decision === 'block' || decision === 'lift'
+        ? admission.blocked === (decision === 'block') : admission.approved === (decision === 'approve'));
+      if (!result.ok || !matches) {
+        setReview(null);
+        setDecision(null);
+        setFeedback(modFailure(result, body));
         return;
       }
       setReview({ id: review.id, admission: body.admission });
       setDecision(null);
-      setMessage('Admission updated.');
-      await onChanged();
+      setFeedback({ tone: 'success', message: 'Admission updated.' });
+      await onChanged().catch(() => setFeedback({ tone: 'warning',
+        message: 'Admission updated. Refresh the roster to see the latest account status.' }));
     } catch {
-      setMessage('Could not confirm the update. Look up the ID before retrying.');
+      setReview(null);
+      setDecision(null);
+      setFeedback(modFailure());
     } finally {
       setBusy(false);
     }
@@ -84,7 +91,7 @@ export function CommunityAdmissionControls({ onChanged }: { onChanged: () => Pro
           <label htmlFor="admission-discord-id" className="block text-cream-secondary">Verified Discord user ID</label>
           <input id="admission-discord-id" inputMode="numeric" pattern="[0-9]{1,20}" maxLength={20} required
             value={discordId} disabled={busy}
-            onChange={event => { setDiscordId(event.target.value); setReview(null); setDecision(null); setMessage(''); }}
+            onChange={event => { setDiscordId(event.target.value); setReview(null); setDecision(null); setFeedback(null); }}
             className="min-h-[44px] w-full rounded-lg border border-night-border bg-night-bg px-3 text-base" />
           <button type="submit" disabled={busy} className={button}>Look up</button>
         </form>
@@ -114,8 +121,8 @@ export function CommunityAdmissionControls({ onChanged }: { onChanged: () => Pro
             )}
           </div>
         )}
-        {message && <p role="status" className="text-cream-secondary">{message}</p>}
-        {needsSignIn && <a className="inline-flex min-h-[44px] items-center text-status-amber underline" href="/api/auth/discord?prompt=consent">Sign in again with Discord</a>}
+        {feedback && <ActionFeedback feedback={feedback} busy={busy} signInHref="/api/auth/discord?prompt=consent"
+          actions={{ retry: lookup, checkStatus: lookup, refresh: lookup }} />}
       </div>
     </details>
   );

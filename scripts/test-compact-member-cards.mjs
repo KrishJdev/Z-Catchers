@@ -78,6 +78,13 @@ const selfSleeping = renderCard('2026-11-26T19:30:00Z', { is_in_bed: true, in_be
 });
 assert.match(selfSleeping, />Quiet Note<\/span>/);
 
+const uncertain = renderCard('2026-11-26T18:45:00Z', {}, {
+  currentMemberId: member.id, previewDetails: true, isCheckingIn: true,
+  sleepNotice: createElement('p', { role: 'alert' }, 'Check status'),
+});
+assert.match(uncertain, /Check status/);
+assert.doesNotMatch(uncertain, /Saving\.\.\./);
+
 const source = readFileSync(new URL('../src/components/MemberCard.tsx', import.meta.url), 'utf8');
 const details = source.slice(source.indexOf('{isDetailsOpen && ('));
 assert.match(details, /role="dialog"[\s\S]*aria-modal="true"/);

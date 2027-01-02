@@ -1,5 +1,8 @@
 'use client';
 
+import { ActionFeedback } from '@/components/ActionFeedback';
+import { errorFeedback } from '@/lib/errorMessages';
+import { memberWriteError, responseError, type ActionError } from '@/lib/errors';
 import { ResponsiveDialog } from '@/components/ResponsiveDialog';
 import { MemberPunishmentList } from '@/components/PunishmentList';
 import { MemberMetastrikeHistory } from '@/components/MemberMetastrikeHistory';
@@ -14,7 +17,6 @@ import {
   BedDouble,
   Sun,
   CheckCircle2,
-  AlertCircle,
   Sparkles,
   Star,
   ExternalLink,
@@ -23,6 +25,7 @@ import {
   Moon,
   Edit3,
 } from 'lucide-react';
+import type { WakeOption } from '@/lib/manualWake';
 import { DateTime } from 'luxon';
 import { computeMemberState, getMemberCalendarDate, isOverdueBucket, type SleepBucket } from '@/lib/sleepEngine';
 import { FoxMascot } from './FoxMascot';
@@ -177,7 +180,7 @@ export function SleepCalendarModal({
 }: SleepCalendarModalProps) {
   const [data, setData] = useState<SleepHistoryData | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ActionError | null>(null);
   const [activeTab, setActiveTab] = useState(initialTab);
   const [strikeHistory, setStrikeHistory] = useState<{
     memberId: string;
@@ -185,6 +188,7 @@ export function SleepCalendarModal({
     view: string;
     viewerId?: string;
     data: StrikeHistoryMonth | null;
+    issue?: ActionError;
   } | null>(null);
   const [strikeHistoryRetry, setStrikeHistoryRetry] = useState(0);
   const dayDetailsRef = useRef<HTMLElement>(null);
@@ -219,9 +223,23 @@ export function SleepCalendarModal({
 
   // Inline wake-up time edit state
   const [isEditingWakeTime, setIsEditingWakeTime] = useState(false);
+  const [wakeDate, setWakeDate] = useState('');
+  const [choices, setChoices] = useState<WakeOption[]>([]);
+  const [wakeVersion, setWakeVersion] = useState('');
+  const resetReview = () => {
+    setChoices([]);
+    setWakeVersion('');
+    setNightStatus('');
+    if (!needsCheck) setEditError(null);
+  };
   const [editWakeTime, setEditWakeTime] = useState('');
   const [editSubmitting, setEditSubmitting] = useState(false);
-  const [editError, setEditError] = useState<string | null>(null);
+  const [editError, setEditError] = useState<ActionError | null>(null);
+  const editFeedback = editError && errorFeedback(editError);
+  const needsCheck = editFeedback?.recovery === 'checkStatus' || editFeedback?.recovery === 'refresh';
+  const [nightStatus, setNightStatus] = useState('');
+  const [unconfirmedNight, setUnconfirmedNight] = useState('');
+  const [savedNight, setSavedNight] = useState('');
   const [editSuccess, setEditSuccess] = useState<string | null>(null);
 
   // Light haptic feedback helper
@@ -244,7 +262,7 @@ export function SleepCalendarModal({
 
   // Fetch sleep history from API
   const fetchHistory = useCallback(
-    async (mId: string, monthStr?: string, background = false) => {
+    async (mId: string, monthStr?: string, background = false, inspectOnly = false) => {
       const requestId = ++requestSeqRef.current;
       if (!background) {
         setLoading(true);
@@ -254,19 +272,25 @@ export function SleepCalendarModal({
         const params = new URLSearchParams({ memberId: mId });
         if (monthStr) params.set('month', monthStr);
         const res = await fetch(`/api/members/sleep-history?${params}`, { cache: 'no-store' });
-        const json = await res.json();
-        if (requestSeqRef.current !== requestId) {
+        const json = await res.json().catch(() => null);
+        if (requestSeqRef.current !== requestId) return;
+        if (!res.ok) {
+          setError(responseError(res.status, json, {
+            fallback: 'HISTORY_UNAVAILABLE',
+            retryAfter: res.headers.get('Retry-After'),
+          }));
           return;
         }
-        if (!res.ok) {
-          throw new Error(json.error || 'Failed to load sleep history');
+        if (!json?.member || json.member.id !== mId || !Array.isArray(json.logs) || typeof json.month !== 'string' || (monthStr && json.month !== monthStr)) {
+          setError({ code: 'HISTORY_UNAVAILABLE' });
+          return;
         }
-        setData(json);
+        if (!inspectOnly) setData(json);
         setError(null);
-      } catch (err: unknown) {
+        return json as SleepHistoryData;
+      } catch {
         if (requestSeqRef.current === requestId) {
-          const message = err instanceof Error ? err.message : 'Unknown error';
-          setError(message);
+          setError({ code: navigator.onLine === false ? 'OFFLINE' : 'HISTORY_UNAVAILABLE' });
         }
       } finally {
         if (requestSeqRef.current === requestId) {
@@ -410,8 +434,14 @@ export function SleepCalendarModal({
     async function loadHistory() {
       try {
         const response = await fetch(`/api/members/strikes?${params}`, { signal: controller.signal, cache: 'no-store' });
-        if (!response.ok) throw new Error('Strike history is unavailable');
-        const result: StrikeHistoryMonth = await response.json();
+        const result = await response.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          setStrikeHistory({ ...query, data: null, issue: responseError(response.status, result,
+            { retryAfter: response.headers.get('Retry-After') }) });
+          return;
+        }
+        if (result?.month !== query.month || !Array.isArray(result.entries)) throw new Error();
         if (!controller.signal.aborted) setStrikeHistory({ ...query, data: result });
       } catch {
         if (!controller.signal.aborted) setStrikeHistory({ ...query, data: null });
@@ -512,21 +542,49 @@ export function SleepCalendarModal({
     if (!currentUser || !resolvedProfile.id || currentUser.id !== resolvedProfile.id || selectedDate !== displayedDate) {
       return false;
     }
-    const targetDt = DateTime.fromISO(selectedDate);
-    const now = DateTime.now();
-    const diffDays = now.startOf('day').diff(targetDt.startOf('day'), 'days').days;
+    const targetDt = DateTime.fromISO(selectedDate, { zone: localNow.zone });
+    const diffDays = localNow.startOf('day').diff(targetDt.startOf('day'), 'days').days;
     return diffDays >= 0 && diffDays <= 7;
-  }, [currentUser, resolvedProfile.id, selectedDate, displayedDate]);
+  }, [currentUser, resolvedProfile.id, selectedDate, displayedDate, localNow]);
 
   const visibleCalendarRef = useRef({ isOpen, memberId: activeTargetId, month: currentMonth, date: displayedDate });
+  // Reopening the same night starts a new draft, even when the date matches.
+  const editorSession = useRef(0);
+  useLayoutEffect(() => {
+    editorSession.current++;
+  }, [isOpen, activeTargetId, displayedDate, isEditingWakeTime]);
   useLayoutEffect(() => {
     visibleCalendarRef.current = { isOpen, memberId: activeTargetId, month: currentMonth, date: displayedDate };
   }, [isOpen, activeTargetId, currentMonth, displayedDate]);
 
   // Submit manual wake-up time for selected date
+  const checkNight = async () => {
+    if (!activeTargetId) return;
+    const session = editorSession.current;
+    setEditSubmitting(true);
+    try {
+      const month = unconfirmedNight.slice(0, 7) || currentMonth;
+      const snapshot = await fetchHistory(activeTargetId, month, true, month !== currentMonth);
+      if (!snapshot || session !== editorSession.current || visibleCalendarRef.current.date !== displayedDate) return;
+      setEditError(null);
+      const night = unconfirmedNight || displayedDate;
+      const log = snapshot.logs.find(row => row.cycle_date === night);
+      setNightStatus(log?.woke_up_local_time
+        ? `Recorded wake time for the night of ${night}: ${log.woke_up_local_time}.`
+        : `No wake time recorded for the night of ${night}.`);
+    } finally {
+      setEditSubmitting(false);
+    }
+  };
+
   const handleSaveWakeTime = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedDate || !editWakeTime || !currentUser) return;
+    if (!selectedDate || !editWakeTime || !currentUser || editSubmitting || needsCheck) return;
+    setNightStatus('');
+    setUnconfirmedNight('');
+    const choice = choices.find(item => item.version === wakeVersion);
+    if (choices.length && !choice) return;
+    const session = editorSession.current;
 
     setEditSubmitting(true);
     setEditError(null);
@@ -539,25 +597,44 @@ export function SleepCalendarModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           memberId: currentUser.id,
-          mode: 'manual',
+          mode: choice ? 'manual' : 'review',
+          wakeDate,
           wokeUpTime: editWakeTime,
-          cycleDate: selectedDate,
+          editCycle: selectedLog?.woke_up_local_time ? selectedDate : undefined,
+          cycleDate: choice?.cycle,
+          wakeVersion: choice?.version,
         }),
       });
 
-      const json = await res.json();
-      if (!res.ok || !json.success || !json.isDurable) {
-        throw new Error(json.error || 'Failed to update wake time');
-      }
-
+      const json = await res.json().catch(() => ({}));
       const view = visibleCalendarRef.current;
+      const visible = session === editorSession.current && view.isOpen && view.memberId === currentUser.id && view.date === selectedDate;
+      if (!res.ok) {
+        if (visible) {
+          resetReview();
+          if (choice) setUnconfirmedNight(choice.cycle);
+          setEditError(choice ? memberWriteError(res, json) : responseError(res.status, json, {
+            fallback: res.status === 400 ? 'INVALID_SLEEP' : 'HISTORY_UNAVAILABLE',
+          }));
+        }
+        return;
+      }
+      if (!choice) {
+        if (!visible) return;
+        if (!Array.isArray(json?.options) || !json.options.length || !json.options.every((option: WakeOption) =>
+          typeof option?.cycle === 'string' && typeof option.version === 'string' && option.version)) throw new Error();
+        setChoices(json.options);
+        setWakeVersion(json.options.length === 1 ? json.options[0].version : '');
+        return;
+      }
+      if (json.success !== true || json.isDurable !== true || json.member?.id !== currentUser.id ||
+          json.sleep_log?.member_id !== currentUser.id || json.sleep_log.cycle_date !== choice.cycle ||
+          !json.sleep_log.woke_up_at) throw new Error();
       if (view.isOpen && view.memberId === currentUser.id) {
-        if (view.date === selectedDate) {
-          setEditSuccess(
-            json.formatted_duration
-              ? `Logged! Sleep duration: ${json.formatted_duration}.`
-              : 'Wake-up time updated successfully!'
-          );
+        if (visible) {
+          setSavedNight(choice.cycle);
+          setEditSuccess('Wake-up saved for the night of ' +
+            DateTime.fromISO(choice.cycle, { zone: localNow.zone }).toFormat('MMM d, yyyy') + '.');
           setIsEditingWakeTime(false);
           setEditWakeTime('');
         }
@@ -568,12 +645,18 @@ export function SleepCalendarModal({
       }
     } catch (err: unknown) {
       const view = visibleCalendarRef.current;
-      if (view.isOpen && view.memberId === currentUser.id && view.date === selectedDate) {
-        setEditError(err instanceof Error ? err.message : 'Unknown error');
+      if (session === editorSession.current && view.isOpen && view.memberId === currentUser.id && view.date === selectedDate) {
+        resetReview();
+        if (choice) setUnconfirmedNight(choice.cycle);
+        setEditError(choice ? memberWriteError() : { code: 'HISTORY_UNAVAILABLE' });
       }
     } finally {
       setEditSubmitting(false);
     }
+  };
+
+  const retryHistory = () => {
+    if (activeTargetId) void fetchHistory(activeTargetId, calendarTimezone ? currentMonth : requestMonth);
   };
 
   if (!isOpen) return null;
@@ -700,15 +783,8 @@ export function SleepCalendarModal({
                 </div>
                 {loading && <p role="status" className="py-6 text-center text-sm text-cream-secondary">Loading sleep logs…</p>}
                 {error && (
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 rounded-xl border border-status-coral/40 bg-status-coral/10 px-3 py-2">
-                    <p role="alert" className="text-sm text-status-coral [overflow-wrap:anywhere]">{error}</p>
-                    {activeTargetId && (
-                      <button type="button" onClick={() => void fetchHistory(activeTargetId, calendarTimezone ? currentMonth : requestMonth)}
-                        className="min-h-[44px] text-sm font-semibold text-status-amber underline">
-                        Retry sleep logs
-                      </button>
-                    )}
-                  </div>
+                  <ActionFeedback feedback={errorFeedback(error)} busy={loading}
+                    actions={activeTargetId ? { retry: retryHistory, refresh: retryHistory } : undefined} />
                 )}
 
                 {!loading && !error && (
@@ -815,14 +891,21 @@ export function SleepCalendarModal({
                   )}
 
                   {/* Self-Edit Action for Current User */}
-                  {isEligibleForSelfEdit && (
+                  {isEligibleForSelfEdit && !error && !loading && (
                     <div className="mt-1 pt-2 border-t border-night-border/50">
                       {!isEditingWakeTime ? (
                         <button
                           type="button"
                           onClick={() => {
                             triggerHaptic(10);
-                            setEditWakeTime(selectedLog?.woke_up_local_time || '07:30');
+                            resetReview();
+                            const night = DateTime.fromISO(displayedDate, { zone: localNow.zone });
+                            const saved = selectedLog?.woke_up_at;
+                            const suggested = saved ? DateTime.fromISO(saved, { zone: localNow.zone })
+                              : selectedLog?.in_bed_at || selectedLog?.in_bed_local_time || selectedLog?.woke_up_local_time
+                                ? DateTime.min(night.plus({ days: 1 }), localNow) : night;
+                            setWakeDate(suggested.toISODate()!);
+                            setEditWakeTime(saved ? suggested.toFormat('HH:mm') : selectedLog?.woke_up_local_time || '07:30');
                             setIsEditingWakeTime(true);
                             setEditError(null);
                             setEditSuccess(null);
@@ -834,6 +917,13 @@ export function SleepCalendarModal({
                         </button>
                       ) : (
                         <form onSubmit={handleSaveWakeTime} className="flex flex-col gap-2">
+                          <label className="flex flex-wrap items-center gap-2 text-xs font-semibold text-cream-secondary">
+                            Wake date · {resolvedProfile.timezone}
+                            <input type="date" required disabled={editSubmitting} value={wakeDate}
+                              min={localNow.minus({ days: 7 }).toISODate()!} max={today!}
+                              onChange={e => { resetReview(); setWakeDate(e.target.value); }}
+                              className="min-h-[44px] max-w-full rounded-lg border border-night-border bg-night-surface px-2 text-sm text-cream-primary" />
+                          </label>
                           <div className="flex items-center gap-2 flex-wrap">
                             <label htmlFor="manual-wake-input" className="text-xs font-semibold text-cream-secondary">
                               Enter wake time:
@@ -842,19 +932,40 @@ export function SleepCalendarModal({
                               id="manual-wake-input"
                               type="time"
                               value={editWakeTime}
-                              onChange={(e) => setEditWakeTime(e.target.value)}
+                              disabled={editSubmitting}
+                              onChange={e => { resetReview(); setEditWakeTime(e.target.value); }}
                               required
                               className="rounded-lg border border-night-border bg-night-surface px-2.5 py-1.5 text-sm text-cream-primary font-mono focus:border-status-amber focus:outline-none min-h-[44px]"
                             />
+                            {choices.length > 0 && (
+                              <fieldset className="w-full min-w-0 text-sm" disabled={editSubmitting}>
+                                <legend aria-live="polite" className="text-cream-secondary">
+                                  {choices.length > 1 ? 'Which night did you wake from?' : 'Confirm the night'}
+                                </legend>
+                                {choices.map(item => (
+                                  <label key={item.cycle} className="flex min-h-[44px] items-center gap-2">
+                                    <input type="radio" name="night" checked={wakeVersion === item.version}
+                                      onChange={() => setWakeVersion(item.version)} />
+                                    <span>Night of {DateTime.fromISO(item.cycle, { zone: localNow.zone }).toFormat('MMM d, yyyy')}
+                                      <small className="block text-cream-secondary">
+                                        {item.bed ? 'Checked in ' + item.bed : 'No check-in · duration unavailable'}
+                                      </small>
+                                      {item.previous && <strong className="block text-status-amber">Replaces wake time {item.previous}</strong>}
+                                    </span>
+                                  </label>
+                                ))}
+                              </fieldset>
+                            )}
                             <button
                               type="submit"
-                              disabled={editSubmitting}
+                              disabled={editSubmitting || needsCheck || (choices.length > 0 && !wakeVersion)}
                               className="rounded-lg bg-status-amber px-3.5 py-1.5 text-xs font-bold text-night-bg hover:bg-status-amber/90 active:scale-95 transition-all min-h-[44px] whitespace-nowrap shrink-0"
                             >
-                              {editSubmitting ? 'Saving...' : 'Save Wake Time'}
+                              {choices.length ? (editSubmitting ? 'Saving...' : 'Save Wake Time') : (editSubmitting ? 'Checking...' : 'Review Night')}
                             </button>
                             <button
                               type="button"
+                              disabled={editSubmitting}
                               onClick={() => {
                                 setIsEditingWakeTime(false);
                                 setEditError(null);
@@ -865,11 +976,10 @@ export function SleepCalendarModal({
                             </button>
                           </div>
 
-                          {editError && (
-                            <p role="alert" className="text-sm text-status-coral flex items-center gap-1">
-                              <AlertCircle className="h-3.5 w-3.5" />
-                              <span>{editError}</span>
-                            </p>
+                          {nightStatus && <ActionFeedback feedback={{ tone: 'info', message: nightStatus }} />}
+                          {editFeedback && (
+                            <ActionFeedback feedback={editFeedback} busy={editSubmitting}
+                              actions={{ checkStatus: checkNight, refresh: checkNight, retry: checkNight }} />
                           )}
                         </form>
                       )}
@@ -877,7 +987,15 @@ export function SleepCalendarModal({
                       {editSuccess && (
                         <p role="status" className="text-sm text-status-sage mt-2 flex items-center gap-1">
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>{editSuccess}</span>
+                          <span>{editSuccess}
+                            {savedNight !== displayedDate && (
+                              <button type="button" className="ml-2 min-h-[44px] font-semibold underline"
+                                onClick={() => {
+                                  setMonthChoice({ memberId: activeTargetId, month: savedNight.slice(0, 7) });
+                                  selectDay(savedNight);
+                                }}>View night</button>
+                            )}
+                          </span>
                         </p>
                       )}
                     </div>
@@ -923,7 +1041,7 @@ export function SleepCalendarModal({
 
             {calendarHistory && (
               <StrikeHistoryList days={strikeDays} selectedDate={displayedDate} loading={!historyForView}
-                failed={historyForView?.data === null} onRetry={() => {
+                failed={historyForView?.data === null} issue={historyForView?.issue} onRetry={() => {
                   setStrikeHistory(null);
                   setStrikeHistoryRetry(value => value + 1);
                 }} onSelectDay={selectDay} />

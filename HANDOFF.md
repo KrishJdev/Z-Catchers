@@ -1,4 +1,118 @@
+# Combined release PR
+
+Last updated 2027-01-02T11:10:13Z on `feature/action-feedback-release`. Published `35e61dd` to [PR #188](https://github.com/KrishJdev/Z-Catchers/pull/188) targeting `dev` at `5187eb6`.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Publish the six-phase branch and open a combined PR | DONE | Review #188 and hosted checks. Leave #186 and #187 open until the combined change lands. |
+
+Only `HANDOFF.md` changed for publication. Prior local TypeScript, production build and all 73 unit suites passed. Signed-in preview and installed PWA checks remain before production.
+
+# Phase 6 action feedback release preparation
+
+Last updated 2027-01-02T10:53:33Z on `feature/action-feedback-release`. Latest implementation commit `61ca0dc` follows `e00075c`. Base `origin/dev` at `5187eb6`.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Phases 1–5 integration and Phase 6 local verification | DONE | See [the six-phase release plan](ACTION_FEEDBACK_RELEASE.md) for scope, checks and rollback. |
+| Publish branch and open a combined PR into dev | TODO | Await the owner's push request. The branch includes #186 and #187 and fixes their three review findings locally. |
+| Hosted verification and installed PWA | TODO | Check CI, signed-in Discord consent, live role changes and device preference persistence before promoting dev. |
+
+- `src/lib/modFeedback.ts` keeps drafts when a status check returns an unverified 404 or contradictory data. `src/components/SleepCalendarModal.tsx` isolates editor sessions. `src/app/api/members/wake-up/route.ts` fills missing local times from timestamp evidence. `src/components/ActionFeedback.tsx` uses status amber for warnings.
+- Updated `scripts/test-action-feedback.mjs`, `scripts/test-action-feedback-dom.cjs` and `scripts/test-wake-up-durability-and-times.mjs`. Added `ACTION_FEEDBACK_RELEASE.md` and updated this handoff. No deletions, migrations or environment changes.
+- Clean dependency install, TypeScript, production build, all 73 offline suites and CRLF-aware diff checks passed. The final full run used Node 24 with a local DNS guard for the placeholder database. Seven focused suites on Node 22 passed after the final edits, including all 13 React scenarios. Use the unit runner's test environment for the wake fixtures.
+- Local Edge at 390 and 1280 px verified cross-month wake review, check-in recovery, consent navigation targets and the webhook resend guard with simulated responses. No live messages, real staff actions, remote changes or deployments.
+
+# Phase 5 action feedback integration and regression tests
+
+Last updated 2027-01-02T10:26:30Z on `feature/action-feedback-regression`. Implementation commit `de0ab72` follows Phase 4 at `6302bb2`.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Phase 5 member and moderator feedback regression testing | DONE | Include these tests when integrating the Phase 3 and 4 branches. |
+
+- Added `scripts/test-action-feedback-dom.cjs` and registered it in `scripts/run-tests.mjs`. Added jsdom as a dev dependency in `package.json` and `package-lock.json`. Updated this handoff. No application, database or deployment changes.
+- React component tests cover lost replies, draft and request ID preservation, withdrawal, expired sessions, stale history, competing staff decisions, Discord consent, push preferences, profile refresh failures, strike removal and desktop wake entries.
+- All 73 offline suites passed with `npm run test:unit` using the local placeholder DNS guard. The final 11 cases passed separately with the isolated runner environment after adding the stale history case. TypeScript (`npx tsc --noEmit`), production build and staged diff checks passed.
+- Run `node --import tsx scripts/test-action-feedback-dom.cjs` for a focused check. Before release, verify the Discord consent redirect on a signed-in preview and notification preferences after reopening the installed PWA. The suite uses simulated API and worker responses.
+
+# Phase 3 and 4 action feedback follow-up
+
+Last updated 2027-01-02T10:18:49Z on `feature/moderator-action-feedback`. Implementation commit `6455b75` follows `b402dbe`.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Phase 3 member feedback | DONE | Check notification preferences on an installed device before release. |
+| Phase 4 moderator and owner feedback | DONE | Verify consent and recovery on a signed-in preview before release. |
+| Phase 5 | TODO | Await the next phase request. |
+
+- Member Metastrike submissions and withdrawals check the original month and request ID after an uncertain write. The draft survives failed reads. Private history and staff failures use safe local messages. Desktop wake entries check the reviewed check-in. Enabled devices can save preference edits, and incomplete worker replies preserve the confirmed binding.
+- Staff actions validate the target and expected result. Queue recovery checks the current record. Strike recovery clears a removal when the source has disappeared. Refresh after a confirmed profile save is handled separately from a failed write.
+- Verification passed with `npx tsc --noEmit`, `npm run build`, all 72 offline `npm run test:unit` suites and a CRLF-aware diff check. Reran the action feedback and compact card suites after final edits. Eight local React DOM fixture scenarios covered lost submissions across months, withdrawal, concurrent decisions, Discord consent, preference saves, interrupted profile saves, stale strike removals and stale desktop wake entries.
+- Added `src/lib/actionResponse.ts`. Updated `src/lib/` files errorMessages.ts, errors.ts, memberResponse.ts, metastrikeScreens.ts, modFeedback.ts, modResponse.ts, moderation.ts and pushClient.ts. Updated `public/sw.js`, `src/app/page.tsx` and the route.ts files under `src/app/api/` for members/punishments, members/strikes, members/strikes/metastrike, members/strikes/metastrike/requests and mod.
+- Updated `src/components/` files CommunityAdmissionControls.tsx, MemberCard.tsx, MemberMetastrikeHistory.tsx, MetastrikeModal.tsx, ModDrawer.tsx, ModeratorMetastrikeQueue.tsx, ModeratorPunishmentQueue.tsx, ModeratorStrikeReview.tsx, MyScheduleModal.tsx, PunishmentList.tsx, PushActionControl.tsx, PushModal.tsx, SleepCalendarModal.tsx and StrikeHistory.tsx.
+- Updated `scripts/` files test-action-feedback.mjs, test-compact-member-cards.mjs, test-private-strike-history.mjs, test-punishment-screens.mjs and test-push-worker-repair.mjs, plus this handoff. No deletions or schema changes.
+- Before release, verify PushModal preferences after reopening the installed app, check the 428 consent link from ModDrawer, and confirm delivery in Discord before repeating a webhook send. The tests used fixtures. No live messages, moderation actions or deployment.
+
+# Z Catchers moderator feedback handoff
+
+Updated 2027-01-01T21:23:51Z on `feature/moderator-action-feedback`. Implementation commit `79a1f3e` builds on Phase 3 at `228f9eb`.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Phase 4 moderator and owner feedback | DONE | Review recovery on a signed-in preview before release. |
+
+- All 72 suites passed in `npm run test:unit`. Nine focused suites passed after queue and settings changes. The final action feedback, moderation drawer and punishment screen checks passed, as did `npx tsc --noEmit`, the production build and diff checks.
+- Added `src/lib/modFeedback.ts` and `src/lib/modResponse.ts`. Updated `src/lib/errors.ts`, `src/lib/errorMessages.ts`, `scripts/test-action-feedback.mjs` and the four route handlers in `src/app/api/mod/`, `metastrikes/`, `punishments/` and `webhook/`. Failed responses retain HTTP status and safe legacy text. Successful payloads keep their original shape.
+- Updated `src/components/` files ActionFeedback.tsx, ModDrawer.tsx, CommunityAdmissionControls.tsx, ModeratorStrikeReview.tsx, ModeratorMetastrikeQueue.tsx, ModeratorPunishmentQueue.tsx, PushActionControl.tsx and Appearance.tsx. Updated this handoff. No files deleted or schema changes.
+- Next, integrate after Phase 3. On a signed-in preview check a lost save response, a concurrent decision, and a 428 Discord consent prompt. Use the queue detail reads with request_id or punishment_id to verify decisions. Webhook configuration cannot confirm message delivery. Check Discord before resending. No live moderation or webhook sends were performed.
+
+# Z Catchers member feedback handoff
+
+Updated 2027-01-01T21:04:26Z on `feature/member-action-feedback`. Implementation commit `94e717d` follows the local integration of #187 and #186 at `ecfab8c`.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Phase 3 member actions and settings | DONE | Review on a signed-in device before release. |
+
+- All 72 unit suites passed. TypeScript, the production build and diff checks passed. Nine focused suites also passed after the final edits. No live notification delivery or authenticated device test was run.
+- Added `src/lib/memberResponse.ts`. Updated `src/lib/errors.ts`, `src/lib/errorMessages.ts` and `src/lib/pushClient.ts` for safe messages, old client compatibility and recovery.
+- Updated `route.ts` under `src/app/api/members/` for in-bed, wake-up, quick-sleep, update-schedule, cancel-pending, nag-assist and nag-notif, plus `src/app/api/push/test/route.ts`. No database changes.
+- Updated `src/app/page.tsx` and the components MemberCard, MyScheduleModal, PinnedSelfActionBar, PushModal and SleepCalendarModal in `src/components/`. Unconfirmed submissions require a status read before retrying. Device binding and aggregate assist counts cannot verify individual receipt.
+- Updated `scripts/test-action-feedback.mjs`, `scripts/test-pinned-self-action-bar.mjs`, `scripts/test-state-sync-audit.mjs`, `scripts/test-wake-up-nag.mjs` and this handoff. No files deleted.
+- Next, integrate after #186 and #187. Check interrupted saves, expired sessions, a wake correction spanning a month boundary, and device repair in a signed-in preview. Keep moderator tools separate.
+
+# Z Catchers handoff for shared action feedback
+
+> **Last Updated:** 2027-01-01T20:45:26Z
+> **Active working branch:** `feature/shared-action-feedback` from `dev` at `5187eb6`. Implementation on GitHub at `ac673c8`.
+> **Verification:** All 72 unit suites, TypeScript, production build and diff checks passed. The combined checkout with #186 passed the production build, typecheck and action feedback, sleep history, wake durability and guided tour tests.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Phase 2 shared feedback | DONE | Phase 3 can adopt the shared helpers on member actions and settings. |
+
+- Added `src/lib/errors.ts` for typed codes and HTTP response normalization, `src/lib/errorMessages.ts` for safe copy and the legacy error field, and `src/components/ActionFeedback.tsx` for persistent alerts and recovery controls.
+- Migrated history reads in `src/app/api/members/sleep-history/route.ts` and `src/components/SleepCalendarModal.tsx`. Private responses stay uncached. No database changes.
+- Registered `scripts/test-action-feedback.mjs` in `scripts/run-tests.mjs`. Reused the pending schedule fixture correction from #186 in `scripts/test-moderation-live-roles.mjs` so this branch can run independently.
+- Next, map member action errors at the API boundary. Use `responseError(status, body, { write: true })` for mutations, including status 0 on lost connections. Wire checkStatus to a read before offering to submit again. Keep pending form values and use the existing durable-save guards.
+
 # Project Handoff Document: Z Catchers (`HANDOFF.md`)
+
+> **Last Updated:** 2027-01-01T19:31:00Z
+> **Active working branch:** `fix/manual-wake-date` from `dev` at `5187eb6`. GitHub implementation `99033c6`, fixture follow-up `a98c343`.
+> **Verification:** TypeScript, Next.js production build and diff checks passed. All 71 offline suites passed across runs including reruns of the push endpoint with locked dependencies and moderation with the corrected pending date. Edge exited during launch, so the mobile check remains manual.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Phase 1 manual wake dates | DONE | Review on mobile and verify cross-month navigation before release. |
+
+- Added `src/lib/manualWake.ts` and updated `src/app/api/members/wake-up/route.ts` for member-local review, explicit selection and validation on save. Date-based entries leave duration empty without check-in evidence. The existing correction transaction still protects newer check-ins.
+- Updated `src/components/SleepCalendarModal.tsx` and `src/app/api/members/sleep-history/route.ts` for the date picker, private timestamps, replacement warning and View night action. No schema or rollout changes.
+- Expanded `scripts/test-wake-up-durability-and-times.mjs` and corrected an expired future timestamp in `scripts/test-moderation-live-roles.mjs`.
+- Check Jan 1 at 09:15 with a 02:00 Athens schedule and no check-in. Review should suggest Dec 31. Confirm, then open View night. Verify that editing an existing wake keeps its night.
+
+## Previous handoff
 
 > **Last Updated:** 2026-12-30T20:55:13Z
 > **Active working branch:** `codex/dispatcher-url-warning` at `4d534e0` from `dev` at `e80397d`.

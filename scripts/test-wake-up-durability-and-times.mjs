@@ -366,6 +366,66 @@ async function run() {
     const staleManualRes = await handleWakeUpPost(staleManualReq);
     testAssert(staleManualRes.status === 400, 'Manual wake-up for cycle older than 7 days is rejected with HTTP 400');
 
+    // The wake date is an Athens calendar day, even on a device in another zone.
+    Settings.now = () => Date.parse('2027-01-01T07:39:00Z');
+    clearInMemorySleepLogs();
+    const athens = { ...mockKrishMember, timezone: 'Europe/Athens', is_in_bed: false };
+    setInMemoryMember(athens);
+    async function dated(extra = {}, expected = 200) {
+      const response = await handleWakeUpPost(new Request('http://localhost:3000/api/members/wake-up', {
+        method: 'POST', headers: { Cookie: 'zcatchers_session=' + validToken },
+        body: JSON.stringify({ memberId: testMemberId, mode: 'review', wakeDate: '2027-01-01',
+          wokeUpTime: '09:15', ...extra }),
+      }));
+      const json = await response.json();
+      assert.equal(response.status, expected, JSON.stringify(json));
+      return json;
+    }
+    const [night] = (await dated()).options;
+    assert.equal(night.cycle, '2026-12-31');
+    assert.equal((await getMemberSleepLogs(testMemberId)).data.length, 0);
+    assert.match((await dated({ wokeUpTime: '10:15' }, 400)).error, /9:39 AM/);
+    await dated({ wakeDate: '2026-12-25' }, 400);
+    await dated({ wakeDate: '2026-12-32' }, 400);
+    const save = { mode: 'manual', cycleDate: night.cycle, wakeVersion: night.version };
+    await dated({ ...save, wokeUpTime: '09:16' }, 409);
+    const logged = await dated(save);
+    assert.equal(logged.sleep_log.cycle_date, night.cycle);
+    assert.equal(Date.parse(logged.sleep_log.woke_up_at), Date.parse('2027-01-01T07:15:00Z'));
+    assert.equal(logged.duration_minutes, null);
+    await dated(save, 409);
+    assert.equal((await dated({ editCycle: night.cycle })).options[0].previous, '09:15');
+    // Timestamp-only evidence, as supplied by a check-in receipt.
+    clearInMemorySleepLogs();
+    await upsertSleepLog({ ...logged.sleep_log, woke_up_at: null, woke_up_local_time: null,
+      in_bed_at: '2027-01-01T00:15:00Z', in_bed_local_time: null });
+    const receiptNight = (await dated()).options[0];
+    const receiptSave = await dated({ ...save, wakeVersion: receiptNight.version });
+    assert.equal(receiptSave.sleep_log.in_bed_local_time, '02:15');
+    assert.equal(receiptSave.duration_minutes, 420);
+    clearInMemorySleepLogs();
+    setInMemoryMember({ ...athens, bedtime_local: '23:00' });
+    assert.equal((await dated()).options[0].cycle, night.cycle);
+    await upsertSleepLog({ ...logged.sleep_log, woke_up_at: null, woke_up_local_time: null,
+      in_bed_at: '2027-01-01T01:15:00Z', in_bed_local_time: '03:15' });
+    assert.match((await dated({ wokeUpTime: '03:00' }, 400)).error, /3:15 AM/);
+    const checked = (await dated()).options[0];
+    assert.equal((await dated({ ...save, wakeVersion: checked.version })).duration_minutes, 360);
+    // A short evening session and the previous night can both fit.
+    clearInMemorySleepLogs();
+    Settings.now = () => Date.parse('2027-01-01T21:45:00Z');
+    const ambiguous = await dated({ wokeUpTime: '23:20' });
+    assert.equal(ambiguous.options.length, 1); // yesterday's 23:00 is over a day old
+    await upsertSleepLog({ ...logged.sleep_log, woke_up_at: null, woke_up_local_time: null,
+      in_bed_at: '2026-12-31T22:30:00Z', in_bed_local_time: '00:30' });
+    const matching = await dated({ wokeUpTime: '23:20' });
+    assert.deepEqual(matching.options.map(option => option.cycle), ['2026-12-31', '2027-01-01']);
+    await dated({ mode: 'manual', wokeUpTime: '23:20' }, 409);
+    Settings.now = () => Date.parse('2027-03-28T09:00:00Z');
+    await dated({ wakeDate: '2027-03-28', wokeUpTime: '03:30' }, 400);
+    Settings.now = () => Date.parse('2027-10-31T09:00:00Z');
+    await dated({ wakeDate: '2027-10-31', wokeUpTime: '03:30' }, 400);
+    console.log('Verified local wake dates, review conflicts, missing bedtime and year rollover.');
   } finally {
     // Always restore the Luxon clock
     Settings.now = originalNow;

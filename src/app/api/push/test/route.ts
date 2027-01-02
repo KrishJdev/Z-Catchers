@@ -16,7 +16,7 @@ export async function POST(request: Request) {
     const session = await getRequestSession(request);
     if (!session?.discordId) {
       return NextResponse.json(
-        { error: 'Unauthorized. You must be logged in to send a test notification.' },
+        { success: false, code: 'UNAUTHORIZED', error: 'Unauthorized. You must be logged in to send a test notification.' },
         { status: 401 }
       );
     }
@@ -24,7 +24,7 @@ export async function POST(request: Request) {
     const { data: owner, error: ownerError } = await supabaseAdmin.from('members')
       .select('id, journal_url').eq('id', session.memberId).eq('discord_id', session.discordId).eq('is_active', true).maybeSingle();
     if (ownerError || !owner) {
-      return NextResponse.json({ error: 'An active Discord profile is required.' }, { status: ownerError ? 503 : 403 });
+      return NextResponse.json({ success: false, code: ownerError ? 'SERVICE_UNAVAILABLE' : 'FORBIDDEN', error: 'An active Discord profile is required.' }, { status: ownerError ? 503 : 403 });
     }
     // Only resolve targets registered to the authenticated session member
     const { data: targets, error } = await supabaseAdmin
@@ -32,9 +32,13 @@ export async function POST(request: Request) {
       .select('*')
       .eq('member_id', session.memberId);
 
-    if (error || !targets || targets.length === 0) {
+    if (error) return NextResponse.json({
+      success: false, code: 'SERVICE_UNAVAILABLE', error: 'Could not check registered devices.',
+    }, { status: 503 });
+    if (!targets || targets.length === 0) {
       return NextResponse.json(
         {
+          success: false, code: 'NO_PUSH_DEVICE',
           error:
             'No active push subscriptions registered for your profile. Please enable notifications on this device first.',
         },
@@ -84,8 +88,7 @@ export async function POST(request: Request) {
       failed,
       cleaned,
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Internal push error';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch {
+    return NextResponse.json({ success: false, code: 'SERVICE_UNAVAILABLE', error: 'Could not confirm test delivery.' }, { status: 503 });
   }
 }

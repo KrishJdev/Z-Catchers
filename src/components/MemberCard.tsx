@@ -2,6 +2,9 @@
 
 import { createCardSleepAction } from '@/lib/cardSleepAction';
 import { readNagExpiry, watchCooldown } from '@/lib/rosterRefresh';
+import { ActionFeedback } from './ActionFeedback';
+import { errorFeedback, type Feedback } from '@/lib/errorMessages';
+import { memberWriteError, retrySeconds } from '@/lib/errors';
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   ExternalLink,
@@ -44,13 +47,14 @@ interface MemberCardProps {
   onCheckIn?: (memberId: string) => Promise<boolean | void> | void;
   onCancelInBed?: (memberId: string) => Promise<boolean | void>;
   isCheckingIn?: boolean;
+  sleepNotice?: React.ReactNode;
   onOpenMetastrike?: (member: Member) => void;
   isVotingStrike?: boolean;
   isModerator?: boolean;
   onOpenPunishments?: () => void;
   onOpenSleepCalendar?: (memberId: string) => void;
   onOpenProfile?: (memberId: string, initialTab?: 'calendar' | 'timetable') => void;
-  onWakeUp?: (memberId: string, mode?: 'button' | 'manual', wokeUpTime?: string) => Promise<boolean | void>;
+  onWakeUp?: (memberId: string, mode?: 'button' | 'manual', wokeUpTime?: string, cycleDate?: string, expectedInBedAt?: string | null) => Promise<boolean | void>;
 }
 
 /**
@@ -91,6 +95,7 @@ export function MemberCard({
   onCheckIn,
   onCancelInBed,
   isCheckingIn = false,
+  sleepNotice,
   onOpenMetastrike,
   onOpenSleepCalendar,
   onOpenPunishments,
@@ -110,6 +115,8 @@ export function MemberCard({
   const [optimisticInBed, setOptimisticInBed] = useState<boolean | null>(null);
   const [optimisticWokeUp, setOptimisticWokeUp] = useState<boolean | null>(null);
   const [showManualWakeInput, setShowManualWakeInput] = useState(false);
+  const [reviewedCheckIn, setReviewedCheckIn] = useState<string | null>(null);
+  const checkInChanged = reviewedCheckIn !== (member.in_bed_at ?? null);
   const [manualWakeTimeInput, setManualWakeTimeInput] = useState('07:30');
 
   const isWokeUp = optimisticWokeUp !== null ? optimisticWokeUp : Boolean(member.is_woke_up);
@@ -142,6 +149,33 @@ export function MemberCard({
 
   // Subtle alert message for rollbacks and action feedback
   const [cardError, setCardError] = useState<string | null>(null);
+  const [reminderIssue, setReminderIssue] = useState<Feedback | null>(null);
+  const [checkingReminder, setCheckingReminder] = useState(false);
+  const reminderBlocked = Boolean(reminderIssue?.recovery);
+  const reminderFailure = (res?: Response, data?: unknown) => {
+    const issue = memberWriteError(res, data, 'INVALID_REMINDER');
+    setReminderIssue(issue.code === 'SAVE_UNCONFIRMED'
+      ? { tone: 'warning', message: 'Could not confirm the reminder. Check the assist count before trying again.', recovery: 'checkStatus' }
+      : errorFeedback(issue));
+  };
+  const checkReminder = async () => {
+    setCheckingReminder(true);
+    try {
+      const res = await fetch('/api/members/nag-assist?sleeper_id=' + encodeURIComponent(member.id), { cache: 'no-store' });
+      const data = await res.json();
+      if (res.status === 401) return setReminderIssue(errorFeedback({ code: 'UNAUTHORIZED' }));
+      if (!res.ok || data.sleeper_id !== member.id || data.local_date !== state.sleepCycleDate ||
+          !Number.isSafeInteger(data.totalAssists) || data.totalAssists < 0) throw new Error();
+      setLocalNagCount(data.totalAssists);
+      setReminderIssue({ tone: 'info', message: 'Total assists this cycle: ' + data.totalAssists + '. This count cannot confirm individual delivery.' });
+    } catch {
+      setReminderIssue({ tone: 'warning', message: 'Could not check the assist count. Reconnect and check again.', recovery: 'checkStatus' });
+    } finally {
+      setCheckingReminder(false);
+    }
+  };
+  const reminderNotice = reminderIssue && <ActionFeedback feedback={reminderIssue} busy={checkingReminder}
+    actions={{ refresh: checkReminder, checkStatus: checkReminder }} />;
   const [cardFeedback, setCardFeedback] = useState<{
     text: string;
     type: 'error' | 'shield' | 'success';
@@ -241,7 +275,8 @@ export function MemberCard({
   // Optimistic Nag Assist Action
   const handleNagJournalClick = async () => {
     triggerHaptic(15);
-    if (!hasNagged) {
+    if (!hasNagged && !reminderBlocked) {
+      setReminderIssue(null);
       const cycle = state.sleepCycleDate;
       const observation = nagObservation.current;
       const undoCount = () => {
@@ -261,10 +296,11 @@ export function MemberCard({
           // Rollback on server failure
           setAssistedCycle(current => current === cycle ? null : current);
           undoCount();
-          setCardError('Could not record nag assist.');
-          setTimeout(() => setCardError(null), 3000);
+          reminderFailure(res, await res.json().catch(() => null));
         } else {
           const result = await res.json();
+          if (result.success !== true || result.sleeper_id !== member.id ||
+              !Number.isSafeInteger(result.totalAssists) || result.totalAssists < 0) throw new Error();
           if (result.local_date !== cycle) {
             setAssistedCycle(current => current === cycle ? null : current);
             undoCount();
@@ -276,8 +312,7 @@ export function MemberCard({
         // Rollback on network failure
         setAssistedCycle(current => current === cycle ? null : current);
         undoCount();
-        setCardError('Network error recording nag.');
-        setTimeout(() => setCardError(null), 3000);
+        reminderFailure();
       }
     }
   };
@@ -294,7 +329,7 @@ export function MemberCard({
   // Optimistic Cancel "I'm in Bed" / Wake Up action
   const handleCancelInBedClick = async () => {
     triggerHaptic(15);
-    if (!onCancelInBed) return;
+    if (!onCancelInBed || isCheckingIn) return;
     setOptimisticInBed(false);
     setOptimisticWokeUp(false);
     setCardError(null);
@@ -317,7 +352,7 @@ export function MemberCard({
   const handleWakeUpClick = async () => {
     triggerHaptic(20);
     if (!onWakeUp || isCheckingIn) return;
-    await saveSleep(() => onWakeUp(member.id, 'button'), setCardError, wakeFailure);
+    await saveSleep(() => onWakeUp(member.id, 'button', undefined, undefined, member.in_bed_at ?? null), setCardError, wakeFailure);
   };
 
   // Safe fallback avatar with error resilience
@@ -416,7 +451,8 @@ export function MemberCard({
 
   const handleSendNagNotif = async (type: 'bedtime' | 'wake_up') => {
     triggerHaptic(15);
-    const reminder = type === 'wake_up' ? 'wake-up reminder' : 'bedtime reminder';
+    if (reminderBlocked || isSendingNagNotif) return;
+    setReminderIssue(null);
     const shieldMessage = `🛡️ Sleep Shield is active for ${member.discord_username}.`;
     if (type === 'bedtime' && isTargetShieldOn) {
       setCardFeedback({ type: 'shield', text: shieldMessage });
@@ -434,9 +470,10 @@ export function MemberCard({
       const data = await res.json().catch(() => ({}));
       const feedbackJournal = data.hasPushDevices === false ? journalUrl : undefined;
       if (data.shieldActive) {
-        setCardFeedback({ type: 'shield', text: data.message || shieldMessage });
-      } else if (res.ok && data.success) {
-        startNagCooldown(data.cooldownSeconds ?? MANUAL_NAG_COOLDOWN_SECONDS);
+        setCardFeedback({ type: 'shield', text: 'This member is protected from reminders right now.' });
+      } else if (res.ok && data.success === true && Number.isSafeInteger(data.deliveredCount) &&
+          data.deliveredCount >= 0 && typeof data.hasPushDevices === 'boolean') {
+        startNagCooldown(retrySeconds(data.cooldownSeconds) ?? MANUAL_NAG_COOLDOWN_SECONDS);
         if (typeof data.totalAssists === 'number') {
           setLocalNagCount(data.totalAssists);
         } else {
@@ -444,21 +481,17 @@ export function MemberCard({
         }
         setCardFeedback({
           type: 'success',
-          text: data.message || `Reminder sent to ${member.discord_username}!`,
+          text: data.deliveredCount > 0 ? 'Reminder sent.' : 'Reminder recorded. No device confirmed delivery.',
           journalUrl: feedbackJournal,
         });
       } else {
-        if (data.rateLimited && data.cooldownSeconds > 0) {
-          startNagCooldown(data.cooldownSeconds);
-        }
-        setCardFeedback({
-          type: 'error',
-          text: data.message || data.error || `Could not send ${reminder}.`,
-          journalUrl: feedbackJournal,
-        });
+        const cooldown = retrySeconds(data.cooldownSeconds);
+        if (data.rateLimited && cooldown) startNagCooldown(cooldown);
+        reminderFailure(res, data);
+        if (feedbackJournal) setCardFeedback({ type: 'shield', text: 'You can use the journal instead.', journalUrl: feedbackJournal });
       }
     } catch {
-      setCardFeedback({ type: 'error', text: `Network error sending ${reminder}.` });
+      reminderFailure();
     } finally {
       setIsSendingNagNotif(false);
     }
@@ -590,6 +623,7 @@ export function MemberCard({
         </div>
       </div>
 
+      {!isDetailsOpen && reminderNotice}
       {/* 2. Progressive Disclosure Bottom Sheet Modal */}
       {isDetailsOpen && (
         <div
@@ -641,7 +675,9 @@ export function MemberCard({
               </button>
             </div>
 
-            {cardError && (
+            {reminderNotice}
+            {isViewer && sleepNotice}
+            {cardError && !sleepNotice && (
               <div role="alert" className="shrink-0 bg-status-coral/10 p-2.5 text-center text-xs text-status-coral break-words">
                 {cardError}
               </div>
@@ -896,7 +932,7 @@ export function MemberCard({
                   className="hidden md:flex h-11 min-h-[44px] min-w-[44px] w-full items-center justify-center gap-2 rounded-xl bg-status-amber px-3 font-bold text-night-bg shadow transition-transform hover:bg-status-amber/90 active:scale-[0.98] whitespace-nowrap"
                 >
                   <BedDouble className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{isCheckingIn ? "Saving..." : isNagNow ? "I'm in Bed Now (Mute Nags)" : "I'm in Bed (Goodnight)"}</span>
+                  <span className="truncate">{isCheckingIn && !sleepNotice ? "Saving..." : isNagNow ? "I'm in Bed Now (Mute Nags)" : "I'm in Bed (Goodnight)"}</span>
                 </button>
               )}
 
@@ -913,7 +949,7 @@ export function MemberCard({
                     className="hidden md:flex h-11 min-h-[44px] min-w-0 w-full items-center justify-center gap-2 rounded-xl border border-status-amber/40 bg-status-amber/15 text-xs font-semibold text-status-amber transition-colors hover:bg-status-amber/25"
                   >
                     <BedDouble className="h-4 w-4 shrink-0" />
-                    <span className="truncate">{isCheckingIn ? 'Saving...' : 'Early Bedtime Check-In'}</span>
+                    <span className="truncate">{isCheckingIn && !sleepNotice ? 'Saving...' : 'Early Bedtime Check-In'}</span>
                   </button>
                 )}
 
@@ -933,7 +969,7 @@ export function MemberCard({
                       <button
                         type="button"
                         onClick={() => handleSendNagNotif('bedtime')}
-                        disabled={isSendingNagNotif || nagCooldownSeconds > 0}
+                        disabled={reminderBlocked || isSendingNagNotif || nagCooldownSeconds > 0}
                         className={`${
                           hasSecondaryNagAction ? 'flex-1' : 'w-full'
                         } min-w-0 h-11 min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-all shadow-sm ${
@@ -1010,7 +1046,7 @@ export function MemberCard({
                       <button
                         type="button"
                         onClick={() => handleSendNagNotif('bedtime')}
-                        disabled={isSendingNagNotif || nagCooldownSeconds > 0}
+                        disabled={reminderBlocked || isSendingNagNotif || nagCooldownSeconds > 0}
                         className={`w-full min-w-0 h-11 min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-all shadow-sm ${
                           isTargetShieldOn
                             ? 'border border-status-slumber/40 bg-status-slumber/15 text-status-slumber hover:bg-status-slumber/25 active:scale-95'
@@ -1074,6 +1110,7 @@ export function MemberCard({
                             type="button"
                             onClick={() => {
                               triggerHaptic(10);
+                              setReviewedCheckIn(member.in_bed_at ?? null);
                               setShowManualWakeInput((prev) => !prev);
                             }}
                             className="h-11 min-h-[44px] px-3 flex items-center justify-center gap-1 rounded-xl border border-night-border bg-night-elevated text-xs font-semibold text-cream-secondary hover:text-cream-primary hover:border-night-border/80 active:scale-95 transition-all"
@@ -1103,15 +1140,18 @@ export function MemberCard({
                           <form
                             onSubmit={async (e) => {
                               e.preventDefault();
-                              if (!onWakeUp || !manualWakeTimeInput || isCheckingIn) return;
+                              if (!onWakeUp || !manualWakeTimeInput || isCheckingIn || checkInChanged) return;
                               triggerHaptic(20);
-                              if (await saveSleep(() => onWakeUp(member.id, 'manual', manualWakeTimeInput),
+                              if (await saveSleep(() => onWakeUp(member.id, 'manual', manualWakeTimeInput, undefined, reviewedCheckIn),
                                 setCardError, wakeFailure)) {
                                 setShowManualWakeInput(false);
                               }
                             }}
                             className="flex items-center gap-2 p-2 rounded-xl bg-night-elevated/70 border border-night-border/60 flex-wrap"
                           >
+                            {checkInChanged && <p role="status" className="text-sm text-status-amber">
+                              This check-in changed. Reopen Enter Time to review the current check-in.
+                            </p>}
                             <input
                               type="time"
                               disabled={isCheckingIn}
@@ -1122,10 +1162,10 @@ export function MemberCard({
                             />
                             <button
                               type="submit"
-                              disabled={isCheckingIn}
+                              disabled={isCheckingIn || checkInChanged}
                               className="h-11 min-h-[44px] px-3.5 rounded-lg bg-status-amber text-xs font-bold text-night-bg hover:bg-status-amber/90 active:scale-95 transition-all whitespace-nowrap"
                             >
-                              {isCheckingIn ? 'Saving...' : 'Save Wake Time'}
+                              {isCheckingIn && !sleepNotice ? 'Saving...' : 'Save Wake Time'}
                             </button>
                             <button
                               type="button"
@@ -1145,7 +1185,7 @@ export function MemberCard({
                           <button
                             type="button"
                             onClick={() => handleSendNagNotif('wake_up')}
-                            disabled={isSendingNagNotif || nagCooldownSeconds > 0}
+                            disabled={reminderBlocked || isSendingNagNotif || nagCooldownSeconds > 0}
                             className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-2.5 min-h-[44px] min-w-[44px] text-xs font-semibold rounded-xl whitespace-nowrap transition-colors shadow-sm ${
                               nagCooldownSeconds > 0
                                 ? 'border border-night-border/70 bg-night-elevated/70 text-cream-muted cursor-not-allowed'
@@ -1214,7 +1254,7 @@ export function MemberCard({
                         title="Go to bed and turn on Sleep Shield"
                       >
                         <BedDouble className="h-3.5 w-3.5 text-status-amber shrink-0" />
-                        <span className="truncate">{isCheckingIn ? 'Saving...' : 'Go to Bed'}</span>
+                        <span className="truncate">{isCheckingIn && !sleepNotice ? 'Saving...' : 'Go to Bed'}</span>
                       </button>
                     )}
                   </div>

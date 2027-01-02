@@ -1,4 +1,7 @@
 'use client';
+import { ActionFeedback } from './ActionFeedback';
+import { modIssue } from '@/lib/modFeedback';
+import { errorFeedback, type Feedback } from '@/lib/errorMessages';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PushFlags } from '@/lib/pushActionSettings';
@@ -33,14 +36,14 @@ export function PushActionControl() {
         cache: 'no-store', signal: AbortSignal.timeout(15000),
       });
       if (id !== request.current) return;
-      if (response.status === 401) setStatus(401);
+      if ([401, 403, 428].includes(response.status)) setStatus(response.status);
       const next = await confirmed(response);
       if (id !== request.current) return;
       setSaved(next);
       setUnverified(false);
       setStatus(current => {
         if (next.needsSignIn) return 428;
-        return current === 200 || current === 401 || current === 428 ? null : current;
+        return current === 200 || current === 401 || current === 403 || current === 428 ? null : current;
       });
     } catch {
       if (id === request.current) setUnverified(true);
@@ -78,14 +81,22 @@ export function PushActionControl() {
       setStatus(200);
     } catch {
       setStatus(failure);
-      await refresh();
     } finally {
       writing.current = false;
       setSaving(false);
     }
   }
 
-  const signIn = status === 401 || status === 428;
+  const check = async () => {
+    setStatus(null);
+    setUnverified(true);
+    await refresh();
+  };
+  const feedback: Feedback | null = status === 401 || status === 428 || status === 403
+    ? errorFeedback(modIssue(status))
+    : unverified ? { tone: 'warning', message: 'Could not verify push settings.', recovery: 'retry' }
+    : status === 200 ? { tone: 'success', message: 'Push actions saved.' }
+    : status ? errorFeedback(modIssue(status, null, null, true)) : null;
   return (
     <section className="rounded-2xl border border-night-border bg-night-elevated p-4">
       <h3 className="text-sm font-bold">Push notification actions</h3>
@@ -98,7 +109,7 @@ export function PushActionControl() {
           <div key={flag} className="mt-2">
             <button type="button" role="switch" aria-checked={saved?.[flag] ?? false}
               aria-describedby={`push-${flag}`} onClick={() => void toggle(flag)}
-              disabled={!saved || saving || unverified || signIn || !!locked}
+              disabled={!saved || saving || unverified || Boolean(feedback?.recovery) || status === 403 || !!locked}
               className="flex min-h-[44px] w-full items-center gap-2 rounded-lg text-left text-sm font-semibold focus-visible:ring-2 focus-visible:ring-status-amber disabled:opacity-60">
               {label}
               <span aria-hidden="true" className={`ml-auto flex h-6 w-11 shrink-0 rounded-full p-1 ${saved?.[flag] ? 'justify-end bg-status-amber' : 'bg-cream-secondary'}`}>
@@ -114,17 +125,9 @@ export function PushActionControl() {
           </div>
         );
       })}
-      <div role="status" className="mt-2 text-xs text-status-amber">
-        {saving ? 'Saving…' : signIn ? (
-          <a className="inline-flex min-h-[44px] items-center underline" href="/api/auth/discord?prompt=consent">Sign in again with Discord</a>
-        ) : unverified ? (
-          <>Couldn’t verify settings. <button type="button" className="min-h-[44px] underline" onClick={refresh}>Retry</button></>
-        ) : !saved ? 'Loading settings…'
-          : status === 409 ? 'Settings changed elsewhere. Review both switches before trying again.'
-          : status === 200 ? 'Push actions saved.'
-          : status === 403 ? 'Owner access is required.'
-          : status ? 'Couldn’t confirm the change. Review the saved settings.' : null}
-      </div>
+      {saving || (!saved && !feedback) ? <p role="status">{saving ? 'Saving…' : 'Loading settings…'}</p>
+        : feedback && <ActionFeedback feedback={feedback} actions={{ retry: check, refresh: check, checkStatus: check }}
+          signInHref="/api/auth/discord?prompt=consent" />}
     </section>
   );
 }
