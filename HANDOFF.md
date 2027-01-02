@@ -1,3 +1,13 @@
+# Combined release PR
+
+Last updated 2027-01-02T11:10:13Z on `feature/action-feedback-release`. Published `35e61dd` to [PR #188](https://github.com/KrishJdev/Z-Catchers/pull/188) targeting `dev` at `5187eb6`.
+
+| Milestone | Status | Next step |
+| --- | --- | --- |
+| Publish the six-phase branch and open a combined PR | DONE | Review #188 and hosted checks. Leave #186 and #187 open until the combined change lands. |
+
+Only `HANDOFF.md` changed for publication. Prior local TypeScript, production build and all 73 unit suites passed. Signed-in preview and installed PWA checks remain before production.
+
 # Phase 6 action feedback release preparation
 
 Last updated 2027-01-02T10:53:33Z on `feature/action-feedback-release`. Latest implementation commit `61ca0dc` follows `e00075c`. Base `origin/dev` at `5187eb6`.
